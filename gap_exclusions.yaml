@@ -1,0 +1,231 @@
+# Gap exclusion patterns for batch analysis gap finder.
+# Lines matching any of these patterns are excluded from gap detection
+# (already covered by dedicated detections or known false positives).
+#
+# To customize for a different product, replace this file.
+
+gap_exclusion_patterns:
+  # ── Already-detected patterns (have dedicated detections) ──
+  - 'Raw socket is null'  # MAC-029
+  - 'Health check complete'  # normal ops
+  - 'Got termination signal'  # SYS-018
+  - 'ZPHM stop'  # SYS-018
+  - 'config of type __NSCF'  # MAC-032
+  - 'About to start machine tunnel'  # normal startup
+  - 'Exiting with code 0'  # clean exit
+  - 'TcpConnection run\(\)'  # NET-018
+  - 'Both client and server sockets are closed'  # NET-018
+  - 'readFromClient.*parsing http'  # NET-023
+  - 'startTcpListener.*Cannot assign'  # NET-022
+  - 'readFromServer failed.*Connection reset'  # NET-019
+  - 'readFromClient failed.*Connection reset'  # NET-019
+  - 'fetchPacData.*Connection refused'  # NET-020
+  - 'ZTCM.*Connection Reset'  # MAC-030
+  - 'RTM_(?:DELETE|GET|MISS|ADD|CHANGE).*errno'  # MAC-031 (routing table ops — all RTM ops)
+  - 'ZTMT::detectAndHandleT2Deadlock'  # informational health check, not error
+  - 'ZPN_ERR_APPLICATION_INVALID'  # ZPA-004 (app segment gap)
+  - 'Internet Security is in Driver Error'  # WIN-010
+  - 'Network Lockdown not enabled for Driver Error'  # WIN-010
+  - 'ZPHM.*407\s+Unauthorized'  # NET-021
+  - 'SME response.*407'  # NET-021
+  - 'eCode.*429'  # ZDX-002
+  - 'Too Many Requests'  # ZDX-002
+  - 'restartBlockState:[2-9]'  # SYS-015
+  - 'Child process exit code.*4294967295'  # SYS-016
+  - 'exited with code 4294967295'  # SYS-016
+  - 'Certificate expired'  # AUTH-003
+  - 'UDP Proxy.*[Cc]onnection'  # normal UDP proxy lifecycle
+  # ── False positive patterns (not actual errors) ──
+  - 'exception_crash.*errno 0'  # success
+  - 'SSL handshake done'  # normal TLS
+  - 'Connection closed'  # normal lifecycle (UDP proxy)
+  - 'process exited with code: 0'  # clean exit
+  - 'Exception processing zappInfo.*Not found.*X-ZAppInfo'  # ZPHM info header, cosmetic
+  - 'ZCrashReporter: Crash path'  # informational log about crash reporting path
+  - 'httpResponseCode=20[0-9]'  # HTTP 2xx = success
+  - '"failure_ecode":\s*16896'  # ZDX device event metadata, not error
+  - '"failure_ecode":\s*0\b'  # success ecode
+  - 'TcpConnection DELETE_CONNECTION'  # normal socket cleanup
+  - 'BSOD'  # keep only the spelled-out forms
+  - 'monitor_id.*landing_page.*sig'  # UPM info line, false positive for BSOD
+  - 'Helper driver failed to load'  # covered by SYS-002
+  - 'ZDP is disabled.*service.*stopped'  # informational, not error
+  - 'External Proxy error.*Not touching'  # informational, no action needed
+  - 'No action required.*lastT2State'  # ZTMT health check OK
+  - 'recording no state change'  # ZTMT health check OK
+  - 'T2 is not configured'  # ZTMT health check, normal
+  # ── New detections (round 3) ──
+  - 'ZWB.*Max redirect reached'  # ZDX-003
+  - 'Server Read Failed'  # ZIA-007
+  - 'ZSAEncryptedFile.*readFromFile.*file open'  # WIN-019
+  - 'Error: 0x00000002 reading registry'  # WIN-017 (already detected)
+  - 'TMS.*Could not find tray PID'  # Informational, tray monitoring retry
+  - 'HTTP Connection Reset Exception'  # subset of NET-019
+  - 'onProxyHealthResult.*error:1'  # ZPHM health check (informational result)
+  - 'ZRUM::startRegularSessionHelper'  # ZDX RUM compatibility check, not error
+  - 'ZCrashReporter:.*logged crash event'  # informational third-party crash logging
+  - 'ZCrashReporter: Crash path'  # informational crash report location
+  - '"eCode":"-?\d+".*ZUpmDeviceEvents'  # ZDX device event payloads (already detected)
+  - 'ZUpmDeviceEventsListener.*eCode'  # device event metrics (already detected as ZDX issues)
+  - 'Net Exception.*Network is unreachable'  # already captured by NET-003/DISC-001
+  - 'Net Exception.*No route to host'  # already captured by NET-009
+  - 'Net Exception.*Host not found'  # already captured by DNS-001
+  - 'ZSCCM.*ZT2A.*startConnection.*Connect Timeout'  # connect timeout already in DISC-003
+  - 'ZTCM: Retrying due to connection reset'  # ZTCM retry, already MAC-030
+  - 'TcpConnection.*Error=Connection reset by peer'  # already NET-019
+  - 'Exception in TcpConnection.*DELETE_CONNECTION.*Invalid argument'  # normal socket cleanup
+  - 'tryParsingHttpConnectHeaderLine.*Exception.*HTTP request method invalid'  # already NET-023
+  - '"failure_ecode"'  # ZDX event metadata, not actionable error
+  - 'httpResponseCode=2\d\d'  # HTTP success codes (200, 204, etc.)
+  - 'eCode.*-[24]\b'  # generic ZDX ecodes for DNS/network issues (already detected)
+  # ── Round 4: ERR-level false positives and already-detected ──
+  - 'ZSysEventLogMonitor.*searching for events'  # informational despite ERR tag
+  - 'ZWB.*HTTP Connection Reset Exception'  # already NET-019
+  - 'Timed out exception.*connecting socket'  # already DISC-003
+  - 'Connect socket failed'  # already DISC-003
+  - 'Unsupported IP for host'  # ZDX probe cosmetic (loopback IP)
+  - 'getTracerouteInterface.*Unable'  # ZDX traceroute routing (low-impact)
+  - '"ecode":\s*\d+'  # ZDX traceroute JSON payload data, not error
+  - 'ZTT:.*fillLegDetails.*ecode'  # ZDX traceroute leg details, not error
+  - 'SD Response Exception'  # ZDX service discovery informational
+  - 'ZEvents payload was discarded'  # UPM uploader readiness timing
+  - 'ZWB.*Retry.*exception'  # ZDX retry logic, not gap
+  - 'ZWB.*Error Code:'  # ZDX probe retry code, not gap
+  - 'Poco Exception.*Net Exception'  # already covered by NET-003/DISC-001
+  - 'parseSystemStateResponse.*JSON parsing'  # ZDX-004 (will be detected)
+  - 'serviceDiscovery Failed'  # ZDX-005 (will be detected)
+  - 'Actual TCP SendTimeout'  # informational socket config line
+  - '"pkt_rcvd"'  # ZDX traceroute hop JSON data
+  - '"gw_mac"'  # ZDX traceroute hop JSON data
+  - '"calc_avg"'  # ZDX traceroute hop JSON data
+  # ── Round 5: new detections + remaining false positives ──
+  - 'ZReq.*Timeout Exception'  # NET-024 (will be detected)
+  - 'Could not acquire route API lock'  # MAC-033 (will be detected)
+  - 'getRouteInfoForDestination.*Failed'  # MAC-033 (will be detected)
+  - 'ZCrashReporter.*Crash reporter'  # informational start/stop, not crash
+  - 'ZWB::Service Discovery.*Success: 0'  # ZDX SD result, informational
+  - 'ZLH::.*SD result.*Success: 0'  # ZDX SD result via ZLH
+  - 'ZReq.*Sock connected'  # informational socket connection (not error)
+  # ── Round 6: ZTT/ZDX API patterns ──
+  - 'ZTT.*printApiCallStatus.*HTTP request failed'  # ZDX-006 (will be detected)
+  - 'processZENEcodes.*failed to parse'  # ZDX-006 (will be detected)
+  - 'Zen API response.*Empty'  # ZDX-006 (will be detected)
+  - 'handleIfAppPacBypass.*Updated SD Response'  # ZDX SD response update, informational
+  - 'Exception in Thread'  # ZDX status field value, not actual exception
+  - 'ZTT: SD response.*Error'  # ZDX SD error response, covered by ZDX-005
+  - 'SME Parse Error'  # ZDX SME parsing status, part of ZDX-006
+  # ── Round 7: ZTCM metrics + final cleanup ──
+  - 'ZTCM.*uploadDataToHost.*failed'  # ZDX-007 (will be detected)
+  - 'ZTCM.*createTPGSession.*(?:failed|error)'  # ZDX-007 (will be detected)
+  - 'ZTCM.*metrics upload failed'  # ZDX-007 (will be detected)
+  - 'ZDSPlugin.*Abort all LT sessions'  # normal session cleanup, not error
+  - 'Error: EXCEPTION.*BrokerNam'  # ZDX SD error field, part of ZDX-005
+  - 'ZEvents lib already initialized'  # cosmetic re-init warning
+  - 'ZMS.*Device model info.*missing'  # ZDX device info cosmetic
+  - 'ZMS.*No RUM Apps found'  # ZDX RUM policy informational
+  - 'ZPC.*Failed to stop Traceroute'  # ZDX cleanup error, non-critical
+  - 'ZReq.*Bad socket descriptor'  # stale socket cleanup, transient
+  # ── Round 8: policy download + final patterns ──
+  - 'ZPD.*Failed to download.*policy'  # ZDX-008 (will be detected)
+  - 'downloadPolicy.*failed'  # ZDX-008 (will be detected)
+  - 'ZReq.*HTTP CONNECTION RESET'  # already NET-019
+  - 'ZTCM.*uploadDataToHost.*Retry'  # ZDX-007 retry, already detected
+  - 'ZTCM.*response returned error'  # ZDX-007 variant, already detected
+  - 'getProcessStartTime.*no such PID'  # process monitoring cosmetic
+  - 'NSCocoaErrorDomain.*3840'  # macOS JSON parsing, cosmetic config error
+  - 'JSON parsing failed.*NSCocoaErrorDomain'  # same as above
+  - 'ZEvents lib already initialized'  # cosmetic re-init warning (ensure no dup)
+  # ── Round 9: ZTCM/ZSD connectivity + routing patterns ──
+  - 'ZTCM.*Timeout Exception'  # ZTCM timeout, part of ZDX-007/NET-024
+  - 'Invalid IPv6 address'  # cosmetic IPv6 parsing, low fleet impact
+  - 'ZTCM.*Connection Reset'  # already NET-019/MAC-030
+  - 'ZTCM.*retry limit reached'  # ZDX-007 retry exhaustion
+  - 'ZReq.*SSL.*unexpectedly closed'  # already covered by SSL/TLS detections
+  - 'findDefaultRouteMetrics'  # routing metric lookup, informational
+  - 'ZSD.*PerformSDRequest.*Exception'  # ZDX SD request exception, part of ZDX-005
+  - 'ZSD.*Exception.*Connection'  # ZDX SD connection error, part of ZDX-005
+  - 'ZLH.*sendZIARequest.*failed'  # ZIA request failure, already DISC-003
+  - 'No global network entity found'  # routing metric, informational
+  - 'Interface name or gateway empty'  # routing metric, informational
+  - 'serviceDiscovery Failed with status'  # ZDX-005 (already detected)
+  - 'ZReq.*HTTP CONNECTION REFUSED'  # already NET-020
+  - 'ZPD.*downloadUpmPolicy.*failed'  # ZDX-008 (already detected)
+  # ── Round 10: cross-validation patterns ──
+  - 'updateGeoLocFromTray.*invalid'  # ZDX geolocation cosmetic (stale tray data)
+  - 'Auth::Lib.*executeServerGetAPI.*Exception'  # auth API exception, subset of AUTH-001/DISC patterns
+  - 'Any error fetching ZDX DB'  # ZDX DB log fetch, cosmetic
+  - 'Error fetching logs.*NSCocoaErrorDomain'  # macOS file-not-found for optional logs
+  - 'ZIL5.*Compatible ZCC not found'  # ZDX compatibility, same as ZRUM
+  - 'ZCrashReporter.*directoryMonitor'  # crash reporter directory watch, informational
+  - 'IPVPrefer.*exception'  # IPv4/IPv6 preference probe, informational
+  - 'GIFReadPlugin'  # macOS system ImageIO, unrelated to Zscaler
+  - 'NSOSStatusErrorDomain'  # macOS system error domain, file ops
+  - 'NSXPCDecoder'  # macOS XPC framework, unrelated
+  - '"upload_data.*upload_json'  # ZDX telemetry upload payload, not error
+  - '"cState"'  # ZDX device event state metadata
+  # ── Round 11: cross-validation round 2 ──
+  - 'Thread caught unhandled poco exception'  # NET-025 (will be detected)
+  - 'Any error fetching ZDX logs'  # ZDX log fetch cosmetic
+  - 'Tray failed to send creds.*XPC time out'  # XPC timeout between Tray and Tunnel
+  - 'No username could be found'  # auth session state, informational
+  - 'executeMobileAdminPostAPI.*Exception'  # auth API exception, covered by AUTH-001
+  - '\[WebData\].*MonID='  # ZDX WebData probe data, not error
+  - 'writing to routing socket.*not in table'  # routing op, already VPN-004/MAC-031
+  - 'NEFilterErrorDomain'  # already MAC-001/MAC-027
+  - 'DNS resolution failed for host'  # already DNS-001
+  - 'ZSDownload.*Exception.*Host not found'  # already DNS-003
+  - 'zpn_app_client_check error'  # already ZPA-004
+  # ── Round 12: final cleanup from cross-validation ──
+  - 'ZNotificationManager.*Suppressed.*not valid'  # cosmetic notification suppression
+  - 'Unable to determine if.*is running'  # process check, informational
+  - 'Process did not exit normally'  # process exit status, already SYS-016
+  - 'ZFHM stopAndJoinManager'  # file health manager cleanup
+  - '\[tbl_last_snapshot\]'  # ZDX snapshot table data
+  - 'ZPHM.*onProxyHealthResult'  # proxy health check result, informational
+  - 'tryParsingHttpConnectHeaderLine.*Exception'  # already NET-023
+  # ── Round 13: fleet-wide v2 patterns ──
+  # Windows patterns
+  - 'ConvertInterfaceLuidToAlias Failed'  # Windows interface LUID lookup, cosmetic
+  - 'SendUserCommandToService.*Failed'  # Windows service control, transient
+  - 'Either pSmBiosTable is null'  # Windows SMBIOS table read, cosmetic
+  - 'ZSARegistryInterfaceImpl.*getValue.*failed'  # registry read failure, cosmetic or WIN-017
+  - 'ZDP Service is not installed'  # ZDP not installed, informational
+  - 'ZSAZdp Service stop fail'  # ZDP service stop, non-critical
+  - 'ZSASessionManager.*onWindowsSessionChange'  # session change handling, informational
+  - 'ZMachineTunnelFileUtils.*readFromFile.*file open failed'  # already WIN-019
+  - 'addXUPMINFO.*Exception.*stoll argument out of range'  # UPM info parsing, cosmetic
+  - 'ZSysNetworkListener.*unable to get the mac'  # network adapter cosmetic
+  - 'Default Interface Gateway is:'  # informational gateway log despite ERR level
+  - 'Tunnel Status changed.*Driver Error'  # already WIN-010
+  - 'HTTP/1\\.1 403 Forbidden'  # HTTP 403 response line, covered by auth detections
+  - 'HTTP/1\\.1 503 Service Unavailable'  # HTTP 503 response line
+  - 'Child process exit code.*3221226091'  # Windows access violation code
+  # macOS patterns
+  - 'ZCrashReporter.*Error unable to get file date'  # crash reporter metadata, cosmetic
+  - 'isIPv4Capable exception.*Host not found.*ipv4only'  # IPv4 capability check, cosmetic
+  - 'ZSHTTPSession.*connecting exception.*Connection refused'  # already NET-020
+  # ZDX/ZIA patterns
+  - 'ZDEPlugin.*markThrottledEvents'  # ZDX throttled event logging, informational
+  - 'ZUpmDeviceEventsListener.*Received event.*exception'  # ZDX event data with "exception" in msg
+  - 'ZUpmDeviceEventsListener.*Received event.*metrics'  # ZDX event telemetry payload
+  - 'ZSAWinProxyUtil.*WinHttpGetProxyForUrl_LastError'  # PAC proxy resolution error, covered by PAC-001
+  - 'ZPHM Stop Exception.*cannot lock mutex'  # ZPHM cleanup race, transient
+  - 'ZTCM.*Exception.*SSL connection unexpectedly'  # already covered by SSL detections
+  - 'ZLH.*updateLocationCache.*Location Failed'  # location cache update, transient
+  - 'ZT2HC.*ZSPP.*startIcmpProbers skipped'  # ICMP probers config, informational
+  - 'No route exist for'  # routing lookup, covered by MAC-033 or DISC
+  - '<body><h1>DNS error</h1>'  # HTML body from DNS error page
+  - 'ZPN:.*Control Message Response Data'  # ZPN control message, informational
+  # ── Round 14: Windows fleet gaps ──
+  - 'No DDILConfigFilePath retrieved from registry'  # Windows DDIL config, cosmetic
+  - 'processDDILConfiguration.*not processed'  # DDIL config, cosmetic
+  - 'Retrying Enumerating sessions'  # Windows session enumeration retry
+  - 'isRDPChildSession.*ZSAHelper.*ErrorCode'  # RDP session check, informational
+  - 'impersonateLoggedOnUser.*failed'  # Windows impersonation, transient
+  - 'ZAD.*Failed to get service bin path'  # service path lookup, cosmetic
+  - 'isValidRevertZccCall.*Unexpected call'  # ZCC revert check, informational
+  - 'FIPS SELFTEST'  # FIPS crypto selftest, unrelated to Zscaler
+  - '\\\\fips\\\\fips\\.c'  # FIPS source file reference
+  # ── Round 15: final macOS/cross-platform gaps ──
+  - 'WGTun manager.*tun provider'  # WireGuard tunnel manager, macOS VPN
+  - 'UDP Proxy.*writeUdpDatagramToSocket.*Exception'  # UDP proxy transient I/O error

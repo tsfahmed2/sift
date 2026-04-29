@@ -1,0 +1,491 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# Sift — Timeline Configuration
+#
+# All visual-timeline configuration lives here. Split out from product.yaml so
+# the two files can be edited / re-versioned / re-branded independently:
+#
+#   product.yaml     → what's being analyzed (log paths, processes, detections,
+#                      branding) — "which logs belong to this product"
+#   timeline.yaml    → how events are presented in the chronological view
+#                      (component state machines, event categories, importance
+#                      thresholds, per-category pattern lists)
+#
+# Both files are loaded at startup and their keys are unioned into a single
+# config namespace. If both files define the same key, timeline.yaml wins for
+# anything under `connectivity:`, `timeline_events:`, `timeline_event_categories:`
+# and `timeline_importance_threshold:`.
+# ──────────────────────────────────────────────────────────────────────────────
+
+# ── Connectivity timeline — state detection ───────────────────────────────────
+# Drives the UP/DOWN state-change detection for each tunnel component shown in
+# the connectivity timeline report. Loaded by timeline_report.py.
+#
+# Each component (primary/secondary/vpn/network) accepts:
+#   label               : display name
+#   color               : hex color for the timeline chart
+#   state_transition_pattern : regex with 2 capture groups (FROM, TO) for
+#                              products that log explicit state transitions.
+#                              Matched against (up_states, down_states) lists.
+#   up_states / down_states  : token lists referenced by state_transition_pattern
+#                              and state_keyword_pattern.
+#   state_keyword_pattern    : regex with 1 capture group producing a single
+#                              state token (looked up in up_tokens/down_tokens).
+#   up_tokens / down_tokens  : token lists referenced by state_keyword_pattern.
+#   up_keywords / down_keywords : free-form regex lists that directly mark a
+#                              state transition to UP or DOWN. Order: explicit
+#                              transitions > keyword pattern > free-form keywords.
+# ──────────────────────────────────────────────────────────────────────────────
+
+connectivity:
+  primary:
+    label: Primary tunnel (ZIA)
+    color: '#2563eb'
+    state_transition_pattern: ZIA state changed\s+From:\s*(\w+)\s+To:\s*(\w+)
+    up_states:
+    - CONNECTED
+    - AUTHENTICATING
+    - AUTHENTICATING_FALLBACK_TO_DIRECT
+    - TUNNEL_FORWARDING
+    - LOCAL_PROXY_FORWARDING
+    down_states:
+    - DISCONNECTED
+    - SERVER_DOWN_ERROR
+    - TUNNEL_DOWN
+    - ADAPTER_DOWN_ERROR
+    - DRIVER_ERROR
+    - CAPTIVE_PORTAL
+    - CAPTIVE_PORTAL_DETECTED
+    - TRUSTED_NETWORK
+    - PAUSED
+    - CONNECTING
+    up_keywords:
+    - ZApp Status:[^\n]*?getSmeProxyState:(?:TUNNEL_FORWARDING|LOCAL_PROXY_FORWARDING)[^\n]*?T2State:\s*\[(?:[^\]]*?Status:\s*UP|TUNNEL_FORWARDING)
+    - 'ZPHM: Changing proxy state from:\s*\[[^\]]+\] to \[GOOD\]'
+    - 'ZPHM: Found healthy SME'
+    down_keywords:
+    - ZApp Status:[^\n]*?getSmeProxyState:CONNECTING
+    - ZApp Status:[^\n]*?getSmeProxyState:ADAPTER_DOWN_ERROR
+    - ZApp Status:[^\n]*?getSmeProxyState:DISCONNECTED
+    - ZApp Status:[^\n]*?T2State:\s*\[(?:DISABLED|OFF|DOWN)\]
+    - 'ZPHM: Changing proxy state from:\s*\[GOOD\] to \[(?:BAD|DETECTING)\]'
+  secondary:
+    label: Secondary tunnel (ZPA)
+    color: '#7c3aed'
+    state_transition_pattern: ZPA state changed\s+From:\s*(\w+)\s+To:\s*(\w+)
+    up_states:
+    - CONNECTED
+    - AUTHENTICATING
+    - AUTHENTICATING_FALLBACK_TO_DIRECT
+    - TUNNEL_FORWARDING
+    - AUTHENTICATED
+    down_states:
+    - DISCONNECTED
+    - SERVER_DOWN_ERROR
+    - TUNNEL_DOWN
+    - ADAPTER_DOWN_ERROR
+    - DRIVER_ERROR
+    - PAUSED
+    - CONNECTING
+    - NONE_FORWARDING
+    up_keywords:
+    - ZApp Status:[^\n]*?getZpnProxyState:TUNNEL_FORWARDING[^\n]*?broker:\d+\.\d+\.\d+\.\d+
+    down_keywords:
+    - ZApp Status:[^\n]*?getZpnProxyState:CONNECTING
+    - ZApp Status:[^\n]*?getZpnProxyState:ADAPTER_DOWN_ERROR
+    - ZApp Status:[^\n]*?getZpnProxyState:DISCONNECTED
+    - ZApp Status:[^\n]*?getZpnProxyState:NONE_FORWARDING
+    - ZApp Status:[^\n]*?getZpnAuthState:(?:UNAUTHENTICATED|AUTH_FAILED|REAUTH_REQUIRED|NOT_AUTHENTICATED)
+  vpn:
+    label: VPN client (AnyConnect / etc.)
+    color: '#d4537e'
+    state_keyword_pattern: (?:AnyConnect|SecureClient|GlobalProtect|OpenVPN)[^\n]*?state[\s:]+(\w+)
+    up_tokens:
+    - CONNECTED
+    - ESTABLISHED
+    - ACTIVE
+    - RECONNECTED
+    down_tokens:
+    - DISCONNECTED
+    - TERMINATED
+    - RECONNECTING
+    - DROPPED
+    up_keywords:
+    - (?:anyconnect|secure[-\s]?client|globalprotect|openvpn|vpn).{0,60}(?:connected|established|tunnel\s+up|vpn\s+up|active)
+    down_keywords:
+    - (?:anyconnect|secure[-\s]?client|globalprotect|openvpn|vpn).{0,60}(?:disconnect|tunnel.down|terminat|dropped|lost|failed)
+  network:
+    label: Network (Wi-Fi / Ethernet)
+    color: '#64748b'
+    up_keywords:
+    - network\s+(?:connected|available|restored)\b
+    - (?:wifi|wi-fi|wlan)\s+(?:connected|associated)\b
+    - (?:ethernet|adapter)\s+(?:connected|online)\b
+    - Network is up\b
+    - NCSI.{0,20}(?:is\s+)?[Cc]onnected\b
+    - 'Internet connectivity: (?:Yes|1|True)'
+    - NetworkCategory.{0,30}(?:Domain|Private|Public)
+    - getCurrentNetworkType:(?:TRUSTED|NON_TRUSTED|TRUSTED_VPN)\b
+    down_keywords:
+    - network\s+(?:disconnected|down|unavailable|lost|unreachable)\b
+    - (?:wifi|wi-fi|wlan)\s+(?:disconnected|disassociated|down|disabled)\b
+    - (?:ethernet|adapter)\s+(?:disconnected|down|offline|unplugged)\b
+    - Network is down\b
+    - NCSI.{0,20}(?:is\s+)?[Dd]isconnected\b
+    - 'Internet connectivity: (?:No|0|False)'
+    - No network connectivity\b
+    - ADAPTER_DOWN\b
+    - getCurrentNetworkType:(?:NO_NETWORK|UNKNOWN|NO_NET|NONE)\b
+    - ZEvent::.*sys_network_(?:type_changed|disconnected|lost)\b
+
+# ── Timeline event categories ─────────────────────────────────────────────────
+# The path-events table / chronological timeline groups events into categories.
+# Each entry below fully describes one category — its display label, color,
+# icon, the prefilter keywords used to cheaply reject irrelevant lines before
+# regex runs, and the default importance for each outcome class. You can add,
+# remove, or rename categories freely. Pattern entries in `timeline_events:`
+# below must use the same `key`.
+#
+# importance classes: error | warn | ok | neutral  →  LOW | MEDIUM | HIGH | CRITICAL
+#
+# Add categories specific to your product (e.g. BACKUP_JOB, SIEM_RULE) and
+# remove ones you don't need — Sift iterates this list at render time.
+timeline_event_categories:
+  - key: DNS
+    label: DNS
+    color: "#0ea5e9"
+    icon: "🔍"
+    priority: 10
+    prefilter_keywords: [dns, resolvedns, "domain:", nxdomain, servfail, resolver]
+    default_importance: {error: HIGH, warn: MEDIUM, ok: LOW, neutral: LOW}
+  - key: URL
+    label: "URL / App access"
+    color: "#10b981"
+    icon: "🌐"
+    priority: 20
+    prefilter_keywords: ["http://", "https://", "url=", "host=", "url:"]
+    default_importance: {error: HIGH, warn: MEDIUM, ok: MEDIUM, neutral: LOW}
+  - key: ZIA
+    label: "ZIA policy"
+    color: "#2563eb"
+    icon: "🛡"
+    priority: 30
+    prefilter_keywords: [zia, zscaler, "tunnel api", "getTunnelRequestTypeJson", t2decision]
+    default_importance: {error: CRITICAL, warn: HIGH, ok: MEDIUM, neutral: MEDIUM}
+  - key: ZPA_APP
+    label: "ZPA app broker"
+    color: "#8b5cf6"
+    icon: "🧩"
+    priority: 40
+    prefilter_keywords: [zpa, zpn_app_client, "send app request", "zpn:", broker]
+    default_importance: {error: HIGH, warn: MEDIUM, ok: MEDIUM, neutral: LOW}
+  - key: FIREWALL
+    label: "Firewall / Flow"
+    color: "#b91c1c"
+    icon: "🧱"
+    priority: 50
+    prefilter_keywords: [firewall, cfw, "connection failed", "connection refused",
+                         "connection reset", "connection dropped", "connection blocked",
+                         "client read failed", "server read failed", "client write failed",
+                         "server write failed", blocked, denied, drop, reject, iptables, wfp]
+    default_importance: {error: CRITICAL, warn: HIGH, ok: LOW, neutral: LOW}
+  - key: TRACE
+    label: "Packet trace"
+    color: "#475569"
+    icon: "📦"
+    priority: 60
+    prefilter_keywords: ["->", "tcp ", "udp ", syn, rst, "sni=", icmp]
+    default_importance: {error: HIGH, warn: MEDIUM, ok: LOW, neutral: LOW}
+  - key: VPN
+    label: "VPN client"
+    color: "#ec4899"
+    icon: "🔐"
+    priority: 70
+    prefilter_keywords: [vpn, anyconnect, secureclient, globalprotect, openvpn]
+    default_importance: {error: CRITICAL, warn: HIGH, ok: MEDIUM, neutral: LOW}
+  - key: AUTH
+    label: "Auth / SSO"
+    color: "#f59e0b"
+    icon: "🔑"
+    priority: 80
+    prefilter_keywords: [auth, saml, token, reauth, "re-auth", oauth, credential, login,
+                         oidc, kerberos, cert, signin, "signed in", digest, "zphm:",
+                         "407 ", "401 ", "403 "]
+    default_importance: {error: HIGH, warn: MEDIUM, ok: MEDIUM, neutral: MEDIUM}
+  - key: NET_TRANSITION
+    label: "Network transition"
+    color: "#64748b"
+    icon: "📡"
+    priority: 90
+    prefilter_keywords: [network, wifi, "wi-fi", wlan, ethernet, adapter, "connected:",
+                         ncsi, trusted, ipchange]
+    default_importance: {error: HIGH, warn: HIGH, ok: MEDIUM, neutral: LOW}
+  - key: FORWARDING
+    label: "Forwarding / PAC"
+    color: "#14b8a6"
+    icon: "↪"
+    priority: 100
+    prefilter_keywords: [forward, pac, proxy, sme, zpn, route, gateway]
+    default_importance: {error: HIGH, warn: MEDIUM, ok: LOW, neutral: LOW}
+  - key: TLS
+    label: "TLS / Cert"
+    color: "#ef4444"
+    icon: "🔒"
+    priority: 110
+    prefilter_keywords: [tls, ssl, certificate, "cert ", handshake, cipher, x509, "ca bundle"]
+    default_importance: {error: CRITICAL, warn: MEDIUM, ok: LOW, neutral: LOW}
+
+# ── Which event importance is shown in the path-events table by default ──────
+# Only events at or above this threshold render as visible rows. Lower-ranked
+# events are written into the HTML but hidden unless the user clicks "show all".
+# Values: LOW | MEDIUM | HIGH | CRITICAL
+timeline_importance_threshold: HIGH
+
+# ── Max raw log lines kept per aggregated event row ──────────────────────────
+# When the user clicks "⧉ raw" on a timeline row, every matching log line that
+# collapsed into that event is shown (not just 1–2 samples). This is the hard
+# cap — raise it if you need deeper forensics per event, lower it if the
+# generated HTML gets too large. Default 500.
+timeline_raw_lines_per_event_cap: 500
+
+# ── Connectivity timeline — event extraction ──────────────────────────────────
+# Drives the per-category event extraction shown in the chronological table of
+# the connectivity timeline report. Loaded by timeline_events.py.
+#
+# Schema:
+#   timeline_events:
+#     replace_defaults: false     # (optional) if true, only patterns here are
+#                                 # used; otherwise user patterns are PREPENDED
+#                                 # to engine-level defaults (which should stay
+#                                 # empty per project convention).
+#     <CATEGORY>:                 # keys match `timeline_event_categories` above
+#       - pattern: '<python regex>'
+#         description: 'Template (may reference {subject} / {outcome})'
+#         default_outcome: <string>   # optional, used when pattern has no
+#                                     # (?P<outcome>...) group
+#         importance: LOW|MEDIUM|HIGH|CRITICAL  # optional, affects sort/filter
+#
+# Order within a category matters — first match wins per line.
+# ──────────────────────────────────────────────────────────────────────────────
+
+timeline_events:
+  DNS:
+  - pattern: resolveDnsWithFamilyPriority:\s+Host:\s+(?P<subject>[\w.-]+)\s+Family:\s+(?P<outcome>IPv[46])
+    description: 'DNS resolved ({outcome}): {subject}'
+    default_outcome: RESOLVED
+    importance: LOW
+  - pattern: DNS:\s+processDnsCheckServerResponse\s+Skipping\s+sending\s+dns\s+response[^\n]{0,120}?(?:Forwarding\s+Dns\s+request\s+to\s+external\s+dns\s+server)?(?:[^\n]{0,40}?(?:to|via|server)\s+(?P<subject>[\d.]+|[\w.-]+\.[a-z]{2,}))?
+    description: 'DNS fallback to external server: {subject}'
+    default_outcome: FALLBACK
+    importance: MEDIUM
+  - pattern: DNS\s+(?:response|reply).{0,40}(?P<outcome>NXDOMAIN|SERVFAIL|REFUSED)\b.{0,80}?(?P<subject>[\w.-]+\.[a-z]{2,})
+    description: DNS {outcome} for {subject}
+  - pattern: DNS\s+(?:query\s+)?(?:timed.?out|timeout|failed).{0,80}?(?P<subject>[\w.-]+\.[a-z]{2,})
+    description: DNS timeout for {subject}
+    default_outcome: TIMEOUT
+  - pattern: DNS\s+resolved\s+(?P<subject>[\w.-]+\.[a-z]{2,})\s+to\s+[\d.a-f:]+
+    description: DNS resolved {subject}
+    default_outcome: RESOLVED
+  - pattern: DNS\s+query\s+(?:for\s+)?(?P<subject>[\w.-]+\.[a-z]{2,})
+    description: DNS query for {subject}
+    default_outcome: NEUTRAL
+  - pattern: ZSAResolver.{0,40}(?P<subject>[\w.-]+\.[a-z]{2,}).{0,40}(?P<outcome>failed|succeeded|timeout)
+    description: Resolver {outcome} for {subject}
+  URL:
+  - pattern: (?:URL|HTTP)\s+(?P<outcome>ALLOW|BLOCK|DENY|BYPASS)(?:ED|)\s*(?::\s*|\s+for\s+|\s+)(?P<subject>https?://[^\s\"'>]+|[\w.-]+\.[a-z]{2,})
+    description: 'URL {outcome}: {subject}'
+  - pattern: (?:Policy|Access)\s+decision.{0,40}(?P<outcome>allow|block|bypass)(?:ed)?.{0,80}?(?P<subject>https?://[^\s\"'>]+|[\w.-]+\.[a-z]{2,})
+    description: 'Access {outcome}: {subject}'
+  - pattern: (?:User\s+)?(?:navigated|accessed|opened|visited)\s+(?:to\s+)?(?P<subject>https?://[^\s\"'>]+)
+    description: Navigated to {subject}
+    default_outcome: NEUTRAL
+  - pattern: (?:GET|POST|PUT|DELETE|HEAD)\s+(?P<subject>https?://[^\s\"'>]+)
+    description: 'HTTP request: {subject}'
+    default_outcome: NEUTRAL
+  ZPA_APP:
+  # NOTE on the next two patterns: the `[^{}]*?` negation walks character-by-character
+  # inside a JSON object and stops at the next `{` or `}`. That assumes `zpn_app_client_check`
+  # is a FLAT JSON object (no nested sub-objects between `name` and `error`). ZCC currently
+  # emits a flat shape, but if Zscaler ever adds nested objects inside
+  # `zpn_app_client_check`, these patterns will silently stop matching.  If that breaks in
+  # a future release, replace the regex with a two-stage parser: match the trigger phrase,
+  # then json.loads the trailing object.
+  - pattern: '"zpn_app_client_check"\s*:\s*\{[^{}]*?"name"\s*:\s*"(?P<subject>[^"]+)"[^{}]*?"error"\s*:\s*"(?P<outcome>ZPN_ERR_\w+)"'
+    description: 'ZPA app not brokered: {subject}'
+    importance: LOW
+  - pattern: Send APP request to broker[^\n]{0,80}?"zpn_app_client_check"\s*:\s*\{[^{}]*?"name"\s*:\s*"(?P<subject>[^"]+)"
+    description: 'ZPA app check: {subject}'
+    default_outcome: REQUESTED
+    importance: LOW
+  - pattern: Tunnel api request:[^\n]*?"url"\s*:\s*"(?P<subject>https?://[^"]+)"[^\n]*?response:\s*\{[^{}]*?"brokerIp"\s*:\s*"(?P<outcome>\d+\.\d+\.\d+\.\d+)"
+    description: 'ZPA app routed via broker: {subject}'
+    importance: MEDIUM
+  - pattern: (?:ZPA|PA).{0,40}app(?:lication)?\s+(?P<subject>[\w.-]+).{0,40}(?P<outcome>unreachable|not\s+found|not\s+authorized)
+    description: 'ZPA app {outcome}: {subject}'
+  - pattern: (?:ZPA|PA|Broker).{0,40}returned\s+(?:app\s+server\s+)?(?:for\s+)?(?P<subject>[\w.-]+)
+    description: ZPA broker returned server for {subject}
+    default_outcome: RETURNED
+  - pattern: (?:ZPA|PA)\s+app\s+request(?:ed)?\s+(?:for\s+)?(?P<subject>[\w.-]+\.[a-z]{2,})
+    description: 'ZPA app requested: {subject}'
+    default_outcome: REQUESTED
+  - pattern: (?:ZPA|PA).{0,40}connector\s+(?:selected\s+)?(?:for\s+)?(?P<subject>[\w.-]+)
+    description: ZPA connector selected for {subject}
+    default_outcome: NEUTRAL
+  VPN:
+  - pattern: (?:VPN|AnyConnect|SecureClient|GlobalProtect)[^\n]{0,80}?(?:assigned|got)\s+(?:IP|address)[\s:]+(?P<subject>\d+\.\d+\.\d+\.\d+)
+    description: VPN assigned IP {subject}
+    default_outcome: ASSIGNED
+  - pattern: (?:VPN|AnyConnect|SecureClient|GlobalProtect)[^\n]{0,80}?DNS[\s:]+(?P<subject>\d+\.\d+\.\d+\.\d+(?:,\s*\d+\.\d+\.\d+\.\d+)*)
+    description: 'VPN DNS server(s): {subject}'
+    default_outcome: ASSIGNED
+  - pattern: (?:VPN|AnyConnect|SecureClient)[^\n]{0,80}?(?:split.tunnel\s+)?route(?:s)?\s+(?:added|pushed)?[\s:]+(?P<subject>\d+\.\d+\.\d+\.\d+/\d+)
+    description: 'VPN route: {subject}'
+    default_outcome: NEUTRAL
+  # This pattern intentionally has no `subject` capture — the description
+  # template only uses {outcome}, so no subject is required for rendering.
+  - pattern: (?:VPN|AnyConnect|SecureClient|GlobalProtect)[^\n]{0,80}?(?P<outcome>authentication|auth)\s+(?:succeeded|successful|completed|failed|rejected)
+    description: VPN auth {outcome}
+    default_outcome: AUTHENTICATED
+  - pattern: (?:VPN\s+)?tunnel\s+(?:established|connected)\s+(?:to\s+)?(?P<subject>[\w.-]+)
+    description: VPN tunnel to {subject}
+    default_outcome: OK
+  - pattern: (?:VPN|AnyConnect|SecureClient)[^\n]{0,40}?disconnect(?:ed)?\s*[:;\-]?\s*(?:reason[:=\s]+)?(?P<subject>[\w\s]{5,80}?)(?:\.|$|,)
+    description: 'VPN disconnect: {subject}'
+    default_outcome: FAILED
+  AUTH:
+  - pattern: Digest (?:headers already sent|auth(?:entication)? failed)
+    description: Digest auth failed
+    default_outcome: DIGEST_FAILED
+    importance: HIGH
+  - pattern: zpn_client_authenticate\s+SAML\s+assertion\s+size:\s*(?P<outcome>\d+)
+    description: ZPA SAML assertion ({outcome} bytes)
+    importance: MEDIUM
+  - pattern: ZPA\s+SAML\s+size:\s*(?P<outcome>\d+)
+    description: 'ZPA SAML size: {outcome}'
+    importance: LOW
+  - pattern: ZSAuthStateMachine::updateAuthState:\s+partner:(?P<subject>\d+),\s+state:(?P<outcome>\w+)
+    description: Auth partner {subject} -> {outcome}
+    importance: MEDIUM
+  - pattern: ZPHM:\s+[^\n]{0,100}?HTTP\s+Response\s+code=(?P<outcome>40[17])
+    description: ZPHM HTTP {outcome}
+    importance: LOW
+  - pattern: SAML.{0,20}(?:assertion|response)\s*(?P<outcome>received|validated|failed|rejected)?[^\n]{0,80}?(?:IdP[:\s]+)?(?P<subject>[\w.-]+)?
+    description: 'SAML {outcome}: {subject}'
+  - pattern: (?:SSO|OAuth|OIDC).{0,20}redirect\s+to\s+(?P<subject>https?://[^\s\"'>]+)
+    description: SSO redirect to {subject}
+    default_outcome: REDIRECT
+  - pattern: (?P<outcome>token\s+(?:refresh(?:ed)?|expired|invalid|rejected))[^\n]{0,80}?(?:for\s+(?P<subject>[\w.-]+))?
+    description: 'Auth {outcome}: {subject}'
+  - pattern: HTTP/\d\.\d\s+(?P<outcome>401|403)[^\n]{0,80}?(?P<subject>https?://[^\s\"'>]+|[\w.-]+\.[a-z]{2,})?
+    description: 'HTTP {outcome}: {subject}'
+  - pattern: (?:User|Client)\s+(?P<outcome>authenticated|login\s+success)(?:\s+as\s+(?P<subject>[\w.@-]+))?
+    description: 'Auth {outcome}: {subject}'
+  - pattern: (?:Auth(?:entication)?|Login)\s+(?P<outcome>failed|rejected|denied)[^\n]{0,80}?(?:for\s+(?P<subject>[\w.@-]+))?
+    description: 'Auth {outcome}: {subject}'
+  NET_TRANSITION:
+  - pattern: (?:SSID|wi-?fi|wlan)[^\n]{0,20}?(?:changed|switched|connected|associated)(?:\s+to)?\s+(?:SSID[:\s]+)?[\"']?(?P<subject>[^\"'\n,;]{1,40})[\"']?
+    description: Wi-Fi → {subject}
+    default_outcome: CONNECTED
+  - pattern: (?P<outcome>captive\s+portal)\s+(?:detected|required)[^\n]{0,60}?(?P<subject>https?://[^\s\"'>]+)?
+    description: 'Captive portal: {subject}'
+  - pattern: DHCP[^\n]{0,40}(?:lease|address)[^\n]{0,40}(?P<subject>\d+\.\d+\.\d+\.\d+)
+    description: 'DHCP lease: {subject}'
+    default_outcome: DHCP_LEASE
+  - pattern: (?:interface|adapter)\s+(?P<subject>\w[\w\d.]{0,20})\s+(?P<outcome>up|down|enabled|disabled)
+    description: Interface {subject} → {outcome}
+  - pattern: (?:default\s+)?route\s+(?:changed|added|removed)\s*(?:to|via)\s+(?P<subject>\d+\.\d+\.\d+\.\d+)
+    description: Default route → {subject}
+    default_outcome: NEUTRAL
+  FORWARDING:
+  - pattern: PAC[^\n]{0,40}?(?P<outcome>returned|result)[^\n]{0,20}?(?P<subject>(?:PROXY|DIRECT|SOCKS)[^\s\"'\n]*)
+    description: PAC {outcome} {subject}
+  - pattern: (?P<outcome>bypass(?:ed)?)\s+(?:match|rule|for)[^\n]{0,80}?(?P<subject>https?://[^\s\"'>]+|[\w.-]+\.[a-z]{2,})
+    description: 'Bypass {outcome}: {subject}'
+  - pattern: (?P<outcome>fallback|fallen.back)\s+to\s+direct[^\n]{0,80}?(?:for\s+(?P<subject>[\w.-]+))?
+    description: 'Tunnel {outcome}: {subject}'
+  - pattern: forwarding\s+profile[^\n]{0,40}?(?:switched|changed|applied)[^\n]{0,40}?(?P<subject>\w[\w\s-]{1,40})
+    description: Forwarding profile → {subject}
+    default_outcome: NEUTRAL
+  TLS:
+  - pattern: (?:TLS|SSL)\s+handshake\s+(?P<outcome>failed|error|aborted)[^\n]{0,80}?(?:with\s+)?(?P<subject>[\w.-]+\.[a-z]{2,}|\d+\.\d+\.\d+\.\d+)?
+    description: 'TLS handshake {outcome}: {subject}'
+  - pattern: (?:cert(?:ificate)?)\s+(?P<outcome>expired|invalid|untrusted|self.signed)[^\n]{0,80}?(?:for\s+|CN=)?(?P<subject>[\w.-]+\.[a-z]{2,})?
+    description: 'Cert {outcome}: {subject}'
+  - pattern: cert(?:ificate)?\s+verification\s+(?P<outcome>failed|error)[^\n]{0,80}?(?P<subject>[\w.-]+\.[a-z]{2,})?
+    description: 'Cert verify {outcome}: {subject}'
+  - pattern: (?:TLS|SSL)\s+handshake\s+(?P<outcome>completed|succeeded|established)[^\n]{0,80}?(?:with\s+)?(?P<subject>[\w.-]+\.[a-z]{2,})?
+    description: 'TLS handshake {outcome}: {subject}'
+    default_outcome: HANDSHAKE_OK
+  ZIA:
+  - pattern: Tunnel api request:[^\n]*?"url"\s*:\s*"(?P<subject>https?://[^"]+)"[^\n]*?response:\s*\{[^{}]*?"brokerIp"\s*:\s*""[^{}]*?"brokerType"\s*:\s*0
+    description: 'ZIA-routed: {subject}'
+    default_outcome: ALLOWED
+    importance: LOW
+  - pattern: Tunnel api request:[^\n]*?"url"\s*:\s*"(?P<subject>https?://[^"]+)"[^\n]*?response:\s*\{[^{}]*?"bypassReason"\s*:\s*(?P<outcome>\d+)
+    description: 'ZIA bypassed (reason {outcome}): {subject}'
+    importance: MEDIUM
+  - pattern: DNS:\s+Domain:\s+(?P<subject>[\w.-]+\.[a-z]{2,})\s+T2Decision\s+(?P<outcome>\d+)
+    description: ZIA T2 decision {outcome} for {subject}
+    importance: LOW
+  - pattern: Sending Tunnel 1\.0 response Tcp host:\s+(?P<subject>[\w.-]+)\s+ip:\s*(?P<outcome>\d+\.\d+\.\d+\.\d+)
+    description: ZIA tunnel response for {subject}
+    default_outcome: ROUTED
+    importance: LOW
+  - pattern: ZIA[^\n]{0,80}?(?P<outcome>BLOCKED|ALLOWED|QUARANTINE|SANDBOX)\b[^\n]{0,80}?url=(?P<subject>[^\s\"'>,;]+)
+    description: 'ZIA {outcome}: {subject}'
+  - pattern: (?:ZIA|Zscaler)[^\n]{0,80}?url\s+(?:category|class)\s*[:=]\s*(?P<outcome>\w+)[^\n]{0,80}?(?:url\s*[:=]\s*)?(?P<subject>https?://[^\s\"'>,;]+|[\w.-]+\.[a-z]{2,})
+    description: 'ZIA URL category={outcome}: {subject}'
+  - pattern: (?:ZIA|Zscaler)[^\n]{0,60}?(?P<outcome>malware|threat|phishing|exploit|virus)\s+(?:detected|blocked)[^\n]{0,100}?(?:url\s*[:=]\s*|host\s*[:=]\s*)?(?P<subject>https?://[^\s\"'>,;]+|[\w.-]+\.[a-z]{2,})
+    description: 'ZIA {outcome} blocked: {subject}'
+    default_outcome: BLOCKED
+  - pattern: (?:ZIA|Zscaler)[^\n]{0,60}?DLP[^\n]{0,40}?(?P<outcome>violation|match|trigger)[^\n]{0,80}?(?:url\s*[:=]\s*)?(?P<subject>https?://[^\s\"'>,;]+|[\w.-]+\.[a-z]{2,})?
+    description: 'ZIA DLP {outcome}: {subject}'
+    default_outcome: BLOCKED
+  - pattern: (?:ZIA|Zscaler)[^\n]{0,60}?(?P<outcome>SSL\s+bypass|SSL\s+inspect|no\s+decrypt)[^\n]{0,80}?(?P<subject>[\w.-]+\.[a-z]{2,})?
+    description: 'ZIA {outcome}: {subject}'
+    default_outcome: BYPASS
+  - pattern: (?:ZIA|Zscaler)\s+policy[^\n]{0,40}?(?P<outcome>allow|block|deny|bypass)[^\n]{0,100}?(?:rule\s*[:=]\s*|for\s+)?(?P<subject>https?://[^\s\"'>,;]+|[\w.-]+\.[a-z]{2,})?
+    description: 'ZIA policy {outcome}: {subject}'
+  FIREWALL:
+  - pattern: Connection failed \(Error:\s*Exception:\s*Unable to connect to ZEN\)
+    description: Unable to connect to ZEN
+    default_outcome: ZEN_UNREACHABLE
+    importance: CRITICAL
+  - pattern: Connection failed \(Error:\s*Connection refused:\s*(?P<subject>\d+\.\d+\.\d+\.\d+:\d+)\)
+    description: 'Connection refused: {subject}'
+    default_outcome: REFUSED
+    importance: HIGH
+  - pattern: Connection failed \(Error:\s*Timeout:\s*connect timed out:\s*(?P<subject>\d+\.\d+\.\d+\.\d+:\d+)\)
+    description: 'Connect timeout: {subject}'
+    default_outcome: TIMEOUT
+    importance: HIGH
+  - pattern: Connection failed \(Error:\s*(?P<outcome>[^)]+?)\)
+    description: 'Connection failed: {outcome}'
+    importance: HIGH
+  - pattern: (?P<outcome>Client Read Failed|Server Read Failed|Client Write Failed|Server Write Failed)!
+    description: '{outcome}'
+    importance: MEDIUM
+  - pattern: (?:firewall|fw|cloud\s*firewall|cfw)[^\n]{0,40}?(?P<outcome>ALLOW|BLOCK|DROP|DENY|PERMIT|ACCEPT|REJECT)(?:ED)?\b[^\n]{0,120}?(?:dst\s*[:=]?\s*|to\s+|host\s*[:=]?\s*)(?P<subject>\d+\.\d+\.\d+\.\d+(?::\d+)?|[\w.-]+\.[a-z]{2,}(?::\d+)?)
+    description: 'Firewall {outcome}: {subject}'
+  - pattern: (?:cfw|cloud.firewall)[^\n]{0,40}?action\s*[:=]\s*(?P<outcome>blocked|allowed|dropped)[^\n]{0,120}?(?:dst[_.]?ip|destination|host)\s*[:=]\s*(?P<subject>\d+\.\d+\.\d+\.\d+(?::\d+)?|[\w.-]+\.[a-z]{2,})
+    description: 'Cloud firewall {outcome}: {subject}'
+  - pattern: (?P<outcome>connection\s+(?:refused|reset|blocked|dropped))\s+(?:by\s+(?:firewall|peer)\s+)?(?:to|from)\s+(?P<subject>\d+\.\d+\.\d+\.\d+(?::\d+)?|[\w.-]+\.[a-z]{2,})
+    description: 'Flow {outcome}: {subject}'
+  - pattern: (?:iptables|pf|WFP|Windows\s+Filter)[^\n]{0,40}?(?P<outcome>DROP|BLOCK|DENY|REJECT)[^\n]{0,120}?(?:DST|dst)\s*[:=]\s*(?P<subject>\d+\.\d+\.\d+\.\d+(?::\d+)?)
+    description: '{outcome}: {subject}'
+  - pattern: (?P<outcome>blocked|denied)\s+(?:outbound|inbound)\s+(?:connection\s+)?(?:to\s+)?(?P<subject>\d+\.\d+\.\d+\.\d+(?::\d+)?|[\w.-]+\.[a-z]{2,}(?::\d+)?)
+    description: 'Flow {outcome}: {subject}'
+  TRACE:
+  - pattern: \-\>\s+\S+\s+TCP\s+\d+\s+\-\>\s+443[^\n]{0,100}?\[(?P<outcome>SYN|SYN,ACK|PSH,ACK|RST|FIN)[^\]]*\]\s*\(HTTPS\)\s+SNI=(?P<subject>[\w.-]+)
+    description: TLS ClientHello [{outcome}] SNI={subject}
+  - pattern: \s+UDP\s+\d+\s+\-\>\s+53[^\n]{0,60}?Q=(?P<subject>[\w.-]+\.[a-z]{2,})(?:\s+Type=(?P<outcome>\w+))?
+    description: 'DNS query {outcome}: {subject}'
+  - pattern: (?P<subject>\d+\.\d+\.\d+\.\d+)\s+\-\>\s+\d+\.\d+\.\d+\.\d+\s+TCP\s+\d+\s+\-\>\s+(?P<outcome>\d+)\s+\[RST[^\]]*\]
+    description: TCP RST to port {outcome} from {subject}
+    default_outcome: RST
+  - pattern: (?P<subject>\d+\.\d+\.\d+\.\d+)\s+\-\>\s+\d+\.\d+\.\d+\.\d+\s+ICMP[^\n]{0,40}?Type=3[^\n]{0,20}?Code=(?P<outcome>\d+)
+    description: ICMP Dest Unreachable code={outcome} from {subject}
+  - pattern: \-\>\s+\S+\s+UDP\s+\d+\s+\-\>\s+443[^\n]{0,80}?DTLS/\d+\.\d+\s+(?P<outcome>Handshake|Alert|ApplicationData)[^\n]{0,60}?SNI=(?P<subject>[\w.-]+)
+    description: DTLS {outcome} SNI={subject}
+  - pattern: TCP\s+Retransmission[^\n]{0,80}?(?:to\s+)?(?P<subject>\d+\.\d+\.\d+\.\d+|[\w.-]+\.[a-z]{2,})
+    description: TCP retransmit to {subject}
+    default_outcome: WARN
