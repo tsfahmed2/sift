@@ -1,0 +1,566 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# Sift — Product Configuration (currently tuned for Zscaler Client Connector)
+#
+# Sift is a YAML-driven log diagnostics engine. This file defines ALL
+# product-specific settings. To point Sift at a different product's logs,
+# edit the fields below (or maintain a second product.yaml). The engine
+# itself is product-agnostic.
+#
+# Field glossary:
+#   analyzer_name    — the name of this tool (shown in banner, window title,
+#                      report header/footer). Always "Sift" unless you fork it.
+#   product_name     — short name of the product BEING ANALYZED.
+#   product_full_name— long name of the product being analyzed.
+#   report_title     — heading used in the generated HTML report.
+# ──────────────────────────────────────────────────────────────────────────────
+
+analyzer_name: "Sift"
+analyzer_tagline: "YAML-driven log diagnostics"
+
+# Internal: which product's logs this configuration covers. Used by the
+# detection engine to scope log-file globs and process names. Not shown
+# to users in the UI — see analyzer_name / report_title for visible text.
+product_name: "endpoint client"
+product_full_name: "endpoint client"
+author: "Tausif Ahmed"
+report_title: "Log Analysis Report"
+
+# Used for user-writable config dirs (~/.{app_id}/ or %LOCALAPPDATA%/{app_id}/)
+app_id: "sift"
+# Prefix for auto-generated report filenames
+report_filename_prefix: "sift_report"
+
+# ── Banner ────────────────────────────────────────────────────────────────────
+cli_banner: |
+  Sift — Log Diagnostics (Cross-Platform)
+  Currently tuned for: Zscaler Client Connector
+
+# ── Per-OS log directory search paths ─────────────────────────────────────────
+log_dirs:
+  macos:
+    - "/Library/Application Support/Zscaler"
+    - "/Library/Application Support/Zscaler/Logs"
+  windows:
+    - "%ProgramData%/Zscaler"
+  linux:
+    - "/var/log/zscaler"
+    - "/opt/zscaler/var/log"
+    - "/opt/zscaler/logs"
+    - "~/.zscaler/logs"
+    - "/var/log"
+
+# ── Process names (for unified log / journal queries) ─────────────────────────
+process_names:
+  - "ZscalerTunnel"
+  - "ZscalerService"
+  - "ZscalerApp"
+  - "ZscalerDaemon"
+  - "Zscaler"
+  - "com.zscaler"
+
+# ── Log file glob patterns ────────────────────────────────────────────────────
+log_file_patterns:
+  # Product-specific log files
+  - "ZscalerTunnel*.log*"
+  - "ZscalerService*.log*"
+  - "ZscalerApp*.log*"
+  - "ZscalerDaemon*.log*"
+  - "Zscaler*.log*"
+  - "zscaler*.log*"
+  - "ztunnel*.log*"
+  - "zdaemon*.log*"
+  - "zcc*.log*"
+  - "ZSATunnel*.log*"
+  - "ZSATunnel*_log.zip"
+  - "ZSATunnel*.log.zip"
+  - "ZSATunnel*.snapshot"
+  - "ZscalerTunnel*.diag"
+  # Generic log types
+  - "*.log"
+  - "*.log.zip"
+  - "*.snapshot"
+  - "*.diag"
+  # Network state evidence — PowerShell snapshots, EVTX-CSV exports,
+  # netsh / ipconfig / route output. Sift's product is networking, so
+  # any plain-text or CSV evidence in the bundle is in-scope by default.
+  - "*.txt"
+  - "*.csv"
+  - "*.xml"
+  # Client-OS evidence formats (parsed via client_os_parsers.py)
+  - "*.plist"
+  - "*.har"
+  - "*.ips"
+  - "*.crash"
+  - "*.reg"
+  - "*.wer"
+  - "*.dmp"
+  - "*.mdmp"
+  - "*.nettrace"
+  - "*.tracev3"
+  - "sysdiagnose_*.tar.gz"
+  - "sysdiagnose_*.tgz"
+  # Packet captures
+  - "*.pcap"
+  - "*.pcapng"
+  - "*.cap"
+  - "*.etl"
+  # Cisco AnyConnect / Secure Client
+  - "vpnagentd*.log*"
+  - "anyconnect*.log*"
+  - "acvpn*.log*"
+  - "CiscoAnyConnect*.log*"
+  - "csc*.log*"
+  - "acvpnui*.log*"
+  - "acvpndownloader*.log*"
+  - "dart_bundle*.zip"
+  # DART-bundle text-exports (Event Log text dumps + command-output exports)
+  - "AnyConnectVPN*.txt"
+  - "CiscoSecureClient*.txt"
+  - "ZeroTrustAccess*.txt"
+  - "SecureFirewallPosture*.txt"
+  - "NetworkVisibility*.txt"
+  - "NetworkAccessManager*.txt"
+  - "securefirewallposture*.txt"
+  - "csd_sd_logs*.txt"
+  - "*_result.txt"
+  - "netsh_result.txt"
+  - "route_result.txt"
+  - "ipconfig_result.txt"
+  - "netstat_result.txt"
+  - "secure-client-install-state*.txt"
+  - "CollectRegistries*.txt"
+  - "RegTcpip*.txt"
+  - "RegNetBT*.txt"
+  - "TpmInformation*.txt"
+  - "SystemInformation*.xml"
+  # OS / System log files
+  - "*.evtx"
+  - "*_Log_Export*.csv"
+  - "*EventLog*.csv"
+  - "*event_log*.csv"
+  - "*WLAN*.csv"
+  - "*System*.csv"
+  - "*Application*.csv"
+  - "*Security*.csv"
+  # Evidence collection outputs
+  - "*NetworkProfile*.csv"
+  - "*NCSI*.csv"
+  - "*DNS_Client*.csv"
+  - "*Intune_MDM*.csv"
+  - "*GroupPolicy*.csv"
+  - "*MDM_SyncEvents*.csv"
+  - "*MDM_WiFiCSP*.csv"
+  - "*Temporal_Correlation*.csv"
+  - "*WLAN_AutoConfig*.csv"
+  - "*WLAN_8021X*.csv"
+  - "*System_WiFi*.csv"
+  - "*MDM_EnrollmentInfo*.txt"
+  - "*WLAN_InterfaceState*.txt"
+  - "*MANIFEST*.txt"
+  - "*WLAN_Diagnostic*.csv"
+  - "*WlanPref*.csv"
+  - "*NlaSvc*.csv"
+  - "*Intune_MDM_Admin*.csv"
+  - "*Application_Zscaler*.csv"
+  - "*WLAN_Registry_State*.txt"
+  - "*WLAN_ProfilePreference*.txt"
+  - "*WLAN_ProfileRegistry*.reg"
+  - "*NLA_ConnectionState*.txt"
+  - "*NetworkProfile_Detailed*.csv"
+  - "*wlan_trace*.txt"
+  - "*WatchMode_AllDisconnects*.csv"
+  - "*WLAN_Burst_*_Context*.csv"
+  - "*ProcessSnapshot_Burst_*.txt"
+  - "*MANIFEST_WatchMode*.txt"
+  - "*.xml"
+  - "syslog*"
+  - "messages*"
+  - "kern.log*"
+  - "auth.log*"
+  - "daemon.log*"
+  - "NetworkManager*"
+  - "journal*.log*"
+  - "system.log*"
+  - "*.logarchive"
+  - "unified_log*.txt*"
+  - "log_show*.txt*"
+  # ZSA diagnostic bundle files
+  - "ZSATray_*.log*"
+  - "ZSATray_*_log.zip"
+  - "ZSATrayManager_*.log*"
+  - "ZSATrayManager_*_log.zip"
+  - "ZSATrayHelper_*.log*"
+  - "ZSATrayHelper_*_log.zip"
+  - "ZSAService_*.log*"
+  - "ZSAService_*_log.zip"
+  - "ZSAUpm_*.log*"
+  - "ZSAUpm_*_log.zip"
+  - "ZSAUpm_DeviceStats_*.log*"
+  - "ZSAUpm_ZDeviceEvents_*.log*"
+  - "ZSAUpm_ZTraceroute_*.log*"
+  - "ZSAUpm_ZWorkflowExec_*.log*"
+  - "zep_service*.log*"
+  - "zep_service*_log.zip"
+  - "*_log.zip"
+  # System info files
+  - "AppInfo.xml"
+  - "AppEvents.xml"
+  - "SysEvents.xml"
+  - "SetupEvents.xml"
+  - "SystemInfo.xml"
+  - "gpo-result_*.log"
+  - "upm_*.db"
+  - "zscalerconfig_json.enc*"
+
+# ── Lines to skip during detection scanning ───────────────────────────────────
+# Lines containing any of these substrings are excluded from pattern matching
+# to prevent false positives from config dumps and metric summaries.
+skip_substrings:
+  # Config / policy dumps — when the wrapped-line joiner merges these
+  # multi-line policy blobs into one logical line, the line contains
+  # every keyword from the entire policy and triggers many unrelated
+  # detections. Skip them outright.
+  - "Profile Actions:"
+  - "Updating forwarding profile to:"
+  - "Printing sanitized config:"
+  - "Printing config:"
+  - "Sanitized full config:"
+  - "Updating company info to:"
+  - "Updating policy to:"
+  - "companyConfigVersion ="
+  - "companyConfigVersion="
+  - "ZSCodableBaseClass : Unknown keys"
+  - "ZSCodableBaseClass: Unknown keys"
+  - "Unknown keys detected in"
+  - "ZWB::Service Discovery: Url:"
+  - "ZWB: Monitor done:"
+  - "ZTT: SD response domain="
+  # SME proxy CONNECT request log lines — these are routine traffic
+  # records, not failures, and the URL fields can contain arbitrary
+  # tokens that trigger unrelated detections.
+  - "SME request: CONNECT"
+  - "SME response:"
+
+# ── Resource limits ──────────────────────────────────────────────────────────
+# Caps that prevent runaway memory on multi-GB log corpora.
+# These are upper bounds; healthy bundles never approach them.
+limits:
+  # Per-source line cap for the in-memory source_lines_index. When a
+  # single source file exceeds this many lines, only the LAST N are
+  # kept (sliding window via collections.deque). Evidence-window and
+  # related-log-pattern lookups operate on this truncated view.
+  # 500K lines × ~120 bytes avg ≈ 60 MB per source — small enough that
+  # 50 sources still fits in 3 GB. Increase only if you genuinely need
+  # context from very early in a multi-week log.
+  max_lines_per_source: 500000
+
+  # Maximum total lines the collector will ingest before stopping.
+  # Overridden by --max-lines on the CLI. 0 = uncapped (default).
+  max_lines_total: 0
+
+# ── Version detection ─────────────────────────────────────────────────────────
+version_detection:
+  macos:
+    plist_paths:
+      - "/Applications/Zscaler/Zscaler.app/Contents/Info.plist"
+    plist_key: "CFBundleShortVersionString"
+  windows:
+    registry_paths:
+      - 'HKLM\SOFTWARE\Zscaler Inc.\Zscaler'
+      - 'HKLM\SOFTWARE\WOW6432Node\Zscaler Inc.\Zscaler'
+    registry_value: "version"
+  linux:
+    package_names:
+      - "zscaler"
+    version_file: "/opt/zscaler/version"
+
+# ── Unified / system log queries ──────────────────────────────────────────────
+system_log_queries:
+  macos_unified:
+    predicate: 'process == "ZscalerTunnel" OR process == "ZscalerService" OR process == "ZscalerApp" OR subsystem CONTAINS "com.zscaler"'
+  windows_event_log:
+    provider_names:
+      - "Zscaler"
+      - "ZscalerService"
+      - "ZSATunnel"
+      - "ZscalerTunnel"
+  linux_journal:
+    units:
+      - "zscaler*"
+    grep_patterns:
+      - "zscaler|zs[ae]tunnel"
+
+# ── Named network ports ──────────────────────────────────────────────────────
+named_ports:
+  8799: "ZCC-Health"
+  9443: "ZPA-Broker"
+  9480: "ZPA-Data"
+  10000: "ZPA-Alt"
+  30000: "ZCC-Tunnel"
+
+# ── Traffic identification (for deep analysis) ────────────────────────────────
+traffic_identification:
+  ip_prefixes:
+    - "165.225."
+    - "104.129."
+    - "136.226."
+    - "147.161."
+  sni_patterns:
+    - "zscaler"
+    - "zscloud"
+    - "zpath"
+    - "zdx"
+  service_ports:
+    443: "ZIA-Gateway"
+    8799: "ZCC-Health"
+    9443: "ZPA-Broker"
+    9480: "ZPA-Data"
+    10000: "ZPA-Alt"
+    30000: "ZCC-Tunnel"
+  # SNI keyword → service label (for _identify_service in deep analysis)
+  sni_service_map:
+    "gateway": "Zscaler-ZPA-Gateway"
+    "broker": "Zscaler-ZPA-Broker"
+    "zdx": "Zscaler-ZDX"
+  # Default service name when traffic matches product but no SNI rule hits
+  default_service: "Zscaler-ZIA"
+
+# ── UPM event storm thresholds ────────────────────────────────────────────────
+storm_thresholds:
+  zcc_t2_connection_timeout_zsddc: 50
+  zcc_t1_connection_timeout_zsddc: 50
+  zcc_zia_state_flap_up: 20
+  zcc_zia_state_flap_down: 20
+  zcc_zpa_state_flap_up: 20
+  zcc_zpa_state_flap_down: 20
+  zcc_network_disconnect: 30
+  zcc_network_connect: 30
+  zcc_pac_download_failed: 10
+  zcc_pac_download_failed_t1: 10
+  zcc_pac_download_failed_t2: 10
+  zcc_tunnel_establishment_failure: 10
+  zcc_proxy_health_bad: 20
+  zcc_zia_internal_error: 10
+  zcc_zia_server_down_error: 10
+  zcc_dtls_to_tls_fallback: 5
+  _default: 100
+
+# ── Fine-grained category icons (for individual finding rows) ─────────────────
+# These icons appear on each finding card next to the category name. Distinct
+# from the broad group icons below (which appear on section headers).
+fine_category_icons:
+  Disconnect:     "\u26A1"
+  Authentication: "\U0001F510"
+  DNS:            "\U0001F310"
+  Network:        "\U0001F50C"
+  Sleep/Wake:     "\U0001F4A4"
+  ZPA:            "\U0001F512"
+  ZIA:            "\U0001F6E1"
+  System:         "\u2699"
+  Performance:    "\U0001F4CA"
+  VPN:            "\U0001F510"
+
+# ── Broad category grouping for reports ───────────────────────────────────────
+# Maps fine-grained detection categories → broad groups for display.
+categories:
+  - group: "Connectivity & Tunnel"
+    icon: "\U0001f50c"
+    description: "Tunnel drops, network changes, VPN conflicts, sleep/wake disruptions, and Wi-Fi/Ethernet connectivity problems."
+    members:
+      - "Disconnect"
+      - "Network"
+      - "Sleep/Wake"
+      - "VPN"
+  - group: "Authentication & Identity"
+    icon: "\U0001f510"
+    description: "Credential failures, SAML/SSO token issues, certificate errors, and identity provider connectivity."
+    members:
+      - "Authentication"
+  - group: "DNS & Name Resolution"
+    icon: "\U0001f310"
+    description: "DNS lookup failures, split-horizon misconfigurations, and DNS-over-tunnel issues."
+    members:
+      - "DNS"
+  - group: "Zscaler Internet Access (ZIA)"
+    icon: "\U0001f6e1\ufe0f"
+    description: "ZIA forwarding profile errors, PAC file issues, traffic routing, and gateway state flapping."
+    members:
+      - "ZIA"
+  - group: "Zscaler Private Access (ZPA)"
+    icon: "\U0001f512"
+    description: "ZPA broker connectivity, app segment configuration gaps, and policy matching errors."
+    members:
+      - "ZPA"
+  - group: "Endpoint & System Health"
+    icon: "\u2699\ufe0f"
+    description: "Driver issues, service crashes, OS extension conflicts, permission denials, and device configuration problems."
+    members:
+      - "System"
+  - group: "Performance & Latency"
+    icon: "\U0001f4ca"
+    description: "High latency, MTU/fragmentation issues, rate limiting, and throughput degradation."
+    members:
+      - "Performance"
+
+# ── Bundle detection (for batch analysis) ─────────────────────────────────────
+bundle_indicators:
+  - "ZSATunnel"
+  - "ZSAService"
+  - "ZSATray"
+  - "AppInfo.xml"
+
+# ── Domain exclusion for DNS extraction ───────────────────────────────────────
+dns_domain_exclude:
+  - "com.apple"
+  - "com.zscaler"
+  - "com.cisco"
+  - "com.crowdstrike"
+  - "com.microsoft"
+  - "com.apple.networkextension"
+  - "ip6.arpa"
+
+# ── Source file coverage buckets ──────────────────────────────────────────────
+source_coverage:
+  - bucket: "product_logs"
+    label: "Zscaler Client Logs"
+    patterns:
+      - "zscaler"
+      - "zsatunnel"
+      - "zsaservice"
+      - "zsatray"
+      - "zsaupm"
+      - "zep_service"
+      - "ztunnel"
+  - bucket: "system_logs"
+    label: "System / OS Logs"
+    patterns:
+      - "evtx"
+      - "syslog"
+      - "system.log"
+      - "unified_log"
+      - "journal"
+  - bucket: "network_captures"
+    label: "Network Captures"
+    patterns:
+      - ".pcap"
+      - ".etl"
+  - bucket: "evidence_scripts"
+    label: "Evidence Collection"
+    patterns:
+      - "wlan"
+      - "ncsi"
+      - "mdm"
+      - "networkprofile"
+
+# ── Enterprise auto-detection patterns (used by enterprise_config.py) ────────
+# Patterns for recognising product infrastructure in raw log content.
+enterprise_detection:
+  # Cloud instance detection: looks for <subdomain>.<cloud_name> in log lines
+  cloud_instance:
+    subdomains: ["gateway", "pac", "mobile", "login", "tunnel"]
+    # Each entry is a raw regex fragment (no anchors/flags — joined with |)
+    cloud_names:
+      - "zscaler(?:one|two|three|four|five|beta|gov|govus|ten)?"
+      - "zscloud"
+      - "zscalergov"
+
+  # PAC URL detection: full regex for remote PAC URLs (must have one capture group)
+  pac_url_pattern: >-
+    (?:https?://)(pac\.(?:zscaler(?:one|two|three|four|five|beta|gov|govus|ten)?|zscloud|zscalergov)\.net/[^\s"'\\,)]+)
+
+  # Forwarding profile extraction: literal trigger string in log lines
+  forwarding_profile_trigger: "Updating forwarding profile to:"
+
+  # Domains excluded from PAC bypass domain extraction (product infrastructure)
+  infrastructure_domains:
+    - "gateway.zscalerthree.net"
+    - "login.zscalerthree.net"
+    - "filecheck.zscaler.com"
+    - "speedtest.zscaler.com"
+    - "sitereview.zscaler.com"
+    - "ip.zscaler.com"
+
+# ── OS detection markers (for inferring OS from log content) ──────────────────
+os_detection:
+  macos:
+    - "ztunnel/1.0"
+    - "/Library/Application Support/"
+    - "com.zscaler."
+    - "macOS"
+    - "Darwin"
+  windows:
+    - "ProgramData"
+    - "ZSATunnel"
+    - "ZSAService"
+    - "HKLM"
+    - "Windows"
+  linux:
+    - "/opt/zscaler"
+    - "systemd"
+    - "journald"
+
+# ── Network flow diagram — hop labels and per-finding failure point ──────────
+# Drives the 5-box SVG flow diagram drawn for each finding in reporters_svg.py.
+# `hops` is the ordered list of labels. `category_failure_hop` / `issue_failure_hop`
+# map a detection's category or id to the 0-based index into `hops` where the
+# failure is drawn (red). Product-agnostic; rename "Tunnel Edge" etc. for your
+# product if desired.
+network_flow:
+  hops: ["Endpoint", "Local Network", "DNS/Proxy", "Tunnel Edge", "Destination"]
+  category_failure_hop:
+    DNS: 2
+    ZIA: 3
+    ZPA: 3
+  issue_failure_hop:
+    VPN-003: 2
+    NET-003: 3
+    NET-007: 3
+    NET-005: 1
+    NET-006: 1
+    NET-008: 1
+    DISC-001: 1
+    DISC-002: 1
+    DISC-003: 1
+    DISC-004: 1
+    DISC-005: 1
+    DISC-006: 1
+
+# ── Connectivity-impact classification for the interactive timeline JS ───────
+# IDs in `disconnect` render as full-outage events (score 0.0); ids in `degrade`
+# render as degraded-service (0.35). Anything else falls back to severity-based
+# scoring. Edit these lists to align with your product's findings catalog.
+connectivity_impact:
+  disconnect:
+    - DISC-001
+    - DISC-002
+    - DISC-003
+    - DISC-004
+    - DISC-005
+    - TUNNEL-001
+    - TUNNEL-002
+    - ZCC-001
+    - NET-026
+  degrade:
+    - NET-001
+    - NET-003
+    - NET-005
+    - NET-006
+    - NET-007
+    - NET-008
+    - ZPA-001
+    - ZPA-002
+    - ZPA-004
+    - ZIA-001
+    - ZIA-002
+    - ZIA-003
+    - ZIA-008
+    - CONN-005
+    - VPN-001
+    - VPN-002
+    - VPN-003
+
+
+# ── Timeline config lives in timeline.yaml ────────────────────────────────────
+# Connectivity state machines, timeline event categories, pattern lists, and the
+# importance threshold are now in `timeline.yaml` (sibling file). Loaded
+# automatically. Edit timeline.yaml to customize the chronological report.
