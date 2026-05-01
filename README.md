@@ -16,7 +16,7 @@ life through the system). If you're extending it, jump to §6
 
 ---
 
-## 1. Mental model
+## 1. Sift model
 
 Sift takes a **diagnostic bundle** (a folder of `.log`, `.log.zip`,
 `.evtx`, `.csv`, `.txt`, `.pcap`, `.etl`, `.cab`, `.snapshot`,
