@@ -1,0 +1,70 @@
+version: "2.7"
+updated: "2026-05-01"
+detection_count: 199
+# Per-file version metadata. Each entry tracks the schema/content version
+# of one YAML, so the GUI editor can display "loaded connectivity.yaml v2.1"
+# when that file is opened. When you edit a file, bump its entry here AND
+# the top-level `version`.
+files:
+  authentication.yaml:        { version: "2.2", updated: "2026-04-28" }
+  bypass_sequences.yaml:      { version: "2.0", updated: "2026-04-23" }
+  categories.yaml:            { version: "1.0", updated: "2026-04-27" }
+  cause_effects.yaml:         { version: "2.6", updated: "2026-05-01" }
+  cisco_secure_client.yaml:   { version: "2.6", updated: "2026-05-01" }
+  connectivity.yaml:          { version: "2.3", updated: "2026-04-28" }
+  dns.yaml:                   { version: "2.1", updated: "2026-04-28" }
+  dsl_examples.yaml:          { version: "2.4", updated: "2026-04-28" }
+  logfiles.yaml:              { version: "2.0", updated: "2026-04-23" }
+  macos.yaml:                 { version: "2.4", updated: "2026-04-28" }
+  network_state.yaml:         { version: "1.0", updated: "2026-04-27" }
+  system.yaml:                { version: "2.3", updated: "2026-04-28" }
+  trace_detections.yaml:      { version: "2.0", updated: "2026-04-23" }
+  trace_events.yaml:          { version: "1.1", updated: "2026-04-27" }
+  vpn.yaml:                   { version: "2.2", updated: "2026-04-28" }
+  windows.yaml:               { version: "2.2", updated: "2026-04-28" }
+  zia.yaml:                   { version: "2.4", updated: "2026-04-28" }
+  zpa.yaml:                   { version: "2.4", updated: "2026-05-01" }
+changelog:
+  # ── 2.7 (2026-05-01): Reverted CSC-014 — wrong root cause for the bundle that motivated it ──
+  - "2.7 (2026-05-01): Reverted CSC-014 (AnyConnect Socket Filter Code-Signature Validation Failure). The bundle that triggered the addition was actually the route-table-overwrite-by-AnyConnect pattern already covered by CSC-002 (ROUTEMGR_ERROR_ROUTE_TABLE_VERIFICATION_FAILED) and CSC-009 (reason-code-15 reconnect loop). Code-sign signatures in acsock.log were a benign reload during cleanup, not a fault. Removed the detection block from cisco_secure_client.yaml and the [CSC-014, VPN-001] / [CSC-014, NET-001] cause-effect pairs."
+  # ── 2.6 (2026-05-01): Disconnect investigation — ArKannan macOS bundle ──
+  - "2.6 (2026-05-01): ZPA-003 broadened — added three new patterns to catch sustained read-side timeouts (ZpnBrokerConn:0:Zpn socket read failed!.*Error: 60.*Timeout), the UPM event signature (zcc_zpa_failed_read_error), and the all-brokers-cycling case (connect timed out near broker / zpath.net). Description rewritten to distinguish ZPA-003 (unable to recover) from MAC-022 (state flap, recovers between flips). Added home-router / ISP path-block diagnostic to fixes."
+  # ── 2.5 (2026-04-28): DSL-only architecture — legacy scanner retired ──
+  - "2.5 (2026-04-28): GUI memory leak fix — Sift.app's parent process was growing to 21+ GB while the analyzer subprocess stayed flat at 1.35 GB. Root cause: the GUI's _worker thread called `self.after(0, self._gui_log, line)` for EVERY analyzer stdout line in verbose mode, queuing an unbounded number of Tk callbacks that each pinned a string in memory. Replaced with a bounded `queue.Queue(maxsize=10000)` + periodic main-thread drain (200 lines / 80 ms tick). When the queue is full, lines are dropped and a single `[GUI] dropped N lines` notice is surfaced. Also capped the Tk Text widget at 5000 lines (oldest dropped on insert). Stress-tested: 500k flooded lines now hold steady at ~14 MB instead of ballooning to 21 GB. The full transcript is still preserved on disk in *_debug.log."
+  - "2.5 (2026-04-28): DSL scan literal-anchor prefilter — for each detection, analysis.py walks the detect spec, extracts the longest literal substring from every `any_of` regex via `_extract_literal_hint`, and compiles a single case-insensitive alternation. Scoped events are filtered through this anchor regex BEFORE the heavy detection-engine pass; if no events survive, evaluate_detection is skipped entirely. 195/199 detections get an anchor (the remaining 4 have at least one too-generic pattern and run unfiltered). Combined with source-bucketing this gives 15-50x total speedup vs the original full-stream walk. Verified across all 199 detections that anchor-filtered runs produce identical hit counts to the unscoped baseline."
+  - "2.5 (2026-04-28): DSL scan ~4x faster on real bundles — analysis.py now pre-buckets events by source basename once, then walks each detection's `detect:` spec to gather every `sources:` regex and unions the matching buckets into a per-detection scoped event list. Detections with narrow source filters (e.g. CSC-011 → AnyConnect/CiscoSecure only) measure 30x+ speedup; broad-scope detections see 2-4x. Eliminates the per-event source-filter check inside the inner regex loop."
+  - "2.5 (2026-04-28): DSL engine — `_populate_timestamps()` now strips tzinfo when populating each match's timestamp. Cross-format detections (e.g. CSC-011 firing on both AnyConnectVPN.txt tz-naive AND AnyConnectVPN.evtx tz-aware) used to crash with `can't compare offset-naive and offset-aware datetimes` inside enrich.stats / enrich.rate / burst sort. Wall-clock values are preserved; only tz metadata is dropped."
+  - "2.5 (2026-04-28): analysis.py — fixed `_rss_mb()` unit-label bug. Both branches of the if/else returned the same expression, so on macOS where `ru_maxrss` is in BYTES the post-collection [RSS] log line printed `1183408 MB` (actually 1.16 GB). Now branches on `sys.platform == 'darwin'`."
+  - "2.5 (2026-04-28): paths.py now resolves detections PER FILE (user copy vs bundled), gated by the per-file version in detections_manifest.yaml. Replaces the all-or-nothing logic where any YAML in ~/.sift/detections/ silently shadowed the entire bundled set. Stale per-file overrides are detected (note printed to stderr) and the bundled copy is used. The GUI editor's first-run auto-copy of bundled YAMLs into ~/.sift/detections/ has been removed — saves write per-file with a manifest version bump above bundled, so real edits stick until the next Sift release bumps that file."
+  - "2.5 (2026-04-28): All 182 detections that historically used `patterns:` shorthand have been converted to author-form DSL `detect: { match: { any_of, sources, threshold } }` blocks. The remaining 5 detections that had both legacy + DSL had their legacy `patterns:` / `min_count:` fields stripped. YAML files now express detections in canonical DSL form."
+  - "2.5 (2026-04-28): Multiprocess legacy scanner (`_scan_chunk_for_issues`, `IssueDetector._compiled`, the parallel chunked scan) deleted from `analysis.py`. The DSL engine is now the sole detection path."
+  - "2.5 (2026-04-28): `extractor_registry.py` and the entire `zscaler_analyzer/extractors/` directory deleted. DSL `enrich:` blocks (counters / aggregate / state_machine / collect_unique / rate / stats) provide the same per-finding enrichment data. 8 Python extractor modules removed."
+  - "2.5 (2026-04-28): Legacy recovery-state pass deleted from `analysis.py`. The DSL pass's recovery-state classification handles every finding now."
+  - "2.5 (2026-04-28): Side effect — false positive count drops because DSL `match.sources` filtering is consistently applied. Detections with file-scoped `log_sources:` no longer fire on out-of-scope inputs (e.g., NET-* detections scoped to ZSATunnel logs no longer match AnyConnectVPN.txt content)."
+  - "2.5 (2026-04-28): Loader auto-synthesizes a `detect: { match: ... }` block from `patterns:` when only the legacy form is present. Authors can still write `patterns:` shorthand if they prefer; engine sees it as DSL."
+  # ── 2.4 (2026-04-28): GEICO Steve Nahra disconnect-storm investigation ──
+  - "2.4 (2026-04-28): Added CSC-011 (Cisco DPD Failure / Gateway Unresponsive). Detects `TUNNELPROTOCOLDPDMGR_ERROR_NO_DPD_RESPONSE` in AnyConnect logs — the upstream root cause of route-thrash / NetworkChange-event storms / ZIA flapping cascades. Includes recovery: block, references to Cisco DPD docs."
+  - "2.4 (2026-04-28): Added CSC-012 (Cisco Tunnel Termination Storm) — fires on `Tunnel going down without close-message` + `SOCKETTRANSPORT_ERROR_GET_RESULT_FAILURE` patterns indicating ungraceful tunnel teardowns."
+  - "2.4 (2026-04-28): Added CSC-013 (Cisco Reconnect Storm — Any Reason Code) — generalization of CSC-009 (which only caught reason-code 15). Detects 5+ reconnect cycles in 4 hours regardless of underlying reason code."
+  - "2.4 (2026-04-28): Added 15 cause-effect pairs chaining CSC-011 → CSC-013/CSC-012 → NET-001/AUTH-005/ZIA-003/BYP-002. Root-cause correlator now traces ZIA flapping back to AnyConnect DPD failures."
+  - "2.4 (2026-04-28): PAC-001 + PAC-001-DSL — distinguish server-side vs client-side template variables. ${ZAPP_*} / ${Z_*} tokens (substituted by ZTunnel at parse time) excluded from bug detection via negative lookahead. Only ${secondary_gateway} family flagged as bugs. Aggregate now exposes `server_side_template_vars` (actionable) and `client_side_template_vars` (informational) separately."
+  # ── 2.3 (2026-04-28): macOS, false-positive, and recovery sweeps ──
+  - "2.3 (2026-04-28): Added 6 macOS detections (MAC-040 ZDP Not Installed, MAC-041 DDIL Empty Configuration, MAC-042 Keychain Item Not Found -25300, MAC-043 TMS Tray PID Monitor Retry Storm, MAC-044 ZNotificationManager Suppression Burst, MAC-045 ZDX Update Info / Log Fetch Failures)."
+  - "2.3 (2026-04-28): Tightened false-positive detections — NET-003 (Firewall Blocking) now requires Zscaler-endpoint context (no more matching `tunnel` in User-Agent strings); SYS-001 / SYS-002 / ZDX-002 patterns hardened against config-dump joined-line false matches."
+  - "2.3 (2026-04-28): Fixed LNX-* false-positives on Windows logs. LNX-001..005 had `zscaler.*\\.log` in log_sources which matched `C:\\ProgramData\\Zscaler\\...log` paths. Removed; added `platforms: [linux]`. Tightened LNX-004 patterns to require literal `/dev/net/tun` or `TUNSETIFF` tokens."
+  - "2.3 (2026-04-28): Fixed WIN-002 mis-scoping (was firing on macOS ZSATray logs). Re-scoped to Windows-only sources with Windows-specific signatures (sc.exe, 0x00000424 service-control errors)."
+  - "2.3 (2026-04-28): Added recovery: blocks to PAC-001, MAC-001, MAC-005, MAC-010, VPN-001, BYP-001, AUTH-001, SYS-007, SYS-015. Recovery state count for typical bundle goes from 0/N to 13/N classified."
+  - "2.3 (2026-04-28): NET-003 — added recovery: block. Resolver = `ZPHM:.*Healthy SME IP` so transient firewall hiccups self-classify as recovered."
+  - "2.3 (2026-04-28): PAC-001 hit-count inflation fix. detect.match narrowed to template-variable-only signatures. Broad patterns (every PROXY directive, every PAC URL) moved to enrich-only context. PAC-001-DSL: same fix. Hit count 4861 → 1 on real bug."
+  - "2.3 (2026-04-28): ZPA-009 pattern order fix. The JSON response order is `name=...,error=ZPN_ERR`; original regex required `error.*name` order and missed valid matches. Now catches both VPN-domain rejection patterns."
+  - "2.3 (2026-04-28): ZPA-004 + ZPA-009 — added per-hostname enrich.aggregate (rejected_hosts / vpn_hosts_rejected) plus recovery: block (resolves on `has_a:1` successful broker response). Surfaces top-N rejected hostnames with counts, and classifies whether app-check gaps are persistent vs intermittent."
+  # ── 2.2 (2026-04-27): network state + categories ──
+  - "2.2 (2026-04-27): Added network_state.yaml — 10 new detections (NET-030..NET-039)"
+  - "2.2 (2026-04-27): Added categories.yaml — area-driven log_sources resolution"
+  - "2.2 (2026-04-27): Added 25+ cause-effect edges for NET-030..NET-039 → existing connectivity findings"
+  # ── 2.1 (2026-04-23) ──
+  - "2.1 (2026-04-23): Added NET-026 (Proxy CONNECT Storm to Container/VM Private IP 172.16.0.0/12)"
+  - "2.1 (2026-04-23): Added ZIA-008 (ZPHM Ephemeral Port Exhaustion)"
+  - "2.1 (2026-04-23): Added 7 cause-effect pairs linking NET-026 to downstream effects"
+  # ── 2.0 baseline ──
+  - "2.0 (baseline): 163 main detections + 1 trace detection"

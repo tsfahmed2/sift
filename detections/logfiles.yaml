@@ -1,0 +1,82 @@
+- id: LOG-010
+  name: DNS Resolution Failures in Capture
+  severity: HIGH
+  category: Trace Files
+  description: Packet capture shows DNS NXDOMAIN or SERVFAIL responses for Zscaler-related domains, preventing tunnel establishment.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - DNS.*(?:NXDOMAIN|SERVFAIL|REFUSED).*(?:zscaler|zscloud|zpath|zdx)
+      - (?:name\s+resolution|dns\s+lookup)\s+fail.*(?:zscaler|zscloud)
+      - (?:zscaler|zscloud|zpath|zdx).*(?:NXDOMAIN|not\s+found|unresolvable)
+      - dns.*(?:timeout|fail).*(?:gateway|pac|enforcement)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Verify DNS resolution: `nslookup gateway.<cloud>.zscaler.net` or `dig gateway.<cloud>.zscaler.net` (replace <cloud> with your Zscaler cloud name).'
+  - 'Check DNS server configuration: ensure corporate DNS can resolve your Zscaler cloud domains.'
+  - If behind a captive portal, complete portal authentication first.
+  - Check for DNS hijacking or interception by the local network.
+- id: LOG-011
+  name: Non-Standard Log File Location
+  severity: LOW
+  category: Log Files
+  description: Zscaler logs are being written to a non-standard location, which may indicate a custom deployment, a moved installation, or a permission issue causing fallback to alternate paths.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  detect:
+    match:
+      any_of:
+      - (?:log|config)\s+(?:path|dir|directory|location).*(?:changed|moved|redirect|fallback)
+      - (?:writing|saving|logging)\s+to\s+(?:alternate|fallback|temp).*(?:path|dir|location)
+      - (?:zscaler|ZSA).*(?:log|config).*(?:temp|tmp|user.*appdata)
+      - (?:cannot|unable)\s+(?:write|create).*(?:standard|default).*(?:log|path)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+  fixes:
+  - 'Verify expected log locations: macOS `/Library/Application Support/Zscaler/Logs/`, Windows `C:\ProgramData\Zscaler\Logs\`.'
+  - Check directory permissions and ensure the Zscaler service account has write access.
+  - Reinstall the Zscaler client to restore default log paths.
+- id: LOG-015
+  name: WFP Filter Blocking Zscaler Traffic
+  severity: CRITICAL
+  category: Trace Files
+  description: Windows Filtering Platform (WFP) diagnostic analysis shows filters actively blocking Zscaler-related traffic, preventing tunnel connectivity.
+  log_sources:
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - WFP.*(?:block|drop).*(?:zscaler|zscloud|zpath|ztunnel)
+      - (?:FWPM|firewall)\s+(?:filter|rule).*block.*(?:zscaler|ZSA)
+      - (?:wfpdiag|WFP).*Zscaler.*(?:BLOCK|DROP|DENY)
+      - packet\s+(?:drop|block|filter).*(?:zscaler|tunnel|ztunnel)
+      sources:
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Run WFP diagnostic: `netsh wfp capture start` / `netsh wfp capture stop`.'
+  - Check for third-party firewall software conflicting with Zscaler (Symantec, McAfee, etc.).
+  - 'Review Windows Defender Firewall rules: `Get-NetFirewallRule | Where-Object { $_.DisplayName -match "Zscaler" }`.'
+  - Ensure Zscaler is excluded from third-party security software scanning.

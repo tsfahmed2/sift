@@ -1,0 +1,163 @@
+# ──────────────────────────────────────────────────────────────────────────────
+#  categories.yaml — area-driven log source resolution
+#
+#  Each detection declares a `category:` (e.g. "Network", "DNS",
+#  "Authentication", "Connectivity"). At load time, Sift expands each
+#  detection's `log_sources:` to include the UNION of:
+#    1. Whatever the detection lists explicitly in its `log_sources:` block
+#    2. The category's implicit pool defined here
+#
+#  This keeps detection YAMLs concise — a "Network"-area detection
+#  automatically picks up new file formats (PowerShell snapshots, CSV
+#  exports, PCAP, EVTX) as soon as they're added to the category pool below.
+#  No more touching every NET-* detection when a new evidence format ships.
+#
+#  The category names used here must match the `category:` field in the
+#  detection YAMLs (case-insensitive match).
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Special: applies to ALL detections regardless of category. Use sparingly.
+__all__:
+  log_sources:
+    - .*\.log
+    - .*\.log\.zip
+    - .*_log\.zip
+
+Network:
+  description: >-
+    Anything that affects packet routing, interface state, addressing,
+    NAT, or transport-layer reachability. The default Sift purview.
+  log_sources:
+    # Zscaler service logs
+    - ZSATunnel.*\.log
+    - ZSAService.*\.log
+    - ZscalerTunnel.*\.log
+    - ZscalerService.*\.log
+    - ZscalerDaemon.*\.log
+    - zdaemon.*\.log
+    - ztunnel.*\.log
+    - zscaler.*\.log
+    # macOS / Linux system logs
+    - system\.log
+    - syslog
+    - kern\.log
+    # PowerShell network state snapshots
+    - routes\.txt
+    - route_result\.txt
+    - ip_addresses\.txt
+    - ip_config\.txt
+    - ipconfig_result\.txt
+    - adapters\.txt
+    - connection_profiles\.txt
+    - dns_servers\.txt
+    - dns_zscaler\.txt
+    - tcp_zscaler\.txt
+    - netstat\.txt
+    - netstat_result\.txt
+    - netsh_result\.txt
+    - wlan_interfaces\.txt
+    - wlan_connected_profile\.txt
+    - wlan_autoconfig\.txt
+    # EVTX-CSV exports
+    - wlan_autoconfig\.csv
+    - wfp_blocks\.csv
+    - network_profile\.csv
+    # Cisco DART text exports
+    - AnyConnectVPN.*\.txt
+    - CiscoSecureClient.*\.txt
+    - NetworkAccessManager.*\.txt
+    - NetworkVisibility.*\.txt
+    - SecureFirewallPosture.*\.txt
+    - ZeroTrustAccess.*\.txt
+    # Generic catch-all for derived synthetic providers
+    - .*WLAN-AutoConfig.*
+    - .*NetworkProfile.*
+    - .*Security-Auditing.*
+    - .*NetRoute.*
+    - .*NetIPAddress.*
+    - .*NetIPConfiguration.*
+    - .*NetAdapter.*
+    - .*DnsClientServer.*
+    - .*ConnectionProfile.*
+    - .*WlanProfile.*
+    - .*Test-NetConnection.*
+
+Connectivity:
+  description: Tunnel up/down, reachability, transport-layer health.
+  log_sources:
+    - ZSATunnel.*\.log
+    - ZSAService.*\.log
+    - ZscalerTunnel.*\.log
+    - ZscalerService.*\.log
+    - ZscalerDaemon.*\.log
+    - zdaemon.*\.log
+    - ztunnel.*\.log
+    - zscaler.*\.log
+    - system\.log
+    - syslog
+    # Network-state snapshots also matter here (e.g. NET-006 802.1X)
+    - netsh_result\.txt
+    - netstat\.txt
+    - netstat_result\.txt
+    - wlan_autoconfig\.csv
+    - wlan_autoconfig\.txt
+    - .*WLAN-AutoConfig.*
+
+DNS:
+  description: Name resolution end-to-end (system resolver, NRPT, tunnel DNS).
+  log_sources:
+    - ZSATunnel.*\.log
+    - ZSAService.*\.log
+    - ZscalerTunnel.*\.log
+    - ZscalerService.*\.log
+    - dns_servers\.txt
+    - dns_zscaler\.txt
+    - .*DnsClientServer.*
+    - .*DNS-Client.*
+
+Authentication:
+  description: User auth flows (SAML, IDP, certificates, browser).
+  log_sources:
+    - ZSATunnel.*\.log
+    - ZSAService.*\.log
+    - ZSATrayManager.*\.log
+    - ZSATrayHelper.*\.log
+    - ZscalerTunnel.*\.log
+    - ZscalerService.*\.log
+    - ZSAUpm.*\.log
+    - .*Security.*\.csv
+
+VPN:
+  description: AnyConnect / Cisco Secure Client interaction with Zscaler.
+  log_sources:
+    - ZSATunnel.*\.log
+    - ZSAService.*\.log
+    - ZscalerTunnel.*\.log
+    - AnyConnectVPN.*\.txt
+    - CiscoSecureClient.*\.txt
+    - csc_.*\.txt
+    - csc_.*\.evtx
+
+System:
+  description: OS-level events (sleep/wake, profile, services).
+  log_sources:
+    - ZSATunnel.*\.log
+    - ZSAService.*\.log
+    - ZscalerTunnel.*\.log
+    - ZscalerService.*\.log
+    - system\.log
+    - syslog
+    - .*Application.*\.evtx
+    - .*System.*\.evtx
+    - network_profile\.csv
+    - .*NetworkProfile.*
+
+# Aliases (so detections can use either casing/spelling)
+network: { alias_of: Network }
+NETWORK: { alias_of: Network }
+connectivity: { alias_of: Connectivity }
+dns: { alias_of: DNS }
+authentication: { alias_of: Authentication }
+auth: { alias_of: Authentication }
+vpn: { alias_of: VPN }
+system: { alias_of: System }

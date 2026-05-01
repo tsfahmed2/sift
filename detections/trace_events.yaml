@@ -1,0 +1,1061 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# Trace event catalog — human-readable translations for raw ETL / EVTX / PCAP
+# event IDs. Loaded at analysis time by trace_enrichment.py; each parsed
+# TraceEvent gets its `human_description`, `category`, `severity`, and
+# structured `fields` populated from this catalog.
+#
+# Schema:
+#   categories:
+#     <category-key>:
+#       label: "display name"
+#       icon:  "emoji"
+#       color: "#hex"
+#       default_severity: INFO | WARNING | ERROR | CRITICAL
+#
+#   providers:
+#     <provider-name>:          # matches TraceEvent.provider
+#       <event_id>:
+#         name: "short name"
+#         description: "Plain-English one-liner (may reference {field_name})"
+#         category: <category-key>
+#         severity: INFO | WARNING | ERROR | CRITICAL    # optional, else category default
+#         # Optional: reason-code table. If the event carries an integer reason/
+#         # error field, this maps it to a human string.
+#         reason_codes:
+#           <int>: "human description"
+#         # Optional: which payload decoder to invoke (from trace_enrichment.py
+#         # decoder registry). Decoder output lands in event.fields.
+#         decoder: <decoder-name>
+# ──────────────────────────────────────────────────────────────────────────────
+
+categories:
+  wifi-connect:
+    label: "WiFi Connection"
+    icon: "📶"
+    color: "#10b981"
+    default_severity: INFO
+  wifi-security:
+    label: "WiFi Security / Auth"
+    icon: "🔒"
+    color: "#8b5cf6"
+    default_severity: INFO
+  wifi-scan:
+    label: "WiFi Scan / Roam"
+    icon: "🔄"
+    color: "#06b6d4"
+    default_severity: INFO
+  wifi-failure:
+    label: "WiFi Failure"
+    icon: "❌"
+    color: "#ef4444"
+    default_severity: ERROR
+  wifi-lifecycle:
+    label: "WLAN Service"
+    icon: "⚙️"
+    color: "#64748b"
+    default_severity: INFO
+  dns:
+    label: "DNS"
+    icon: "🔍"
+    color: "#0ea5e9"
+    default_severity: INFO
+  dns-failure:
+    label: "DNS Failure"
+    icon: "🚫"
+    color: "#dc2626"
+    default_severity: ERROR
+  tcp:
+    label: "TCP / Network"
+    icon: "🌐"
+    color: "#3b82f6"
+    default_severity: INFO
+  tcp-error:
+    label: "TCP Error"
+    icon: "⚠️"
+    color: "#f59e0b"
+    default_severity: WARNING
+  tls:
+    label: "TLS / Handshake"
+    icon: "🔐"
+    color: "#a855f7"
+    default_severity: INFO
+  tls-failure:
+    label: "TLS Failure"
+    icon: "🔓"
+    color: "#dc2626"
+    default_severity: ERROR
+  winsock:
+    label: "Socket (Winsock-AFD)"
+    icon: "🔌"
+    color: "#8b5cf6"
+    default_severity: INFO
+  security-audit:
+    label: "Security Audit"
+    icon: "🛡️"
+    color: "#db2777"
+    default_severity: INFO
+  system:
+    label: "System"
+    icon: "💻"
+    color: "#64748b"
+    default_severity: INFO
+  power:
+    label: "Power / Sleep"
+    icon: "💤"
+    color: "#6366f1"
+    default_severity: INFO
+  network-profile:
+    label: "Network Profile"
+    icon: "📡"
+    color: "#14b8a6"
+    default_severity: INFO
+  generic:
+    label: "Other"
+    icon: "•"
+    color: "#94a3b8"
+    default_severity: INFO
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Reason-code tables — reusable across events
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# IEEE 802.11 disconnect / deauth reason codes (IEEE Std 802.11-2020 §9.4.1.7)
+# Referenced by WLAN-AutoConfig events 11004 and 11010 via `reason_codes: *ieee_80211_reason`
+
+_anchors:
+  ieee_80211_reason: &ieee_80211_reason
+    0: "Reserved / Success"
+    1: "Unspecified reason"
+    2: "Previous authentication no longer valid"
+    3: "Deauthenticated because sending STA is leaving"
+    4: "Disassociated due to inactivity"
+    5: "Disassociated because AP is unable to handle all currently associated STAs"
+    6: "Class 2 frame received from nonauthenticated STA"
+    7: "Class 3 frame received from nonassociated STA"
+    8: "Disassociated because sending STA is leaving"
+    9: "STA requesting (re)association is not authenticated"
+    10: "Disassociated because the information in the Power Capability element is unacceptable"
+    11: "Disassociated because the information in the Supported Channels element is unacceptable"
+    13: "Invalid information element"
+    14: "Message integrity code (MIC) failure"
+    15: "4-way handshake timeout"
+    16: "Group key handshake timeout"
+    17: "Information element in 4-way handshake differs from (re)association request"
+    18: "Invalid group cipher"
+    19: "Invalid pairwise cipher"
+    20: "Invalid AKMP"
+    21: "Unsupported RSN information element version"
+    22: "Invalid RSN information element capabilities"
+    23: "IEEE 802.1X authentication failed"
+    24: "Cipher suite rejected because of the security policy"
+    25: "TDLS direct-link teardown"
+    34: "Disassociated because excessive number of frames need to be acknowledged"
+    35: "Disassociated because STA is transmitting outside the limits of its TXOPs"
+    36: "Requested from peer STA as the STA is leaving the BSS (or resetting)"
+    37: "Requested from peer STA as it does not want to use the mechanism"
+    38: "Requested from peer STA as the STA received frames using the mechanism for which a setup is required"
+    39: "Requested from peer STA due to timeout"
+    45: "Peer STA does not support the requested cipher suite"
+  # IEEE 802.11 status codes (for assoc/auth response)
+  ieee_80211_status: &ieee_80211_status
+    0: "Successful"
+    1: "Unspecified failure"
+    10: "Cannot support all requested capabilities in the Capability Information field"
+    11: "Reassociation denied due to inability to confirm that association exists"
+    12: "Association denied due to reason outside the scope of this standard"
+    13: "Responding STA does not support the specified authentication algorithm"
+    14: "Received an Authentication frame with authentication transaction sequence number out of expected sequence"
+    15: "Authentication rejected because of challenge failure"
+    16: "Authentication rejected due to timeout waiting for next frame in sequence"
+    17: "Association denied because AP is unable to handle additional associated STAs"
+    18: "Association denied due to requesting STA not supporting all of the BSSBasicRateSet rates"
+    37: "The request has been declined"
+    40: "Invalid information element"
+    41: "Group cipher is not valid"
+    42: "Pairwise cipher is not valid"
+    43: "AKMP is not valid"
+    44: "Unsupported RSN information element version"
+    45: "Invalid RSN information element capabilities"
+    46: "Cipher suite rejected because of security policy"
+  # Windows DNS_STATUS / DNS RCODE
+  dns_rcode: &dns_rcode
+    0: "NOERROR — success"
+    1: "FORMERR — server could not interpret the query"
+    2: "SERVFAIL — server failure"
+    3: "NXDOMAIN — name does not exist"
+    4: "NOTIMP — query type not supported"
+    5: "REFUSED — server refused (policy)"
+    6: "YXDOMAIN — name exists when it should not"
+    7: "YXRRSET — RR set exists when it should not"
+    8: "NXRRSET — RR set does not exist"
+    9: "NOTAUTH — not authoritative for zone"
+    10: "NOTZONE — name not in zone"
+  # Windows socket error codes (WSA) subset
+  wsa_error: &wsa_error
+    10004: "WSAEINTR — Interrupted function call"
+    10013: "WSAEACCES — Permission denied"
+    10014: "WSAEFAULT — Bad address"
+    10022: "WSAEINVAL — Invalid argument"
+    10024: "WSAEMFILE — Too many open files"
+    10035: "WSAEWOULDBLOCK — Resource temporarily unavailable"
+    10036: "WSAEINPROGRESS — Operation now in progress"
+    10037: "WSAEALREADY — Operation already in progress"
+    10038: "WSAENOTSOCK — Socket operation on nonsocket"
+    10048: "WSAEADDRINUSE — Address already in use"
+    10049: "WSAEADDRNOTAVAIL — Cannot assign requested address"
+    10050: "WSAENETDOWN — Network is down"
+    10051: "WSAENETUNREACH — Network unreachable"
+    10052: "WSAENETRESET — Network dropped connection on reset"
+    10053: "WSAECONNABORTED — Software caused connection abort"
+    10054: "WSAECONNRESET — Connection reset by peer"
+    10055: "WSAENOBUFS — No buffer space available"
+    10060: "WSAETIMEDOUT — Connection timed out"
+    10061: "WSAECONNREFUSED — Connection refused"
+    10064: "WSAEHOSTDOWN — Host is down"
+    10065: "WSAEHOSTUNREACH — No route to host"
+    10093: "WSANOTINITIALISED — Successful WSAStartup not yet performed"
+    11001: "WSAHOST_NOT_FOUND — Host not found"
+    11002: "WSATRY_AGAIN — Nonauthoritative host not found"
+    11003: "WSANO_RECOVERY — Nonrecoverable error"
+    11004: "WSANO_DATA — Valid name but no data record"
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Event catalog by provider
+# ══════════════════════════════════════════════════════════════════════════════
+
+providers:
+
+  # ─── WLAN-AutoConfig (Microsoft-Windows-WLAN-AutoConfig) ────────────────────
+  WLAN-AutoConfig:
+    8000:
+      name: "WLAN service started"
+      description: "WLAN AutoConfig service has started successfully."
+      category: wifi-lifecycle
+    8001:
+      name: "WLAN service stopped"
+      description: "WLAN AutoConfig service has stopped."
+      category: wifi-lifecycle
+    8002:
+      name: "WLAN service shutdown failed"
+      description: "WLAN AutoConfig failed to shut down cleanly."
+      category: wifi-lifecycle
+      severity: WARNING
+    8003:
+      name: "WLAN-SVC state change"
+      description: "WLAN service state transition."
+      category: wifi-lifecycle
+    11000:
+      name: "Wireless service unavailable"
+      description: "WLAN AutoConfig reports the wireless service is unavailable."
+      category: wifi-failure
+      severity: ERROR
+    11001:
+      name: "Connect attempt started"
+      description: "Client initiated connection to SSID {ssid} (auth={auth_type}, cipher={cipher})"
+      category: wifi-connect
+      decoder: wlan_connect
+    11002:
+      name: "Connect succeeded"
+      description: "Connected to SSID {ssid} (BSSID={bssid}, auth={auth_type})"
+      category: wifi-connect
+      decoder: wlan_connect
+    11003:
+      name: "Connect failed"
+      description: "Connection attempt to SSID {ssid} failed: {failure_reason}"
+      category: wifi-failure
+      severity: ERROR
+      decoder: wlan_connect
+      reason_codes:
+        0: "Success"
+        163841: "Access denied by AP / wrong credentials"
+        163842: "Authentication timed out"
+        163843: "Association timed out"
+        163856: "Invalid configuration"
+        163872: "Radio turned off via switch or software"
+        163876: "No matching network found"
+        163892: "Driver returned failure"
+        163907: "IHV operation timed out"
+        163917: "Profile disabled"
+        163921: "AP lacks required security"
+    11004:
+      name: "Disconnected"
+      description: "Disconnected from SSID {ssid}: {reason}"
+      category: wifi-connect
+      decoder: wlan_disconnect
+      reason_codes: *ieee_80211_reason
+    11005:
+      name: "Roaming started"
+      description: "Roaming from BSSID {old_bssid} to {new_bssid} (SSID={ssid})"
+      category: wifi-scan
+      decoder: wlan_roam
+    11006:
+      name: "Roaming completed"
+      description: "Roamed to BSSID {bssid} on SSID {ssid}"
+      category: wifi-scan
+    11010:
+      name: "Association started"
+      description: "Associating with BSSID {bssid} on SSID {ssid}"
+      category: wifi-connect
+      decoder: wlan_assoc
+    11011:
+      name: "Association succeeded"
+      description: "Associated with BSSID {bssid} (status={status})"
+      category: wifi-connect
+      reason_codes: *ieee_80211_status
+    11012:
+      name: "Association failed"
+      description: "Association to BSSID {bssid} failed: {status}"
+      category: wifi-failure
+      severity: ERROR
+      reason_codes: *ieee_80211_status
+    11013:
+      name: "Authentication succeeded"
+      description: "802.11 authentication accepted by BSSID {bssid}"
+      category: wifi-security
+    11014:
+      name: "Authentication failed"
+      description: "802.11 authentication to BSSID {bssid} failed: {status}"
+      category: wifi-failure
+      severity: ERROR
+      reason_codes: *ieee_80211_status
+    12011:
+      name: "EAPOL 4-way handshake started"
+      description: "EAPOL key exchange initiated with BSSID {bssid}"
+      category: wifi-security
+    12012:
+      name: "EAPOL 4-way handshake succeeded"
+      description: "4-way handshake completed — pairwise keys installed"
+      category: wifi-security
+    12013:
+      name: "EAPOL 4-way handshake failed"
+      description: "4-way handshake failed with BSSID {bssid}: {reason}"
+      category: wifi-failure
+      severity: ERROR
+      reason_codes: *ieee_80211_reason
+    14003:
+      name: "Wireless profile matched"
+      description: "Profile {profile_name} matched to beacon from BSSID {bssid}"
+      category: wifi-lifecycle
+    14054:
+      name: "Scan started"
+      description: "Scanning for networks ({scan_type})"
+      category: wifi-scan
+      decoder: wlan_scan
+    14055:
+      name: "Scan completed"
+      description: "Scan finished — {network_count} networks found"
+      category: wifi-scan
+    14068:
+      name: "OneX EAP authentication started"
+      description: "802.1X EAP authentication started on SSID {ssid}"
+      category: wifi-security
+    20014:
+      name: "Connection state update"
+      description: "Link state update — signal {signal_pct}% ({rssi_dbm} dBm)"
+      category: wifi-connect
+      decoder: wlan_conn_state
+    20025:
+      name: "Roam decision"
+      description: "Roaming decision: from {old_rssi} dBm to {new_rssi} dBm on BSSID {new_bssid}"
+      category: wifi-scan
+      decoder: wlan_roam_decision
+    21010:
+      name: "Port authentication start"
+      description: "802.1X port authentication started"
+      category: wifi-security
+    21015:
+      name: "Port authorization complete"
+      description: "802.1X port authorized — traffic permitted"
+      category: wifi-security
+    21055:
+      name: "4-way handshake state"
+      description: "Key exchange state: {handshake_state}"
+      category: wifi-security
+    21057:
+      name: "Group key handshake completed"
+      description: "Group key installed for BSSID {bssid}"
+      category: wifi-security
+
+  # ─── MSM / IHV / WLAN-Driver (alternate provider names for same events) ────
+  # EVTX exports often label the provider differently than ETW.
+  WLAN-Driver:
+    11001: { name: "MSM: Connect attempt", description: "MSM-layer connect to {ssid}", category: wifi-connect }
+    11002: { name: "MSM: Connect succeeded", description: "MSM connect success on {ssid}", category: wifi-connect }
+    11004: { name: "MSM: Disconnect", description: "MSM disconnect: {reason}", category: wifi-connect,
+             reason_codes: *ieee_80211_reason }
+    11010: { name: "MSM: Association", description: "MSM associate to {bssid}", category: wifi-connect }
+    12011: { name: "IHV: Security started", description: "IHV security handshake started", category: wifi-security }
+    12012: { name: "IHV: Security succeeded", description: "IHV security handshake succeeded", category: wifi-security }
+    12013: { name: "IHV: Security failed", description: "IHV security handshake failed", category: wifi-failure,
+             severity: ERROR }
+
+  # ─── Microsoft-Windows-DNS-Client ──────────────────────────────────────────
+  DNS-Client:
+    1001:
+      name: "Config change"
+      description: "DNS client configuration changed"
+      category: dns
+    3006:
+      name: "DNS query sent"
+      description: "Query sent: {query_name} type={query_type}"
+      category: dns
+      decoder: dns_query_event
+    3008:
+      name: "DNS query response received"
+      description: "Response for {query_name}: rcode={rcode}, {answer_count} answers"
+      category: dns
+      decoder: dns_response_event
+      reason_codes: *dns_rcode
+    3010:
+      name: "DNS query failed"
+      description: "Query {query_name} failed: {error}"
+      category: dns-failure
+      severity: ERROR
+      decoder: dns_query_event
+    3011:
+      name: "DNS response received (cache hit)"
+      description: "Cache hit: {query_name} → {answer}"
+      category: dns
+    3016:
+      name: "DNS query cache-only"
+      description: "Resolving {query_name} from cache only"
+      category: dns
+    3018:
+      name: "DNS server unresponsive"
+      description: "DNS server {server} did not respond"
+      category: dns-failure
+      severity: WARNING
+    3019:
+      name: "DNS response delivered to app"
+      description: "Delivered resolution of {query_name} to application"
+      category: dns
+    3020:
+      name: "DNS resolution attempted"
+      description: "Starting resolution of {query_name} (type {query_type})"
+      category: dns
+      decoder: dns_query_event
+    3021:
+      name: "DNS query timeout"
+      description: "Query timeout for {query_name}"
+      category: dns-failure
+      severity: WARNING
+      decoder: dns_query_event
+
+  # ─── Microsoft-Windows-TCPIP ──────────────────────────────────────────────
+  TCPIP:
+    1002:
+      name: "TCP connection established"
+      description: "Outbound TCP connect to {dst_ip}:{dst_port} succeeded"
+      category: tcp
+    1074:
+      name: "TCP retransmit timeout"
+      description: "Retransmit timeout for TCP connection to {dst_ip}:{dst_port}"
+      category: tcp-error
+      severity: WARNING
+    1100:
+      name: "TCP connection closed"
+      description: "TCP connection to {dst_ip}:{dst_port} closed"
+      category: tcp
+    1102:
+      name: "TCP receive reset"
+      description: "TCP RST received from {dst_ip}:{dst_port}"
+      category: tcp-error
+      severity: WARNING
+    1104:
+      name: "TCP send reset"
+      description: "TCP RST sent to {dst_ip}:{dst_port}"
+      category: tcp-error
+      severity: WARNING
+    17219:
+      name: "TCP send error"
+      description: "TCP send failure to {dst_ip}:{dst_port}: {error}"
+      category: tcp-error
+      severity: ERROR
+      reason_codes: *wsa_error
+    17255:
+      name: "IP packet fragmented"
+      description: "IP fragmentation for {dst_ip}:{dst_port} (path MTU issue)"
+      category: tcp-error
+      severity: WARNING
+    4201:
+      name: "Network interface connected to network"
+      description: "Interface {adapter_name} now connected"
+      category: network-profile
+    4202:
+      name: "Network interface disconnected from network"
+      description: "Interface {adapter_name} disconnected"
+      category: network-profile
+
+  # ─── Winsock-AFD ──────────────────────────────────────────────────────────
+  Winsock-AFD:
+    1000:
+      name: "AFD socket created"
+      description: "Socket created by {process}"
+      category: winsock
+    1003:
+      name: "AFD connect attempt"
+      description: "Socket connecting to {dst_ip}:{dst_port}"
+      category: winsock
+    1004:
+      name: "AFD connect completed"
+      description: "Connect to {dst_ip}:{dst_port} completed (status={status})"
+      category: winsock
+      reason_codes: *wsa_error
+    1005:
+      name: "AFD send"
+      description: "Socket send to {dst_ip}:{dst_port}: {bytes} bytes"
+      category: winsock
+    1006:
+      name: "AFD recv"
+      description: "Socket recv from {src_ip}:{src_port}: {bytes} bytes"
+      category: winsock
+    1007:
+      name: "AFD close"
+      description: "Socket to {dst_ip}:{dst_port} closed"
+      category: winsock
+
+  # ─── NCSI (Network Connectivity Status Indicator) ─────────────────────────
+  NCSI:
+    4096:
+      name: "NCSI probe started"
+      description: "NCSI probing for internet connectivity"
+      category: network-profile
+    4097:
+      name: "NCSI probe succeeded"
+      description: "NCSI detected internet connectivity"
+      category: network-profile
+    4098:
+      name: "NCSI probe failed"
+      description: "NCSI probe failed — no internet"
+      category: network-profile
+      severity: WARNING
+    4100:
+      name: "NCSI domain changed"
+      description: "NCSI detected new network domain: {domain}"
+      category: network-profile
+
+  # ─── Kernel-Power (Power / Sleep) ─────────────────────────────────────────
+  Kernel-Power:
+    105:
+      name: "System leaving modern standby"
+      description: "System waking from connected standby / sleep"
+      category: power
+    107:
+      name: "System entering sleep"
+      description: "System entering sleep state"
+      category: power
+    42:
+      name: "System entering sleep (legacy)"
+      description: "System entering sleep state"
+      category: power
+    63:
+      name: "Critical battery"
+      description: "Battery level critical"
+      category: power
+      severity: WARNING
+
+  # ─── PCAP-synthesized events (these are generated by our pcap parser) ─────
+  TCP:
+    0:
+      name: "TCP traffic"
+      description: "TCP flow observed"
+      category: tcp
+  DNS:
+    0:
+      name: "DNS traffic"
+      description: "DNS traffic observed"
+      category: dns
+  TLS:
+    0:
+      name: "TLS handshake"
+      description: "TLS ClientHello observed — SNI={sni}"
+      category: tls
+
+  # ─── Common Security-event log IDs (partial; focus on auth / privilege) ──
+  Security:
+    4624: { name: "Logon success", description: "User {user} logged on ({logon_type})", category: security-audit }
+    4625: { name: "Logon failure", description: "Logon failed for {user}: {reason}", category: security-audit,
+            severity: WARNING }
+    4634: { name: "Logoff", description: "User {user} logged off", category: security-audit }
+    4672: { name: "Special privileges assigned", description: "Privileged logon for {user}", category: security-audit }
+    4688: { name: "Process created", description: "Process created: {process} (parent={parent})", category: security-audit }
+    4697: { name: "Service installed", description: "Service {service} installed by {user}", category: security-audit,
+            severity: WARNING }
+    4720: { name: "User account created", description: "User {user} created", category: security-audit,
+            severity: WARNING }
+    4726: { name: "User account deleted", description: "User {user} deleted", category: security-audit,
+            severity: WARNING }
+
+  # ─── System event log IDs (partial) ───────────────────────────────────────
+  System:
+    6005: { name: "Event log service started", description: "Event log started (system boot)", category: system }
+    6006: { name: "Event log service stopped", description: "Event log stopped (clean shutdown)", category: system }
+    6008: { name: "Unexpected shutdown", description: "Previous shutdown was unexpected", category: system,
+            severity: WARNING }
+    6009: { name: "System OS version", description: "OS version at boot: {os_version}", category: system }
+    7036: { name: "Service state change", description: "Service {service} changed state to {state}", category: system }
+    7045: { name: "Service installed", description: "Service {service} installed ({image_path})", category: system,
+            severity: WARNING }
+    41:   { name: "System rebooted without clean shutdown", description: "System rebooted without clean shutdown",
+            category: system, severity: ERROR }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Provider-level defaults — when a specific (provider, event_id) isn't listed,
+#  fall back to this. Prevents unknown events from rendering as "Event-{N}".
+# ══════════════════════════════════════════════════════════════════════════════
+
+provider_defaults:
+  WLAN-AutoConfig: { category: wifi-lifecycle, name_prefix: "WLAN event" }
+  WLAN-Driver:     { category: wifi-lifecycle, name_prefix: "WLAN driver event" }
+  DNS-Client:      { category: dns,            name_prefix: "DNS event" }
+  TCPIP:           { category: tcp,            name_prefix: "TCP/IP event" }
+  Winsock-AFD:     { category: winsock,        name_prefix: "Winsock event" }
+  NCSI:            { category: network-profile, name_prefix: "NCSI event" }
+  Kernel-Power:    { category: power,          name_prefix: "Power event" }
+  Security:        { category: security-audit, name_prefix: "Security event" }
+  System:          { category: system,         name_prefix: "System event" }
+  Application:     { category: generic,        name_prefix: "Application event" }
+  TCP:             { category: tcp,            name_prefix: "TCP event" }
+  DNS:             { category: dns,            name_prefix: "DNS event" }
+  TLS:             { category: tls,            name_prefix: "TLS event" }
+  EVTX:            { category: generic,        name_prefix: "EVTX record" }
+  # Cisco Secure Client components — event_id isn't reliably set in the
+  # text-export format; match on Description content instead.
+  csc_vpnagent:     { category: generic, name_prefix: "Cisco VPN agent", use_content_rules: true }
+  csc_vpnmgmttun:   { category: generic, name_prefix: "Cisco management tunnel", use_content_rules: true }
+  csc_vpnapishim:   { category: generic, name_prefix: "Cisco VPN API shim", use_content_rules: true }
+  csc_proxycon:     { category: generic, name_prefix: "Cisco proxy connector", use_content_rules: true }
+  csc_vpnui:        { category: generic, name_prefix: "Cisco VPN UI", use_content_rules: true }
+  csc_vpndownloader: { category: generic, name_prefix: "Cisco VPN downloader", use_content_rules: true }
+  csc_vpndownloader_plugin: { category: generic, name_prefix: "Cisco downloader plugin", use_content_rules: true }
+  csc_ui:           { category: generic, name_prefix: "Cisco Secure Client UI", use_content_rules: true }
+  csc_dartui:       { category: generic, name_prefix: "Cisco DART UI", use_content_rules: true }
+  csc_nam:          { category: generic, name_prefix: "Cisco NAM", use_content_rules: true }
+  csc_nvm:          { category: generic, name_prefix: "Cisco NVM", use_content_rules: true }
+  csc_posture:      { category: generic, name_prefix: "Cisco posture", use_content_rules: true }
+  # Windows Application-channel providers — keep generic but let content rules
+  # categorize errors / crashes / TLS failures by message content.
+  Application Error:         { category: system,         name_prefix: "Application crash", use_content_rules: true }
+  Application Hang:          { category: system,         name_prefix: "Application hang", use_content_rules: true }
+  Application Popup:         { category: system,         name_prefix: "Application popup", use_content_rules: true }
+  Windows Error Reporting:   { category: system,         name_prefix: "Windows error report", use_content_rules: true }
+  MsiInstaller:              { category: system,         name_prefix: "MSI install", use_content_rules: true }
+  ".NET Runtime":            { category: system,         name_prefix: ".NET runtime event", use_content_rules: true }
+  ESENT:                     { category: system,         name_prefix: "ESENT event", use_content_rules: true }
+  VSS:                       { category: system,         name_prefix: "VSS event", use_content_rules: true }
+  SecurityCenter:            { category: system,         name_prefix: "Security Center", use_content_rules: true }
+  Outlook:                   { category: generic,        name_prefix: "Outlook event", use_content_rules: true }
+  SideBySide:                { category: system,         name_prefix: "WinSxS event", use_content_rules: true }
+  Perflib:                   { category: system,         name_prefix: "Perflib event", use_content_rules: true }
+  EAPHost:                   { category: wifi-security,  name_prefix: "EAPHost event", use_content_rules: true }
+  Service Control Manager:   { category: system,         name_prefix: "Service Control Manager", use_content_rules: true }
+  Schannel:                  { category: tls,            name_prefix: "Schannel event", use_content_rules: true }
+  # Microsoft-Windows-* providers common in Application.evtx
+  Microsoft-Windows-RestartManager:      { category: system, name_prefix: "Restart Manager", use_content_rules: true }
+  Microsoft-Windows-WMI:                 { category: system, name_prefix: "WMI event", use_content_rules: true }
+  Microsoft-Windows-Security-SPP:        { category: system, name_prefix: "Software Protection Platform", use_content_rules: true }
+  Microsoft-Windows-Winlogon:            { category: security-audit, name_prefix: "Winlogon event", use_content_rules: true }
+  Microsoft-Windows-AppModel-State:      { category: system, name_prefix: "App model state", use_content_rules: true }
+  Microsoft-Windows-User Profiles Service: { category: system, name_prefix: "User Profile Service", use_content_rules: true }
+  Microsoft-Windows-CAPI2:               { category: tls,    name_prefix: "CAPI2 event", use_content_rules: true }
+  Microsoft-Windows-Search:              { category: system, name_prefix: "Windows Search", use_content_rules: true }
+  Microsoft-Windows-System-Restore:      { category: system, name_prefix: "System Restore", use_content_rules: true }
+  Microsoft-Windows-Perflib:             { category: system, name_prefix: "Perflib event", use_content_rules: true }
+  Microsoft-Windows-FilterManager:       { category: system, name_prefix: "Filter manager", use_content_rules: true }
+  Microsoft-Windows-DistributedCOM:      { category: system, name_prefix: "DCOM event", use_content_rules: true }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Content-based rules — when a provider has use_content_rules: true AND the
+#  event_id doesn't match a specific catalog entry, match the event's message
+#  against these regex patterns. First match wins; matched events get the
+#  rule's category, severity, and description. Used heavily for Cisco Secure
+#  Client text exports where the event_id is absent.
+# ══════════════════════════════════════════════════════════════════════════════
+
+content_rules:
+  # VPN transport / HTTP errors
+  - pattern: 'CTRANSPORT_ERROR_HTTP_RETURNED_ERROR'
+    category: tls-failure
+    severity: ERROR
+    headline: "VPN headend HTTP error (≥400)"
+    description: "Cisco Secure Client's agent got an HTTP 4xx/5xx from the VPN headend — usually certificate rejection, group-policy denial, or an on-path proxy blocking the handshake."
+  - pattern: 'SOCKETTRANSPORT_ERROR_CONNECT_CANCELED'
+    category: tcp-error
+    severity: WARNING
+    headline: "VPN socket connect canceled"
+    description: "Async socket connect to the VPN headend was canceled mid-handshake (timeout or user cancel)."
+  - pattern: 'SOCKETTRANSPORT_ERROR_TRANSPORT_TERMINATED'
+    category: tcp-error
+    severity: WARNING
+    headline: "VPN transport terminated"
+    description: "Socket transport's terminate function was invoked mid-operation — usually follows a reconnect."
+  - pattern: 'SOCKETTRANSPORT_ERROR'
+    category: tcp-error
+    severity: ERROR
+    headline: "VPN socket transport error"
+    description: "Unspecified socket-layer error during VPN connect."
+
+  # Route / network-layer errors (the reason-15 loop story)
+  - pattern: 'ROUTEMGR_ERROR_ROUTE_TABLE_VERIFICATION_FAILED'
+    category: tcp-error
+    severity: ERROR
+    headline: "Route table verification failed"
+    description: "Cisco's route manager detected the system route table was modified by another party — triggers a reason-code-15 reconnect."
+  - pattern: 'ROUTETABLE_ERROR_UNACCOUNTED_ROUTE_TABLE_ENTRY'
+    category: tcp-error
+    severity: WARNING
+    headline: "Unaccounted route-table entry"
+    description: "A route entry appeared that Cisco's route-table bookkeeping did not install — feeds ROUTEMGR_ERROR_ROUTE_TABLE_VERIFICATION_FAILED."
+  - pattern: 'Session level reconnect reason code 15'
+    category: wifi-failure
+    severity: CRITICAL
+    headline: "Reason-code-15 session reconnect"
+    description: "Cisco Secure Client is forcing a session-level reconnect because it detected an unaccounted route-table modification. This is the canonical reconnect-loop trigger."
+  - pattern: 'Reconfigure reason code 15'
+    category: wifi-failure
+    severity: WARNING
+    headline: "Reason-code-15 reconfigure"
+    description: "Cisco began reconfiguring in response to a route-table change notification."
+
+  # Certificate / crypto errors
+  - pattern: 'CERTIFICATE_ERROR_VERIFY_ENHKEYUSAGE_FAILED'
+    category: tls-failure
+    severity: ERROR
+    headline: "Cert EKU verification failed"
+    description: "The machine certificate is missing the required Extended Key Usage (Client Authentication OID 1.3.6.1.5.5.7.3.2)."
+  - pattern: 'CERTIFICATEINFO_ERROR_NO_DATA'
+    category: tls-failure
+    severity: ERROR
+    headline: "No certificate data"
+    description: "Cisco tried to read a certificate that wasn't present in the expected store."
+  - pattern: 'CERTIFICATE_ERROR_PROVIDER_ERROR|CERTSTORE_ERROR_PROVIDER_ERROR'
+    category: tls-failure
+    severity: ERROR
+    headline: "Cert store provider error"
+    description: "The Windows CryptoAPI cert-store provider returned an error — often CAPI keyset binding is broken."
+  - pattern: 'Keyset does not exist'
+    category: tls-failure
+    severity: ERROR
+    headline: "Keyset does not exist"
+    description: "The private key for a certificate could not be located — `certutil -repairstore MY` is the typical fix."
+
+  # Browser / proxy / routing config errors
+  - pattern: 'BROWSERPROXY_ERROR_UNEXPECTED'
+    category: tcp-error
+    severity: WARNING
+    headline: "Browser proxy apply failed"
+    description: "Cisco failed to apply browser proxy settings — usually means another product (ZCC, EDR) is also touching system proxy config."
+  - pattern: 'DeleteOriginalProxySettingFile'
+    category: tcp-error
+    severity: WARNING
+    headline: "Proxy backup file missing"
+    description: "Cisco's backup of the pre-VPN proxy settings was deleted out from under it — typical when ZCC also owns proxy settings."
+
+  # General auth / login
+  - pattern: 'GLOBAL_ERROR_UNKNOWN'
+    category: generic
+    severity: WARNING
+    headline: "Unclassified Cisco error"
+    description: "Generic-catch error; check adjacent log lines for the specific failure."
+
+  # Dynamic split-tunnel churn
+  - pattern: 'applyDynamicSplitTunChange|addDynamicSplitTunChange|areDynamicSplitTunChangesNeeded'
+    category: tcp
+    severity: VERBOSE
+    headline: "Dynamic split-tunnel update"
+    description: "Cisco dynamic-split-tunnel routes being (re)applied in response to a DNS-resolution change for an excluded domain."
+
+  # Route-table fixups
+  - pattern: 'Routing table - fixed - deleted route|Automatic correction of the routing table'
+    category: tcp
+    severity: INFO
+    headline: "Route-table auto-correction"
+    description: "Cisco's route manager is restoring the route table to its expected state after a detected modification."
+
+  # Management tunnel
+  - pattern: 'VPN_Management_Tunnel|management-tunnel|ManagementTunnel'
+    category: wifi-security
+    severity: INFO
+    headline: "Management tunnel event"
+    description: "AnyConnect management tunnel activity (runs as SYSTEM for posture / policy refresh)."
+
+  # Function-only lines (low information)
+  - pattern: '^Function:'
+    category: generic
+    severity: VERBOSE
+    headline: "Cisco function trace"
+
+  # Filesystem / permissions
+  - pattern: 'The system cannot find the file specified'
+    category: system
+    severity: WARNING
+    headline: "File not found"
+    description: "Cisco tried to open a file that doesn't exist — typically a profile or backup file."
+  - pattern: 'Access denied'
+    category: system
+    severity: WARNING
+    headline: "Access denied"
+    description: "OS-level access denial. Check ACLs on Cisco's ProgramData folders."
+
+  # ── Cisco Secure Client UI / DART UI specific ──────────────────────────────
+  - pattern: 'Cisco Secure Client - GUI started'
+    category: system
+    severity: INFO
+    headline: "Secure Client GUI started"
+    description: "User-mode GUI process launched — normal at sign-in and after GUI restart."
+  - pattern: 'Cisco Secure Client - GUI exit|GUI exiting'
+    category: system
+    severity: INFO
+    headline: "Secure Client GUI exited"
+  - pattern: 'Plugin registered|PluginLoader|plug-?in loaded'
+    category: system
+    severity: VERBOSE
+    headline: "Cisco plugin loaded"
+  - pattern: 'Leveraging C\+\+ Plugin interface'
+    category: system
+    severity: VERBOSE
+    headline: "Plugin interface shim initialised"
+  - pattern: 'DART (started|initialized|launched)'
+    category: system
+    severity: INFO
+    headline: "DART bundle collection started"
+  - pattern: 'DART (complete|finished|bundle created)'
+    category: system
+    severity: INFO
+    headline: "DART bundle created"
+  - pattern: 'Preferences (loaded|saved|written)'
+    category: system
+    severity: VERBOSE
+    headline: "Secure Client preferences updated"
+  - pattern: 'user clicked (connect|disconnect)'
+    category: system
+    severity: INFO
+    headline: "User action on Secure Client UI"
+  - pattern: 'VPN tunnel established'
+    category: wifi-security
+    severity: INFO
+    headline: "VPN tunnel established"
+  - pattern: 'VPN tunnel disconnected'
+    category: wifi-failure
+    severity: WARNING
+    headline: "VPN tunnel disconnected"
+
+  # ── Windows Application channel — crashes / errors ─────────────────────────
+  - pattern: 'Faulting application name|Faulting module name|Exception code:'
+    category: system
+    severity: ERROR
+    headline: "Application crash"
+    description: "Unhandled exception crashed a user-mode process. Look for `Faulting application` and `Exception code` to identify the process and fault type."
+  - pattern: 'The program .* has stopped interacting with Windows'
+    category: system
+    severity: ERROR
+    headline: "Application hang"
+    description: "Process became unresponsive — Windows killed it after the hang-detection timeout."
+  - pattern: 'Fault bucket|WER report|reporting queued|report queued'
+    category: system
+    severity: WARNING
+    headline: "Windows Error Report generated"
+  - pattern: 'has encountered a problem and needs to close'
+    category: system
+    severity: ERROR
+    headline: "Application failure"
+  - pattern: 'Windows cannot load the user''s profile'
+    category: system
+    severity: ERROR
+    headline: "User profile load failed"
+  - pattern: 'Microsoft \.NET Framework|Exception Info:'
+    category: system
+    severity: ERROR
+    headline: ".NET unhandled exception"
+  - pattern: 'ESENT.*Error:|jet error|database.*corrupt'
+    category: system
+    severity: ERROR
+    headline: "ESENT database error"
+    description: "Jet database engine reported an error — common for Search, WER, SRUM, and Windows Update stores."
+  - pattern: 'The Software Protection service (has started|is starting|is shut down)'
+    category: system
+    severity: INFO
+    headline: "SPP service state change"
+  - pattern: 'Successfully reset the Windows Search service'
+    category: system
+    severity: INFO
+    headline: "Windows Search reset"
+  - pattern: 'Outlook .* cannot (start|open|connect)'
+    category: system
+    severity: ERROR
+    headline: "Outlook startup failure"
+
+  # ── Schannel / TLS failures from the Application channel ───────────────────
+  - pattern: 'A fatal alert was generated and sent to the remote endpoint'
+    category: tls-failure
+    severity: ERROR
+    headline: "TLS fatal alert sent"
+  - pattern: 'The remote endpoint sent a fatal alert'
+    category: tls-failure
+    severity: ERROR
+    headline: "TLS fatal alert received"
+  - pattern: 'Schannel.*(error|fatal)|No suitable default server credential'
+    category: tls-failure
+    severity: ERROR
+    headline: "Schannel error"
+  - pattern: 'The certificate received from the remote server was issued by an untrusted'
+    category: tls-failure
+    severity: WARNING
+    headline: "Untrusted TLS certificate"
+
+  # ── Service Control Manager ────────────────────────────────────────────────
+  - pattern: 'service (entered|terminated|has started|has stopped|was successfully sent)'
+    category: system
+    severity: INFO
+    headline: "Service state change"
+  - pattern: 'service terminated unexpectedly'
+    category: system
+    severity: ERROR
+    headline: "Service crashed"
+  - pattern: 'service failed to start'
+    category: system
+    severity: ERROR
+    headline: "Service failed to start"
+
+  # ── MSI Installer ──────────────────────────────────────────────────────────
+  - pattern: 'Product: .* -- (Installation completed|Removal completed|Configuration completed)'
+    category: system
+    severity: INFO
+    headline: "MSI install / config completed"
+  - pattern: 'Installation success or error status: ([1-9][0-9]*)'
+    category: system
+    severity: ERROR
+    headline: "MSI install failed (non-zero status)"
+  - pattern: 'Product: .* -- Installation failed'
+    category: system
+    severity: ERROR
+    headline: "MSI install failed"
+
+  # ── WMI ───────────────────────────────────────────────────────────────────
+  - pattern: 'WMI.*(corrupt|repair|rebuild)'
+    category: system
+    severity: WARNING
+    headline: "WMI repository issue"
+
+  # ── User Profile Service ──────────────────────────────────────────────────
+  - pattern: 'Windows (created|loaded|unloaded) .* profile'
+    category: system
+    severity: INFO
+    headline: "User profile state change"
+  - pattern: 'Profile notification of event (Create|Load|Unload) for component'
+    category: system
+    severity: VERBOSE
+    headline: "Profile notification"
+
+  # ── Catch-all for any line that mentions a path with stack/file context ───
+  - pattern: '^(File|Function|Line):'
+    category: generic
+    severity: VERBOSE
+    headline: "Source-line trace"
+
+  # ── Windows Error Reporting noise patterns — clean headlines for common
+  # WER payload shapes (APPCRASH, BEX64, LiveKernelEvent, StoreAgent, etc.)
+  - pattern: 'APPCRASH.*(\.exe|\.EXE)'
+    category: system
+    severity: ERROR
+    headline: "Application crash (APPCRASH)"
+    description: "Windows Error Reporting captured an unhandled-exception crash for a user-mode process."
+  - pattern: 'BEX(64)?.*(\.exe|\.EXE|\.dll|\.DLL)'
+    category: system
+    severity: ERROR
+    headline: "Buffer overflow exception (BEX)"
+    description: "Data Execution Prevention tripped — usually a stack-smash or ROP chain inside a third-party DLL."
+  - pattern: 'LiveKernelEvent'
+    category: system
+    severity: ERROR
+    headline: "Live kernel event"
+    description: "Kernel-mode fault captured non-fatally (no bugcheck). Check the paired kernel minidump."
+  - pattern: 'StoreAgentInstallFailure|MoUpdateOrchestrator.*0x[0-9a-fA-F]+'
+    category: system
+    severity: WARNING
+    headline: "Microsoft Store / Windows Update install failure"
+  - pattern: 'WindowsRuntimeMemoryDump|RuntimeExceptionHelper'
+    category: system
+    severity: ERROR
+    headline: "Windows Runtime exception dump"
+  - pattern: 'AppHang_|AppHangB1'
+    category: system
+    severity: WARNING
+    headline: "Application hang event"
+  - pattern: 'kernel_mode_heap_corruption|MANUALLY_INITIATED_CRASH'
+    category: system
+    severity: CRITICAL
+    headline: "Kernel crash bugcheck"
+
+  # ── AppModel-State noise (QueryStateContainerItemInfo floods Application.evtx) ─
+  - pattern: 'QueryStateContainerItemInfo|OpenStateExplicitW|UpdateStateContainerItemState'
+    category: system
+    severity: VERBOSE
+    headline: "AppModel state query"
+    description: "Routine UWP app state-container query — verbose, usually safe to ignore."
+  - pattern: 'InitializeDataChangedSignaler'
+    category: system
+    severity: VERBOSE
+    headline: "UWP data-changed signaler init"
+    description: "UWP app registering state-change notification — routine."
+  - pattern: 'GetNamedStateStateAsync|GetStateContainerFromQuerierAsync'
+    category: system
+    severity: VERBOSE
+    headline: "AppModel async state query"
+  - pattern: 'Security-SPP-Reserved'
+    category: system
+    severity: VERBOSE
+    headline: "SPP internal state change"
+
+  # ── Generic HRESULT / error-code hints ────────────────────────────────────
+  - pattern: '0x80070[0-9a-fA-F]{3}'
+    category: system
+    severity: WARNING
+    headline: "Win32 error (HRESULT 0x80070xxx)"
+  - pattern: '0x8024[0-9a-fA-F]{4}'
+    category: system
+    severity: WARNING
+    headline: "Windows Update error (0x8024xxxx)"
+
+  # ── Restart Manager ───────────────────────────────────────────────────────
+  - pattern: 'Starting session|Finished Session|Ending session .* started at'
+    category: system
+    severity: VERBOSE
+    headline: "Restart Manager session"
+
+  # ── Software Protection Platform ──────────────────────────────────────────
+  - pattern: 'License activation .* succeeded|Product activation .* completed'
+    category: system
+    severity: INFO
+    headline: "SPP license activation"
+  - pattern: 'License activation .* failed|0xC004F074|0xC004C003'
+    category: system
+    severity: ERROR
+    headline: "SPP license activation failed"
+
+  # ── VSS ───────────────────────────────────────────────────────────────────
+  - pattern: 'Volume Shadow Copy Service (error|warning|information)'
+    category: system
+    severity: INFO
+    headline: "VSS event"
+
+  # ── System Restore ────────────────────────────────────────────────────────
+  - pattern: 'Restore point .* (created|scheduled|deleted)'
+    category: system
+    severity: INFO
+    headline: "System restore point"
+
+  # ── Office / Outlook ──────────────────────────────────────────────────────
+  - pattern: 'Outlook.EXE'
+    category: generic
+    severity: INFO
+    headline: "Outlook activity"
+  - pattern: 'visid_incap_|Set-Cookie:'
+    category: generic
+    severity: VERBOSE
+    headline: "HTTP cookie payload"
+    description: "Captured HTTP cookie traffic — commonly from a CDN/WAF (Imperva) in a captured HAR payload."

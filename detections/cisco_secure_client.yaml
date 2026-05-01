@@ -1,0 +1,601 @@
+- id: CSC-001
+  name: Cisco Secure Client HTTP Transport Error (CTRANSPORT_ERROR_HTTP_RETURNED_ERROR)
+  severity: HIGH
+  category: VPN
+  description: Cisco Secure Client's VPN agent (csc_vpnagent) is failing HTTP requests to the VPN headend with a 4xx or 5xx response. This blocks VPN connection establishment and typically means the ASA/FTD
+    headend is rejecting the client (certificate mismatch, expired license, group-policy denial) or that a corporate proxy between the client and the headend is returning an error. When the VPN fails to
+    come up, ZCC stays in NON_TRUSTED mode and routes everything through its own tunnel.
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - CTRANSPORT_ERROR_HTTP_RETURNED_ERROR
+      - HTTP server returned an error code\s*\(\s*>=\s*400\s*\)
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+  fixes:
+  - 'Identify the HTTP response code by running the VPN attempt with DART verbose logging: look for `csc_vpnagent` + HTTP status in the raw trace.'
+  - Check the ASA/FTD headend logs for the matching time — look for `Group Policy` denials, `%ASA-6-113005` auth-reject, or certificate validation errors.
+  - 'If the client uses certificate auth: verify the machine certificate''s Enhanced Key Usage (EKU) contains ''Client Authentication'' (OID 1.3.6.1.5.5.7.3.2).'
+  - 'If a corporate proxy is between client and headend: add the VPN headend FQDN to the proxy bypass list so the AnyConnect tunnel negotiation stays direct.'
+  - Confirm the AnyConnect client version is compatible with the ASA/FTD version; mismatched versions can cause HTTP 403 on the `CSCOE/session-redirect` path.
+- id: CSC-002
+  name: Cisco Secure Client Route Table Verification Failed
+  severity: HIGH
+  category: Network
+  description: 'Cisco Secure Client''s route manager detected that the routes it pushed are either missing from the system routing table or overlapping with unexpected entries. This typically happens when
+    another network component (ZCC''s adapter, Windows WWAN, or a VM switch) races with AnyConnect''s route installation. Symptom: traffic destined for split-tunnel includes / excludes goes out the wrong
+    interface, causing connection failures or leaks.'
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - ROUTEMGR_ERROR_ROUTE_TABLE_VERIFICATION_FAILED
+      - ROUTETABLE_ERROR_UNACCOUNTED_ROUTE_TABLE_ENTRY
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+  fixes:
+  - Capture `route print` output and cross-reference with the AnyConnect-expected route table (DART → Cisco AnyConnect Secure Mobility Client → AnyConnectLocalPolicy → route entries).
+  - If ZCC is installed alongside AnyConnect, verify Zscaler IP ranges are listed in the ASA/FTD split-tunnel include ACL — otherwise ZCC's tunnel interface may inject routes that AnyConnect doesn't recognize.
+  - Temporarily disable any VM / Docker / WSL network adapters and reconnect AnyConnect — the route verifier is sensitive to NAT-ed internal subnets.
+  - On persistent failures, re-deploy the Cisco Secure Client MSI (predeploy) via Intune / SCCM to reset the local profile store.
+- id: CSC-003
+  name: Cisco Secure Client Certificate Errors
+  severity: HIGH
+  category: Authentication
+  description: One or more certificate validation failures inside Cisco Secure Client. Common modes include missing EKU (Extended Key Usage), unreadable keystore ("Keyset does not exist"), or the cert-store
+    provider returning a generic error. These block VPN authentication when certificate-based auth is used and can also break management-tunnel posture checks.
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - CERTIFICATE_ERROR_PROVIDER_ERROR
+      - CERTIFICATEINFO_ERROR_NO_DATA
+      - CERTIFICATE_ERROR_VERIFY_ENHKEYUSAGE_FAILED
+      - CERTSTORE_ERROR_PROVIDER_ERROR
+      - Keyset does not exist
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+  fixes:
+  - 'For `VERIFY_ENHKEYUSAGE_FAILED`: the machine cert must have EKU ''Client Authentication'' (OID 1.3.6.1.5.5.7.3.2). Re-issue the cert with the correct template.'
+  - 'For `PROVIDER_ERROR` / `Keyset does not exist`: run `certutil -repairstore -user MY` and `certutil -repairstore MY` as admin to re-associate private keys with their certs.'
+  - 'Check the cert''s expiration and that the issuing CA is in the Trusted Root store: `Get-ChildItem Cert:\LocalMachine\Root`.'
+  - 'If using a smart-card / TPM-bound cert: confirm the TPM is healthy (`tpm.msc` → TPM Ready?) and that the card reader driver is current.'
+- id: CSC-004
+  name: Cisco Secure Client Browser Proxy Configuration Failure
+  severity: MEDIUM
+  category: Network
+  description: Cisco Secure Client failed to apply browser proxy settings after tunnel establishment (BROWSERPROXY_ERROR_UNEXPECTED). This leaves the browser with stale proxy configuration and may cause
+    web traffic to bypass the VPN tunnel or route through the wrong proxy. Often pairs with ZCC's forwarding-profile switches (BYP-002) because both components race to own `HTTPProxy` settings.
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - BROWSERPROXY_ERROR_UNEXPECTED
+      - ApplyProxySettings[^\n]{0,80}?(?:fail|error)
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+  fixes:
+  - Check the AnyConnect XML profile for `<ProxySettings>` — if it's set to `OverrideBrowserProxy`, make sure the `<ProxyPacUrl>` or `<ProxyPort>` is reachable.
+  - If ZCC is also running, confirm both products aren't trying to own system proxy settings. Typically ZCC should handle proxy on its own — in AnyConnect XML profile, set `<AutomaticVPNPolicy>` → `<TrustedNetworkPolicy>DoNothing</TrustedNetworkPolicy>`.
+  - Manually reset the browser proxy to 'Automatically detect settings' and reconnect AnyConnect to see if the error recurs.
+- id: CSC-005
+  name: Cisco Secure Client Socket Transport Connect Canceled
+  severity: MEDIUM
+  category: Network
+  description: The Cisco Secure Client VPN agent's asynchronous socket-connect was canceled mid-handshake (SOCKETTRANSPORT_ERROR_CONNECT_CANCELED). This usually means the connect timed out before completion,
+    the user canceled the connect, or another component reset the socket. Frequent occurrences indicate network instability or a misconfigured headend.
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - SOCKETTRANSPORT_ERROR_CONNECT_CANCELED
+      - An asynchronous connection has been canceled
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+  fixes:
+  - 'Increase the AnyConnect connect timeout: profile → `<ConnectTimeout>` (default 12s; try 30s on high-latency networks).'
+  - Check for corporate firewalls between the client and the VPN headend dropping long-lived TCP connects on TLS/443.
+  - Run `psping -4 -t <headend>:443` during a failing attempt to confirm TCP reachability.
+- id: CSC-006
+  name: Cisco Secure Client Management Tunnel Warnings
+  severity: MEDIUM
+  category: Authentication
+  description: Warnings from the AnyConnect management tunnel (csc_vpnmgmttun) — the always-on tunnel used for posture, update checks, and group-policy refresh. Management tunnel failures quietly break
+    compliance checks even when the user-initiated VPN works, so they warrant attention even at Warning severity.
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - Source\s*:\s*csc_vpnmgmttun
+      - csc_vpnmgmttun[^\n]{0,80}?(?:Error|Warning|failed|fail)
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+      threshold: 5
+  fixes:
+  - 'Check the Management Tunnel profile (VPN_Management_Tunnel.xml) on the client: `C:\ProgramData\Cisco\Cisco Secure Client\VPN\Profile\MgmtTun\`.'
+  - Verify the device's certificate (if cert auth) is present in the LocalMachine\MY store — management tunnel runs as SYSTEM and uses machine creds.
+  - On the ASA/FTD, verify the group-policy `anyconnect-management-tunnel enable` is applied to the management-tunnel connection profile.
+- id: CSC-007
+  name: Cisco Secure Client Access Denied / File Not Found
+  severity: MEDIUM
+  category: System
+  description: Cisco Secure Client encountered Windows-level access errors (file not found or access denied) while reading its profile store, certificate store, or route-table APIs. Typically an installation
+    / permissions / Intune-pushed policy issue.
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - Description:\s+Access denied\.
+      - Description:\s+The system cannot find the file specified\.
+      - Description:\s+Element not found\.
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+      threshold: 3
+  fixes:
+  - Confirm the user (or SYSTEM for management tunnel) has read access to `C:\ProgramData\Cisco\Cisco Secure Client\` subfolders.
+  - Check that the client profile files listed in AnyConnect XML (`<AnyConnectProfile>` paths) actually exist on disk.
+  - If an Intune policy is deploying the profile, verify the policy's last successful sync timestamp.
+- id: CSC-009
+  name: Cisco Secure Client Reconnect Loop (Reason Code 15 — Route Table Verification)
+  severity: CRITICAL
+  category: VPN
+  description: 'Cisco Secure Client is in a self-reinforcing reconnect loop driven by Reason Code 15 — Cisco''s internal signal for "route table was modified by a party other than Cisco." Each cycle follows
+    an identical pattern: (1) a new network interface is detected, (2) Cisco''s CRouteMgr runs a route-table verification, (3) it finds at least one "unaccounted" entry in the Modified table (typically
+    index 1 or 2), (4) attempts "automatic correction" which fails or is immediately reversed, (5) escalates to a session-level reconnect, (6) new session brings the adapter up, triggering step 1 again.
+    Each cycle is 5-15 seconds, so over minutes you see dozens of "Reconnecting → Establishing VPN → Connected → Reconnecting" transitions in the GUI. Common triggers are multi-homed hosts (Wi-Fi + wired
+    on the same LAN — see CSC-010), ZCC''s concurrent route management (see CSC-002), dynamic-split-tunnel churn (see CSC-008), or another network tool (EDR, corporate routing agent) modifying the route
+    table behind Cisco''s back.'
+  wide_context: true
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - Session level reconnect reason code 15
+      - Reconfigure reason code 15
+      - The entire VPN connection is being re-established
+      - The entire VPN connection is being reconfigured
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+      threshold: 3
+  fixes:
+  - 'Headend side (canonical fix): on the ASA/FTD, add Zscaler IP ranges (or whatever secondary tunnel product is installed on the endpoint) to the group-policy split-tunnel include ACL. Once those routes
+    appear in Cisco''s "expected" list, CRouteMgr stops flagging them as unaccounted and the loop stops. Reference: Cisco TechNote on reason code 15 + split-tunnel coexistence.'
+  - AnyConnect XML profile — set <AutomaticVPNPolicy><TrustedNetworkPolicy>DoNothing</TrustedNetworkPolicy> so AnyConnect does not treat a separately-established tunnel (ZCC / another VPN) as a "trusted
+    network" and attempt its own teardown.
+  - 'Check for multi-homed default routes: if the client has Wi-Fi AND wired Ethernet simultaneously connected to the same LAN with both providing default routes (see CSC-010), disable one or mark one as
+    higher-metric to prevent the route table from changing every time DHCP renews.'
+  - 'If the loop persists after the above: disable dynamic split-tunnel temporarily (`anyconnect-custom dynamic-split-exclude-domains none`) to confirm that dynamic route churn is the accelerant. If the
+    loop stops, move to IP-based split-include rather than FQDN-based split-exclude for CDN-backed destinations (M365, AWS, Zoom).'
+  - 'Diagnostic: enable AnyConnect verbose DART logging and watch for the specific route entry in the "Routing table - Modified" output — it identifies exactly which destination+gateway tuple is triggering
+    the loop.'
+  evidence:
+    related_log_patterns:
+    - source: ZSATunnel.*\.log
+      pattern: 'Allowing Src Ip: 10\.\d|getCurrentNetworkType:|Adapter List'
+      window_seconds: 60
+      max_lines: 8
+      caption: Zscaler tunnel state during the reconnect-loop window — confirms whether ZCC is actively modifying adapter bindings at the same moments Cisco is bailing on reason 15
+    - source: ZSATunnel.*\.log
+      pattern: Bind success.*Interface IP:\s*\d+\.\d+\.\d+\.\d+
+      window_seconds: 30
+      max_lines: 5
+      caption: Which adapter ZCC is binding outbound sockets to — if it pins to the wrong one, multi-home is still amplifying
+    collected_state:
+    - source: route_result\.txt
+      extract: ^\s*0\.0\.0\.0\s+0\.0\.0\.0[^\n]+
+      caption: Active default routes at capture time — two rows sharing the same gateway = multi-home amplifier
+      max_matches: 5
+    - source: ipconfig_result\.txt
+      extract: (?:Ethernet|Wireless LAN) adapter [^\n]+:\n(?:[ \t][^\n]+\n)+
+      caption: Active network adapters and their IPs
+      max_matches: 6
+    related_findings:
+    - CSC-010
+    - CSC-008
+    - CSC-002
+    - CSC-001
+    - NET-001
+    - BYP-002
+  verification:
+    windows:
+    - label: Confirm Cisco VPN is up and which adapter has the lowest metric
+      shell: powershell
+      command: |
+        Get-NetRoute -DestinationPrefix 0.0.0.0/0 |
+          Sort-Object InterfaceMetric |
+          Format-Table InterfaceAlias, NextHop, InterfaceMetric, RouteMetric
+      interpret: Cisco AnyConnect Virtual Miniport should be row 1 with the lowest metric. Two rows sharing the same NextHop = multi-home amplifier still present (see CSC-010).
+    - label: Count reason-code-15 reconnects in the last 24 hours
+      shell: powershell
+      command: |
+        Get-WinEvent -FilterHashtable @{
+          LogName='Application'; ProviderName='csc_vpnagent';
+          StartTime=(Get-Date).AddDays(-1)
+        } -ErrorAction SilentlyContinue |
+          Where-Object { $_.Message -match 'reason code 15' } |
+          Measure-Object | Select-Object -ExpandProperty Count
+      interpret: 0 = fix is holding. Single digits = race has stopped triggering. >20 = still actively looping.
+      run_as: admin
+    - label: Show the most recent reason-15 event with its full context
+      shell: powershell
+      command: |
+        Get-WinEvent -FilterHashtable @{
+          LogName='Application'; ProviderName='csc_vpnagent';
+          StartTime=(Get-Date).AddHours(-2)
+        } -ErrorAction SilentlyContinue |
+          Where-Object { $_.Message -match 'reason code 15|UNACCOUNTED_ROUTE|VERIFICATION_FAILED' } |
+          Select-Object -First 5 TimeCreated, Message | Format-List
+      interpret: Each entry shows a single cycle. If the list is empty for the last 2 hours, the loop has stopped.
+    - label: Bisection test — stop Zscaler and watch if loop continues
+      shell: powershell
+      command: |
+        Stop-Service ZSATunnel, ZSAService, ZSAUpm -Force
+        Write-Host "Zscaler stopped — watch AnyConnect for 3 minutes. Ctrl-C when done, then:"
+        Write-Host "Start-Service ZSATunnel, ZSAService, ZSAUpm"
+      interpret: If the Cisco reconnect loop continues at the same rate with ZCC stopped, ZCC is fully exonerated and the race is purely Cisco-internal. If the loop slows or stops, capture a fresh DART
+        bundle.
+      run_as: admin
+    - label: Live watcher — logs every route/address change with a timestamp
+      shell: powershell
+      command: |
+        Register-ObjectEvent -InputObject ([System.Net.NetworkInformation.NetworkChange]) `
+          -EventName NetworkAddressChanged `
+          -Action { "{0}  route/address changed" -f (Get-Date -Format 'HH:mm:ss.fff') | Out-Host }
+      interpret: Leave running in a dedicated window. Every time this fires, Cisco's CRouteMgr wakes. Correlate the frequency with reason-15 events — they should stop appearing if multi-home is neutralized.
+    macos:
+    - label: Check current default-route preference
+      shell: bash
+      command: |
+        netstat -rn -f inet | awk '$1=="default"'
+        echo "---"
+        route -n get default
+      interpret: Should show one default route through the Cisco utun adapter. Multiple default entries = multi-home.
+    - label: Count recent Secure Client reconnect events via unified log
+      shell: bash
+      command: |
+        log show --predicate 'subsystem == "com.cisco.anyconnect.vpnagent"' \
+          --last 2h --style compact 2>/dev/null |
+          grep -E 'reason code 15|UNACCOUNTED_ROUTE|VERIFICATION_FAILED' |
+          wc -l
+      interpret: 0 over 2h = fix is holding. Non-zero = loop still active.
+    - label: Bisection test — stop Zscaler and watch if loop continues
+      shell: bash
+      command: |
+        sudo launchctl bootout system /Library/LaunchDaemons/com.zscaler.tunnel.plist
+        sudo launchctl bootout system /Library/LaunchDaemons/com.zscaler.service.plist
+        echo "Zscaler stopped. Watch AnyConnect for 3 min, then:"
+        echo "sudo launchctl bootstrap system /Library/LaunchDaemons/com.zscaler.tunnel.plist"
+        echo "sudo launchctl bootstrap system /Library/LaunchDaemons/com.zscaler.service.plist"
+      interpret: Loop continues = ZCC exonerated. Loop stops = re-capture DART.
+      run_as: admin
+- id: CSC-010
+  name: Multi-Homed Default Gateway (Wi-Fi + Wired on Same LAN)
+  severity: MEDIUM
+  category: Network
+  description: 'The device has two or more active network adapters simultaneously connected to the same local subnet, each with its own default route to the same upstream gateway. This creates asymmetric
+    routing and causes route-table churn every time DHCP renews or Windows re-evaluates adapter priority. Common cause: docking-station Ethernet + Wi-Fi both online on a home network. For VPN clients that
+    watch the route table (Cisco Secure Client, see CSC-009), this multi-homed state reliably triggers "route table modified" reconnects.'
+  log_sources:
+  - ipconfig_result\.txt
+  - route_result\.txt
+  detect:
+    match:
+      any_of:
+      - 0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)[^\n]{0,40}\d+\.\d+\.\d+\.\d+[^\n]*\n[^\n]*0\.0\.0\.0\s+0\.0\.0\.0\s+\1
+      - Default Gateway[^\n]{0,40}10\.0\.0\.1[^\n]{0,200}Default Gateway[^\n]{0,40}10\.0\.0\.1
+      sources:
+      - ipconfig_result\.txt
+      - route_result\.txt
+  fixes:
+  - 'Disable one of the multi-homed adapters while VPN is active: `netsh interface set interface name="Wi-Fi" admin=disabled` OR disconnect the dock''s Ethernet cable. Pick whichever is more reliable for
+    the user.'
+  - 'Raise the metric on the adapter you want to prefer LAST: Settings → Network & Internet → Advanced network settings → pick adapter → Edit → Interface Metric = 9000 (or similar). Windows will then only
+    use that adapter when the primary is down.'
+  - 'If the user needs both adapters active for some reason (e.g., wired for VPN, Wi-Fi for casting), configure adapter-binding priority so only ONE owns the default route: `Set-NetIPInterface -InterfaceAlias
+    "Wi-Fi" -InterfaceMetric 9000`.'
+  - This detection alone is not a failure — but in combination with CSC-009 or any VPN client that verifies the route table, it will cause repeated reconnects. If no VPN is running, this can be safely ignored.
+  evidence:
+    collected_state:
+    - source: route_result\.txt
+      extract: ^\s*0\.0\.0\.0\s+0\.0\.0\.0[^\n]+
+      caption: Every active default route — two or more rows sharing the same NextHop is the multi-home signature
+      max_matches: 6
+    - source: ipconfig_result\.txt
+      extract: (?:Ethernet|Wireless LAN) adapter [^\n]+:\n(?:[ \t][^\n]+\n)+
+      caption: Adapter inventory with IPs and gateways
+      max_matches: 8
+    related_findings:
+    - CSC-009
+    - CSC-002
+    - NET-001
+  verification:
+    windows:
+    - label: Show every active default route
+      shell: powershell
+      command: |
+        Get-NetRoute -DestinationPrefix 0.0.0.0/0 |
+          Sort-Object InterfaceMetric |
+          Format-Table InterfaceAlias, NextHop, InterfaceMetric, RouteMetric
+      interpret: Two or more rows with the same NextHop but different InterfaceAlias confirms multi-home. Row order = Windows preference; lowest metric wins.
+    - label: See which adapter Windows actually uses for external traffic
+      shell: powershell
+      command: |
+        Find-NetRoute -RemoteIPAddress 8.8.8.8 |
+          Select-Object IPAddress, InterfaceAlias, InterfaceMetric
+      interpret: If the returned IPAddress isn't what you expect (e.g. you're on Ethernet but it returns Wi-Fi), Windows auto-metric has chosen differently than you think.
+    - label: Count TCP connections per source adapter IP
+      shell: powershell
+      command: |
+        Get-NetTCPConnection -State Established |
+          Where-Object { $_.LocalAddress -notin '127.0.0.1','::1' } |
+          Group-Object LocalAddress |
+          Sort-Object Count -Descending |
+          Format-Table Count, Name
+      interpret: Single-adapter use = only one IP in the list. Multi-home still active = multiple IPs carrying connections at once.
+    - label: Fix — push Wi-Fi to metric 9000 so Ethernet wins
+      shell: powershell
+      command: |
+        Set-NetIPInterface -InterfaceAlias 'Wi-Fi' -InterfaceMetric 9000
+        Get-NetRoute -DestinationPrefix 0.0.0.0/0 |
+          Sort-Object InterfaceMetric |
+          Format-Table InterfaceAlias, NextHop, InterfaceMetric
+      interpret: After running, Wi-Fi's metric should show 9000 and Ethernet (or Ethernet 2) should rank higher. Revert with InterfaceMetric 0 (auto).
+      run_as: admin
+    - label: Stronger fix — make Wi-Fi not auto-connect while wired
+      shell: powershell
+      command: |
+        netsh wlan show profiles |
+          Select-String ':' |
+          ForEach-Object { $_.ToString().Split(':')[1].Trim() }
+        Write-Host "Then for the profile you want to stop auto-connecting:"
+        Write-Host "netsh wlan set profileparameter name=`"<SSID>`" connectionmode=manual"
+      interpret: First command lists WLAN profiles. Paste the second with the SSID name substituted to disable auto-connect.
+      run_as: admin
+    macos:
+    - label: Show active network services and their priority
+      shell: bash
+      command: |
+        networksetup -listnetworkserviceorder
+      interpret: The numbered list is the order macOS tries adapters. If Wi-Fi comes before Ethernet, reorder via System Settings → Network → ⋯ → Set Service Order.
+    - label: Show current default route
+      shell: bash
+      command: |
+        route -n get default
+      interpret: The 'interface' field tells you which adapter macOS is using right now. utun0/utun1 = a VPN; en0/en1 = physical.
+    - label: Fix — disable Wi-Fi while wired Ethernet is up
+      shell: bash
+      command: |
+        networksetup -setairportpower en0 off
+      interpret: Re-enable with 'networksetup -setairportpower en0 on'. Replace en0 with your Wi-Fi device if different.
+      run_as: admin
+    linux:
+    - label: Show active default routes
+      shell: bash
+      command: |
+        ip -4 route show default
+      interpret: Multiple 'default' lines = multi-home. 'metric N' ranks them (lowest wins).
+    - label: Fix — raise Wi-Fi metric via NetworkManager
+      shell: bash
+      command: |
+        nmcli connection show --active
+        echo "Then for the Wi-Fi connection name:"
+        echo "sudo nmcli connection modify <wifi-conn> ipv4.route-metric 9000"
+        echo "sudo nmcli connection down <wifi-conn> && sudo nmcli connection up <wifi-conn>"
+      interpret: First command lists active connections. Paste the other two with your Wi-Fi connection name to push it below Ethernet.
+      run_as: admin
+- id: CSC-008
+  name: Cisco Secure Client Dynamic Split-Tunnel Churn
+  severity: LOW
+  category: Network
+  description: CHostConfigMgr::applyDynamicSplitTunChange and addDynamicSplitTunChange fire very frequently. Dynamic split-tunnel is the AnyConnect feature that routes specific FQDNs outside the VPN; high
+    churn means the list of resolved IPs for those FQDNs keeps changing, which thrashes the route table. Typically seen when `dynamic-split-exclude-domains` includes CDN-backed hostnames (Microsoft 365,
+    Zoom, etc.) that resolve to many IPs.
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  detect:
+    match:
+      any_of:
+      - CHostConfigMgr::applyDynamicSplitTunChange
+      - CHostConfigMgr::addDynamicSplitTunChange
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+      threshold: 200
+  fixes:
+  - Review the ASA/FTD group policy's `anyconnect-custom dynamic-split-exclude-domains` list — large counts here (>50 domains) cause this churn.
+  - For Microsoft 365, prefer IP-based split-tunnel includes from the Microsoft 365 URL/IP service rather than FQDN-based dynamic split-exclude.
+  - If churn is acceptable operationally, this detection can be deprioritized — it's informational rather than a hard failure.
+- id: CSC-011
+  name: Cisco Secure Client DPD Failure (Gateway Unresponsive)
+  severity: CRITICAL
+  category: VPN
+  platforms:
+  - windows
+  - macos
+  description: 'AnyConnect / Cisco Secure Client logged `TUNNELPROTOCOLDPDMGR_ERROR_NO_DPD_RESPONSE: The secure gateway failed to respond to Dead Peer Detection packets.` DPD is Cisco''s tunnel keepalive
+    — when probes go unanswered for the configured timeout, the client declares its tunnel dead, tears it down, and reconnects. Every DPD-driven reconnect cycle removes and re-adds 100+ routes from the
+    Windows route table, fires NetworkProfile / NCSI events, and forces other network products (ZCC, EDR, posture agents) to re-evaluate their state. A handful of DPD failures over hours = transient network
+    glitches. Sustained (>5 in 4 hours) = persistent path issue between the client and the corporate VPN concentrator — investigate ISP path, home router NAT keepalive timeout, MTU on the VPN profile, or
+    concentrator-side load.'
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  - AnyConnectVPN.*\.evtx
+  - CiscoSecureClient.*\.evtx
+  detect:
+    match:
+      any_of:
+      - TUNNELPROTOCOLDPDMGR_ERROR_NO_DPD_RESPONSE
+      - secure gateway failed to respond to Dead Peer Detection packets
+      - CTunnelProtocolDpdMgr::handleExpiredDPD
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+      - AnyConnectVPN.*\.evtx
+      - CiscoSecureClient.*\.evtx
+      threshold: 2
+  enrich:
+    stats:
+    - count_total
+    - first_seen
+    - last_seen
+    - rate_per_minute
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - Established a SSL connection to
+        - Tunnel.*Connected
+        - 'state: Connected'
+        - New tunnel session.*established
+        sources:
+        - AnyConnectVPN
+        - CiscoSecureClient
+        - csc_vpnagent
+        - csc_vpnapishim
+        - csc_vpncli
+        - csc_proxycon
+        - Cisco Secure Client
+    label_recovered: VPN tunnel re-established after DPD recovery
+    label_active: DPD failures ongoing — tunnel can't stay up
+    label_intermittent: DPD failures intermittent — tunnel flapping
+  references:
+  - title: Cisco — AnyConnect Dead Peer Detection (DPD) overview
+    url: https://www.cisco.com/c/en/us/support/docs/security/anyconnect-secure-mobility-client/200427-AnyConnect-VPN-Client-Troubleshooting-G.html
+  - title: Cisco TechNote — DPD packet handling and timer tuning
+    url: https://www.cisco.com/c/en/us/support/docs/security-vpn/ipsec-negotiation-ike-protocols/213925-understand-dpd-and-keepalives-in-cisco.html
+  fixes:
+  - Investigate the path between the client and the VPN concentrator. If the client is on a residential ISP using CGNAT, the NAT binding for the SSL VPN session may be expiring faster than AnyConnect's
+    DPD interval (default 30s). Ask the network team to (a) check the ASA/FTD logs for matching DPD timeouts on this user, and (b) consider lowering DPD interval or switching the user from SSL/TLS to IPsec/IKEv2
+    transport, which keeps NAT bindings warmer.
+  - 'On the home router: check NAT/connection-tracking timeout. Many consumer routers expire idle TCP NAT entries after 5 minutes; some after 60 seconds. If the gateway is sending DPD replies less frequently
+    than the router''s NAT timeout, the reply is dropped at the home gateway. Workaround: lower DPD interval client-side.'
+  - 'MTU mismatch: try lowering the AnyConnect SSL/TLS MTU on the ASA/FTD group policy (e.g., from 1406 to 1300). Fragmented DPD packets get silently dropped by some middleboxes.'
+  - If only certain users on certain ISPs see this, escalate to the ASA/FTD admin team — likely a per-region or per-concentrator capacity / load issue.
+  - 'Per-user immediate workaround: disconnect AnyConnect when not actively using internal-only apps. The DPD-failure / reconnect cycle stops, which stops the downstream cascade (route thrash, ZCC flapping,
+    app-layer disconnects).'
+- id: CSC-012
+  name: Cisco Secure Client Tunnel Termination Storm
+  severity: HIGH
+  category: VPN
+  platforms:
+  - windows
+  - macos
+  description: AnyConnect logged multiple `Tunnel going down without close-message being sent` events. A clean disconnect involves an SSL close-notify + Cisco's CSTP close-message. When the tunnel goes
+    down without sending these, the gateway considers the session orphaned (it has to time out on its own DPD before freeing the slot) and the client has to do a full re-key on the next attempt. A single
+    occurrence = transient blip. Multiple occurrences in a short window (>3 in 4 hours) = the underlying transport is being killed before AnyConnect can shut it down cleanly. Common upstream causes are
+    DPD failure (CSC-011), socket transport failure (`SOCKETTRANSPORT_ERROR_GET_RESULT_FAILURE`), or a network event yanking the underlying interface (Wi-Fi roam, Ethernet link drop).
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  - AnyConnectVPN.*\.evtx
+  - CiscoSecureClient.*\.evtx
+  detect:
+    match:
+      any_of:
+      - Tunnel going down without close-message being sent
+      - CCstpProtocol::terminateTunnel.*close-message
+      - SOCKETTRANSPORT_ERROR_GET_RESULT_FAILURE
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+      - AnyConnectVPN.*\.evtx
+      - CiscoSecureClient.*\.evtx
+      threshold: 3
+  enrich:
+    counters:
+      ungraceful_close: Tunnel going down without close-message being sent
+      socket_failures: SOCKETTRANSPORT_ERROR_GET_RESULT_FAILURE
+    stats:
+    - count_total
+    - first_seen
+    - last_seen
+    - rate_per_minute
+  fixes:
+  - Almost always a downstream effect of CSC-011 (DPD failure) or CSC-009 (route-table reconnect). Fix the upstream cause first.
+  - 'If correlated with Wi-Fi roam events: investigate Wi-Fi adapter driver / firmware stability. Some Wi-Fi-6E DBS adapters drop the link briefly during band-steering, which kills the AnyConnect socket
+    without warning.'
+  - 'If correlated with Ethernet link drops: check the physical adapter and dock state. USB-C docks with active 1G Ethernet can drop link during USB power-state transitions.'
+- id: CSC-013
+  name: Cisco Secure Client Reconnect Storm (Any Reason Code)
+  severity: HIGH
+  category: VPN
+  platforms:
+  - windows
+  - macos
+  description: AnyConnect / Cisco Secure Client is repeatedly reconnecting, regardless of which reason code is driving it. Each reconnect cycle removes and re-adds 100+ routes, fires NetworkProfile / NCSI
+    events, and resets all TCP connections bound to the AnyConnect adapter (including end-user apps like Amazon Connect, Slack, Teams). Where CSC-009 captures the specific reason-code-15 route-table-modification
+    race, this rule fires whenever the reconnect cadence is unhealthy regardless of the underlying cause (DPD failure, socket transport failure, idle timeout, MFA re-prompt, server push, etc.). 5+ reconnect
+    cycles in 4 hours is the threshold. See common reason codes — 5 (idle timeout), 6 (default SSL reconnect), 8 (server push), 15 (route table verification), 17 (admin reset).
+  log_sources:
+  - AnyConnectVPN.*\.txt
+  - CiscoSecureClient.*\.txt
+  - AnyConnectVPN.*\.evtx
+  - CiscoSecureClient.*\.evtx
+  detect:
+    match:
+      any_of:
+      - Tunnel level reconnect reason code [0-9]+
+      - Session level reconnect reason code [0-9]+
+      - Reconfigure reason code [0-9]+
+      - CTunnelStateMgr::initiateReconnect
+      - Initiating another reconnect for SSL
+      sources:
+      - AnyConnectVPN.*\.txt
+      - CiscoSecureClient.*\.txt
+      - AnyConnectVPN.*\.evtx
+      - CiscoSecureClient.*\.evtx
+      threshold: 5
+  enrich:
+    aggregate:
+      reason_codes:
+        match:
+          pattern: reconnect reason code (\d+)
+          extract:
+            code: 1
+        group_by:
+        - code
+        as: count
+        top: 10
+    counters:
+      tunnel_level: Tunnel level reconnect
+      session_level: Session level reconnect
+    stats:
+    - count_total
+    - first_seen
+    - last_seen
+    - rate_per_minute
+  references:
+  - title: Cisco — AnyConnect reconnect reason code reference
+    url: https://www.cisco.com/c/en/us/support/docs/security/anyconnect-secure-mobility-client/200427-AnyConnect-VPN-Client-Troubleshooting-G.html
+  fixes:
+  - Look at the reason_codes aggregate to identify the primary driver. Mostly code 6 (default SSL) or code 5 (idle timeout) → likely DPD failure (CSC-011) or NAT timeout. Mostly code 15 → route-table verification
+    race (CSC-009).
+  - If the reconnects fire rapidly back-to-back (multiple per minute), the underlying socket/transport is unstable — fix that first before tuning AnyConnect itself.
+  - 'Investigate the network path between client and concentrator: ISP CGNAT NAT-table timeouts, home router NAT keepalive, MTU mismatches.'

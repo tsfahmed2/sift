@@ -1,0 +1,871 @@
+- id: CONN-005
+  name: SME Failure Count Escalation
+  severity: HIGH
+  category: Network
+  description: ZSA's SME (Service Mediation Engine) failure counter is incrementing toward the max threshold (typically 25). Each failed connection to a ZEN increments this counter. When it resets and climbs
+    again, it indicates repeated inability to reach any Zscaler enforcement node. Once max is reached, the client may enter SERVER_DOWN_ERROR state.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - incrementSMEFailureCount.*SME current failure count
+      - No healthy SME found
+      - ZPHM:.*No healthy SME found from pac file
+      - SME failure count.*max failure count
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if PAC-001 (${secondary_gateway} unresolved) is present — it poisons the SME list with an unresolvable host.
+  - 'Verify ZEN reachability: `curl -I https://gateway.<cloud>.zscaler.net` (replace <cloud> with your Zscaler cloud name) should return HTTP 200.'
+  - Check corporate firewall/proxy — ports 80, 443, 8080 must be open to Zscaler IPs.
+  - 'If on VPN: ensure Zscaler traffic is split-tunneled or routed correctly through the VPN.'
+- id: CONN-006
+  name: SNI Parsing Failures
+  severity: MEDIUM
+  category: Network
+  description: ZSA is reporting SNI (Server Name Indication) parsing failures for TLS connections. Without SNI, ZSA cannot determine the destination hostname for policy evaluation, potentially causing connections
+    to be misrouted or dropped. High counts indicate systematic TLS interception or client-side TLS library issues.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - sni_parsing_failed
+      - SNI.*pars(?:e|ing).*fail
+      - Failed to parse SNI
+      - zcc_sni_parsing_failed
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if a corporate proxy or DLP solution is stripping SNI from outbound TLS ClientHello packets.
+  - Verify no other TLS-intercepting software (antivirus, DLP agent) is modifying packets before they reach ZSA.
+  - 'If AnyConnect is active: its TLS proxy may conflict with ZSA''s SNI inspection — test with AnyConnect disconnected.'
+  - 'For specific failing domains: check if they use TLS 1.3 encrypted ClientHello (ECH) which hides SNI.'
+- id: PAC-001
+  name: PAC ${secondary_gateway} Variable Unresolved
+  severity: CRITICAL
+  category: ZIA
+  description: |
+    The PAC file contains the literal Zscaler template variable
+    ${secondary_gateway} instead of a resolved IP address. This causes
+    ZPHM health probes to fail every ~30 seconds fleet-wide and can
+    trigger 0.0.0.0:443 connection storms, ZIA state machine flapping,
+    and SERVER_DOWN_ERROR cascades.
+
+    SERVER-SUBSTITUTED template variables (this rule's target):
+      ${secondary_gateway}, ${secondary_gateway.<cloud>.zscaler*.net}
+      — must be replaced by the Zscaler PAC distribution server
+      BEFORE the PAC reaches the client. Unresolved == bug.
+
+    CLIENT-SUBSTITUTED template variables (this rule does NOT flag these):
+      ${ZAPP_*}, ${Z_*} prefixes — Zscaler App / Client Connector
+      replaces these at runtime when the PAC return value is parsed.
+      Their presence in the raw PAC text is EXPECTED.
+      Examples: ${ZAPP_TUNNEL2_BYPASS}, ${Z_INTUNE_USER}
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - \$\{secondary_gateway
+      - secondary_gateway[^"\n]{0,40}?conus[^"\n]{0,40}?zscaler\w*
+      - ZPHM[^"\n]{0,40}?secondary_gateway
+      - PAC Parse[^"\n]{0,40}?secondary_gateway
+      - secondary_gateway[^"\n]{0,40}?zscaler\w*\.net
+      sources:
+      - ZSATunnel
+      - ZscalerTunnel
+      threshold: 1
+  references:
+  - title: Zscaler — Using Custom PAC Files to Forward Traffic to ZIA
+    url: https://help.zscaler.com/zia/using-custom-pac-file-forward-traffic-zia
+  - title: Zscaler — Writing a PAC File
+    url: https://help.zscaler.com/zia/writing-pac-file
+  - title: Zscaler — Best Practices for Writing PAC Files
+    url: https://help.zscaler.com/zia/best-practices-writing-pac-files
+  - title: Zscaler — Understanding PAC Files
+    url: https://help.zscaler.com/zia/understanding-pac-file
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - PAC Parse Host:.*Proxy=PROXY\s+\d+\.\d+\.\d+\.\d+:\d+(?:;\s*PROXY\s+\d+\.\d+\.\d+\.\d+:\d+)*\s*$
+        - PAC.*download.*success
+        - PAC file.*loaded.*success
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    label_recovered: PAC template variable resolved
+    label_active: PAC ${secondary_gateway} still unresolved
+    label_intermittent: PAC parse intermittent
+  enrich:
+    counters:
+      fetch_failures: (?:pac|proxy\s*auto).*(?:fail|error|timeout|unreachable)
+    aggregate:
+      pac_urls:
+        match:
+          pattern: (?:pac[_\s]*(?:url|file|path))\s*[:=]\s*["']?(\S+?)["';\s]
+          extract:
+            url: 1
+        group_by:
+        - url
+        as: count
+        top: 10
+      template_vars:
+        match:
+          pattern: (\$\{(?!ZAPP_|Z_)[^}]+\})
+          extract:
+            var: 1
+        group_by:
+        - var
+        as: count
+      client_side_template_vars:
+        match:
+          pattern: (\$\{(?:ZAPP_|Z_)[^}]+\})
+          extract:
+            var: 1
+        group_by:
+        - var
+        as: count
+      gateways_referenced:
+        match:
+          pattern: (?:PROXY|DIRECT|SOCKS)\s+(\S+?)(?:;|"|\s|$)
+          extract:
+            gw: 1
+        group_by:
+        - gw
+        as: count
+        top: 20
+    collect_unique:
+      unique_errors:
+        match:
+          pattern: (?:pac|proxy\s*auto).*(?:fail|error|timeout|unreachable)
+        strip: timestamp
+        max: 10
+        max_length: 200
+    stats:
+    - count_total
+    - first_seen
+    - last_seen
+    - unique_sources
+  fixes:
+  - ZIA Admin Console → Administration → Mobile & Proxy → PAC Files → replace ALL occurrences of ${secondary_gateway.<cloud>} with the actual secondary gateway IP for your tenant (replace <cloud> with your
+    Zscaler cloud name).
+  - 'To find your secondary gateway IP: ZIA Admin Console → Administration → Zscaler Enforcement Nodes → note the secondary node IP.'
+  - 'Verify fix: download the PAC file and confirm no ${...} template variables remain: `curl <pac_url> | grep secondary_gateway` should return nothing.'
+  - Monitor ZPHM probe results after fix — probe interval should drop from ~15s (elevated-retry) back to 30s (normal).
+  evidence:
+    related_log_patterns:
+    - source: ZSATunnel.*\.log
+      pattern: ZPHM.*(?:No healthy SME|unhealthy|probe.*fail)
+      window_seconds: 120
+      max_lines: 8
+      caption: ZPHM probe failures caused by the unresolved template variable — these drive the fleet-wide 30s health-check cycle
+    - source: ZSATunnel.*\.log
+      pattern: (?:pacDataPath|PAC.*\$\{|secondary_gateway)
+      window_seconds: 300
+      max_lines: 6
+      caption: PAC-file content references showing the literal ${...} token in active config
+    related_findings:
+    - MAC-019
+    - MAC-017
+    - BYP-001
+    - DNS-003
+    - ZIA-003
+    - CONN-005
+  verification:
+    windows:
+    - label: Pull the currently-active PAC URL from ZCC tunnel log
+      shell: powershell
+      command: |
+        Get-ChildItem 'C:\ProgramData\Zscaler\ZSATunnel*.log' -ErrorAction SilentlyContinue |
+          Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+          Get-Content -Tail 2000 |
+          Select-String 'pacDataPath|pac.*zscaler|PAC Parse' |
+          Select-Object -Last 5
+      interpret: 'Shows the PAC URL ZCC is currently using. Next step: fetch it and confirm no ${...} variables remain.'
+    - label: Fetch the PAC file and check for unresolved template variables
+      shell: powershell
+      command: |
+        $pacUrl = '<paste the pac url from the previous step>'
+        (Invoke-WebRequest -Uri $pacUrl -UseBasicParsing).Content |
+          Select-String -Pattern '\$\{[^}]+\}' -AllMatches |
+          ForEach-Object { $_.Matches } |
+          Select-Object -ExpandProperty Value -Unique
+      interpret: Empty output = PAC is clean. Any line with ${...} = the PAC-001 problem is still present.
+    - label: Count PAC download failures in ZCC logs (last hour)
+      shell: powershell
+      command: |
+        Get-ChildItem 'C:\ProgramData\Zscaler\ZSATunnel*.log' |
+          Sort-Object LastWriteTime -Descending | Select-Object -First 3 |
+          Get-Content |
+          Select-String -Pattern 'ZPHM.*No healthy SME|PAC.*\$\{|secondary_gateway' |
+          Measure-Object | Select-Object -ExpandProperty Count
+      interpret: 0 = fix is holding. Non-zero = template variable still in active PAC file.
+    macos:
+    - label: Pull active PAC URL from ZSA tunnel log
+      shell: bash
+      command: |
+        ls -t /Library/Application\ Support/Zscaler/Logs/ZSATunnel*.log 2>/dev/null |
+          head -1 | xargs tail -2000 |
+          grep -E 'pacDataPath|pac.*zscaler|PAC Parse' | tail -5
+      interpret: Shows the PAC URL currently active. Fetch it and grep for template variables.
+    - label: Fetch PAC and grep for unresolved \${...} tokens
+      shell: bash
+      command: |
+        curl -s '<paste pac url>' | grep -oE '\$\{[^}]+\}' | sort -u
+      interpret: Empty = clean. Any hit = the PAC-001 bug is live.
+- id: TLS-001
+  name: TLS Certificate Chain Incomplete (Missing Intermediate CA)
+  severity: HIGH
+  category: ZIA
+  description: The TLS certificate chain for Zscaler SSL inspection is incomplete — an intermediate CA certificate is missing from the system trust store. This causes 'unable to get local issuer certificate'
+    errors in applications. Distinct from ZIA-001 (root CA not trusted) — here the root is trusted but the chain cannot be built because an intermediate is missing.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - unable to get local issuer certificate
+      - certificate chain.*incomplete
+      - intermediate.*CA.*missing
+      - depth.*lookup.*unable to get
+      - SSL.*verify.*error.*20
+      - UNABLE_TO_GET_ISSUER_CERT_LOCALLY
+      - ssl_error_rx_record_too_long
+      - chain.*build.*fail
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Download the full Zscaler CA chain (root + intermediates) from your Zscaler admin portal.
+  - 'Install all certificates in the chain: macOS `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain <cert>` / Windows `certutil -addstore -f CA <intermediate.crt>` /
+    Linux `sudo cp <certs> /usr/local/share/ca-certificates/ && sudo update-ca-certificates`.'
+  - 'Verify chain: `openssl s_client -connect gateway.<cloud>.zscaler.net:443 -showcerts` (replace <cloud> with your Zscaler cloud name) — all certificates in the chain should show ''verify return:1''.'
+  - 'For Firefox: import the full chain via Settings > Privacy & Security > Certificates > View Certificates > Authorities > Import.'
+  - Push the complete certificate chain via MDM for fleet-wide deployment.
+- id: ZCC-001
+  name: Zscaler Client Connector Adapter Toggle
+  severity: CRITICAL
+  category: Disconnect
+  description: Zscaler Client Connector (ZCC) is explicitly toggling or resetting the wireless adapter. ZCC has features that can disable/re-enable network adapters during tunnel establishment, Z-Tunnel
+    mode switching (1.0↔2.0), or when recovering from error states. If ZCC is the process calling SetProfile/DeleteProfile or disabling the adapter, it is the direct cause of the WLAN cycling — not a victim.
+    This is identified definitively via the WLAN Diagnostic log (process ID) or Application event log.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - zcc.*\.log
+  detect:
+    match:
+      any_of:
+      - Zscaler.*(?:disable|enable|reset|toggle).*(?:adapter|interface|WiFi|Wi-Fi|WLAN)
+      - ZSATunnel.*(?:adapter|interface).*(?:reset|disable|enable|toggle)
+      - ZSAService.*(?:adapter|interface).*(?:reset|disable|enable|toggle)
+      - ZscalerTunnel.*(?:network.*reset|adapter.*cycle|interface.*restart)
+      - Zscaler.*(?:SetProfile|DeleteProfile|WlanSetProfile)
+      - ZCC.*(?:tunnel.*mode.*switch|ztunnel.*transition)
+      - Zscaler.*(?:Software.*Off|Radio.*Off|disable.*wireless)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - zcc.*\.log
+  fixes:
+  - If ZCC is confirmed as the adapter toggler, this is a Zscaler support escalation — not an Intune or infrastructure issue.
+  - 'Check ZCC logs for the reason: tunnel mode switch (DTLS↔TLS), error recovery, or captive portal detection.'
+  - 'Temporary workaround: set ZCC to Z-Tunnel 1.0 only (if permitted by policy) to prevent mode switching: Zscaler admin portal → Client Connector → Forwarding Profile → Tunnel Version.'
+  - Check if ZCC's 'Captive Portal Detection' is triggering false positives and cycling the adapter. Disable temporarily via admin portal to test.
+  - Verify ZCC version — adapter toggle bugs have been fixed in recent versions. Check Zscaler release notes for your version.
+  - 'Collect ZCC diagnostic bundle: ZSATunnel.log + ZSAService.log covering the same time window as WLAN cycling.'
+- id: ZDX-001
+  name: ZDX DNS Resolution Failure (zdxcloud.net)
+  severity: HIGH
+  category: DNS
+  description: DNS resolution for ZDX metrics endpoints (smres.zdxcloud.net) is failing or extremely slow. This invalidates all ZDX Digital Experience monitoring metrics. Does not directly cause user-facing
+    connectivity issues but blinds monitoring.
+  extract_domains: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - zdxcloud\.net.*fail
+      - zdxcloud\.net.*timeout
+      - zdxcloud.*dns.*resolv
+      - zdxcloud.*NXDOMAIN
+      - ZDX.*dns.*fail
+      - DNS Time.*\d{5,}ms
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Add a conditional DNS forwarder for zdxcloud.net zone on your corporate DNS resolver, pointing to Zscaler authoritative DNS.
+  - 'Verify fix: `nslookup smres.zdxcloud.net` should resolve in < 1 second.'
+  - Check if the corporate DNS resolver has upstream connectivity to Zscaler authoritative DNS servers.
+  - 'If using split-DNS: ensure zdxcloud.net is not being sent to an internal resolver that cannot resolve it.'
+- id: ZDX-002
+  name: ZDX Policy 429 Rate Limiting
+  severity: CRITICAL
+  category: ZIA
+  description: 'ZDX policy endpoint is returning HTTP 429 (Too Many Requests). This creates a feedback loop: tunnel disconnects trigger ZDX policy retries, which hit the rate limit, making ZDX unavailable
+    for all users sharing the rate-limit bucket.'
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - (?:status|code|response|http).*429.*(?:rate|throttle|too[ -]?many)
+      - zdx.*(?:policy|endpoint).*(?:429|rate[ -]?limit|throttl)
+      - HTTP/[0-9.]+ 429\b
+      - rate[ -]?limited.*(?:zdx|policy)
+      - zdx.*policy.*(?:fail|denied|rejected)
+      - zdx.*throttl
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Fix the root cause of tunnel instability first (PAC-001, AnyConnect conflicts) to reduce retry storms.
+  - Contact Zscaler support to increase the ZDX rate-limit bucket for your tenant if the rate limit persists after root cause fixes.
+  - Monitor ZDX event counts in ZDeviceEvents logs — should drop significantly once tunnel is stable.
+- id: ZIA-001
+  name: ZIA SSL Inspection Certificate Error
+  severity: HIGH
+  category: ZIA
+  description: Zscaler Internet Access SSL inspection is causing certificate errors for HTTPS sites.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ssl.*inspect.*fail
+      - certificate.*untrusted.*zscaler
+      - zscaler.*root.*ca.*not.*trusted
+      - tls.*intercept.*fail
+      - ssl.*bump.*fail
+      - certificate.*verify.*fail.*zscaler
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Install the Zscaler root CA certificate in the system trust store: macOS System keychain / Windows Trusted Root store / Linux ca-certificates'
+  - 'Trust the CA: macOS `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain <zscaler_ca.crt>` / Windows `certutil -addstore -f "Root" <zscaler_ca.crt>` / Linux `sudo cp
+    <zscaler_ca.crt> /usr/local/share/ca-certificates/ && sudo update-ca-certificates`'
+  - Push the CA cert via MDM (Jamf/Intune) for enterprise-wide deployment.
+  - 'Verify the CA is in trust store: macOS `security find-certificate -a /Library/Keychains/System.keychain | grep -i zscaler` / Windows `certutil -store Root | findstr Zscaler` / Linux `openssl x509 -in
+    /etc/ssl/certs/<zscaler_ca> -text`'
+  - 'For Firefox (own trust store): import the CA via Firefox → Settings → Privacy & Security → View Certificates.'
+- id: ZIA-002
+  name: ZIA Traffic Not Being Forwarded
+  severity: HIGH
+  category: ZIA
+  description: Internet traffic is bypassing Zscaler ZIA — not being inspected or forwarded through the cloud.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - traffic.*bypass.*zscaler
+      - zia.*not.*forwarding
+      - direct.*internet.*access
+      - (?:traffic|web|internet).*bypass.*policy
+      - tunnel.*not.*forwarding
+      - split.*tunnel.*zia
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Verify Zscaler is in ''Tunnel'' mode (not just proxy): Zscaler App → More → Status.'
+  - Check if Strict Enforcement is enabled in ZCC for this machine.
+  - 'Review tunnel mode setting in ZCC App Profile: Tunnel, Tunnel with Local Proxy.'
+  - Ensure no PAC file or proxy bypass is set for the traffic in question.
+  - 'Check routing table to confirm Zscaler tunnel interface is capturing traffic: netstat -rn'
+- id: ZIA-003
+  name: ZIA Rapid State Flapping / SERVER_DOWN_ERROR
+  severity: CRITICAL
+  category: ZIA
+  description: ZIA is rapidly transitioning between states (CONNECTED, SERVER_DOWN_ERROR, captive portal detection) in a short period. This indicates the ZIA gateway health check (ZPHM) is reporting the
+    gateway as unhealthy, often caused by the PAC secondary_gateway template bug or network instability.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - SERVER_DOWN_ERROR
+      - ZIA.*state.*transition
+      - ZIA.*flap
+      - ZIA.*status.*change.*rapid
+      - ZPHM.*unhealthy
+      - ZPHM.*probe.*fail
+      - gateway.*health.*fail
+      - ZIA state changed.*From:CONNECTED.*To:CONNECTING
+      - ZIA state changed.*From:CONNECTED.*To:SERVER_DOWN
+      - ZPHM probe result.*unhealthy
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - ZIA state changed.*To:\s*(?:UP|TUNNEL_FORWARDING|CONNECTED)\b
+        - ZPHM probe result.*healthy
+        - gateway.*health.*ok
+        - ZIA.*stable
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+  references:
+  - title: Zscaler Client Connector — Connection Status Errors
+    url: https://help.zscaler.com/zscaler-client-connector/zscaler-client-connector-connection-status-errors
+  - title: Zscaler — Troubleshooting Client Connector
+    url: https://help.zscaler.com/zscaler-client-connector/troubleshooting-zscaler-client-connector
+  fixes:
+  - Check for PAC-001 (unresolved ${secondary_gateway} variable) as the most common root cause.
+  - Verify ZPHM health probe results in ZSATunnel logs — look for probe failures to the secondary gateway IP.
+  - Review packet captures during the flapping window for TCP RSTs or DNS failures to Zscaler enforcement nodes.
+  - 'If captive portal detection is triggering incorrectly: verify the captive portal detection URL is reachable without interception.'
+  evidence:
+    related_log_patterns:
+    - source: ZSATunnel.*\.log
+      pattern: ZIA state changed|ZPHM probe result|SERVER_DOWN_ERROR
+      window_seconds: 90
+      max_lines: 10
+      caption: ZIA state transitions and ZPHM probe outcomes during the flap
+    - source: ZSATunnel.*\.log
+      pattern: getSmeProxyState:(?:CONNECTING|DISCONNECTED|ADAPTER_DOWN)
+      window_seconds: 60
+      max_lines: 5
+      caption: Snapshots of the proxy state while flapping
+    related_findings:
+    - PAC-001
+    - DNS-003
+    - BYP-001
+    - MAC-017
+    - CONN-005
+    - ZIA-008
+  verification:
+    windows:
+    - label: Count ZIA state transitions in the last hour
+      shell: powershell
+      command: |
+        Get-ChildItem 'C:\ProgramData\Zscaler\ZSATunnel*.log' |
+          Sort-Object LastWriteTime -Descending | Select-Object -First 3 |
+          Get-Content |
+          Select-String 'ZIA state changed' |
+          Measure-Object | Select-Object -ExpandProperty Count
+      interpret: 'Steady-state: 0-5 transitions per hour. Flapping: 50+.'
+    - label: Show current ZIA state
+      shell: powershell
+      command: |
+        Get-ChildItem 'C:\ProgramData\Zscaler\ZSATunnel*.log' |
+          Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+          Get-Content -Tail 500 |
+          Select-String 'getSmeProxyState' | Select-Object -Last 1
+      interpret: 'Expected steady states: TUNNEL_FORWARDING or LOCAL_PROXY_FORWARDING. CONNECTING / SERVER_DOWN_ERROR / ADAPTER_DOWN = active problem.'
+    - label: Confirm ZPHM health probes are healthy
+      shell: powershell
+      command: |
+        Get-ChildItem 'C:\ProgramData\Zscaler\ZSATunnel*.log' |
+          Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+          Get-Content -Tail 1000 |
+          Select-String 'ZPHM.*(healthy|unhealthy)' |
+          Group-Object -Property { ($_.Line -match 'unhealthy' ? 'unhealthy' : 'healthy') } |
+          Format-Table Count, Name
+      interpret: Healthy count >> unhealthy = normal. Unhealthy > 0 = ZPHM probes failing — check for PAC-001 first.
+    macos:
+    - label: Count ZIA state transitions in the last hour
+      shell: bash
+      command: |
+        tail -5000 /Library/Application\ Support/Zscaler/Logs/ZSATunnel*.log 2>/dev/null |
+          grep -c 'ZIA state changed'
+      interpret: 'Expected: 0-5/hour steady. 50+ = flapping.'
+    - label: Current ZIA state
+      shell: bash
+      command: |
+        ls -t /Library/Application\ Support/Zscaler/Logs/ZSATunnel*.log 2>/dev/null | head -1 |
+          xargs tail -500 | grep 'getSmeProxyState' | tail -1
+      interpret: TUNNEL_FORWARDING = healthy. SERVER_DOWN_ERROR / ADAPTER_DOWN / CONNECTING = active problem.
+- id: ZIA-004
+  name: ZIA Policy Access Denied (Intentional Block)
+  severity: MEDIUM
+  category: ZIA
+  description: Traffic is being explicitly denied by ZIA policy (not a tunnel connectivity failure).
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - policy.*deny
+      - access.*denied.*policy
+      - url.*blocked
+      - blocked.*by.*policy
+      - action.*block
+      - policy.*rule.*match.*deny
+      - http.*403.*zscaler
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Review ZIA policy logs for the matched rule/action and user/group context.
+  - Validate URL category and cloud app controls for the denied destination.
+  - If block is expected, communicate policy behavior to users; if not, adjust the matching policy scope.
+  - Use a narrow temporary allow rule for validation, then implement least-privilege permanent policy.
+- id: ZIA-005
+  name: ZIA DLP / Content Inspection Block
+  severity: MEDIUM
+  category: ZIA
+  description: Uploads or sessions are blocked/quarantined by DLP/content inspection controls.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - \bdlp\b.*(block|deny|quarantine)
+      - content.*inspection.*block
+      - file.*upload.*blocked
+      - data.*loss.*prevention
+      - dictionary.*match.*block
+      - incident.*id.*dlp
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Confirm whether the DLP action is policy-intended for this user/data type.
+  - Review DLP incident metadata (rule, dictionary/EDM match, destination app) before changing policy.
+  - If false positive, tune DLP dictionaries/thresholds or add scoped exceptions.
+  - If legitimate sensitive data, guide users to approved transfer channels.
+- id: ZIA-006
+  name: ZIA SSL Policy / Certificate Pinning Conflict
+  severity: HIGH
+  category: ZIA
+  description: TLS inspection policy conflicts with pinned-cert or strict validation applications, causing handshake failures.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - certificate.*pinning
+      - pinned.*certificate.*fail
+      - ssl.*inspection.*block
+      - tls.*alert.*handshake.*failure
+      - unsupported.*cipher
+      - protocol.*version.*mismatch
+      - unable.*to.*get.*local.*issuer.*certificate
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check whether the affected application/service uses certificate pinning and should bypass SSL inspection.
+  - Review ZIA SSL inspection policy for proper bypass scope (destination/user/app).
+  - Validate trust chain completeness on endpoints and intermediate certificate availability.
+  - Re-test with a controlled temporary bypass to confirm SSL policy as the root cause.
+- id: ZDX-003
+  name: ZDX Browser Probe Max Redirect
+  severity: MEDIUM
+  category: ZIA
+  description: ZDX Web Browser (ZWB) probes are hitting the maximum redirect limit when monitoring web applications. This indicates the monitored URL is redirecting more times than Zscaler allows (typically
+    10), which commonly occurs with SSO-protected SharePoint/Office 365 URLs that redirect through multiple authentication layers. ZDX cannot complete the probe, so monitoring data for that URL is lost.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZWB.*Max redirect reached
+      - ZWB.*(?:redirect|too many redirects)
+      - Max redirect reached for https?://
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Use a direct URL that does not require SSO authentication as the ZDX probe target.
+  - 'For SharePoint: use the root URL or a public-facing page rather than a user-specific URL.'
+  - Check if a conditional access policy is forcing additional redirect hops for Zscaler-sourced traffic.
+- id: ZIA-007
+  name: Server Read Failure in Tunnel Proxy
+  severity: MEDIUM
+  category: ZIA
+  description: The Zscaler tunnel proxy encountered a server read failure while relaying traffic. The upstream server stopped sending data or the connection was interrupted. High volumes may indicate a
+    specific server or application with connectivity issues through the Zscaler tunnel.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Server Read Failed
+      - readFromServer.*(?:failed|error|timeout)
+      - server.*read.*(?:fail|error|timeout|EOF)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if failures are isolated to specific destination servers — may indicate server-side issues.
+  - Verify MTU settings are correct to avoid packet truncation on reads.
+  - If correlated with NET-019 (connection reset), the root cause is likely middlebox interference.
+- id: ZDX-004
+  name: ZDX Device Events JSON Parsing Failure
+  severity: MEDIUM
+  category: ZDX
+  description: The ZDX Device Events Annotator failed to parse the system state response JSON. This indicates the ZCC is receiving malformed or unexpected data from the ZDX backend when collecting device
+    health metrics. Repeated occurrences (typically every 5 minutes) suggest a persistent API or schema mismatch issue.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - parseSystemStateResponse.*JSON parsing error
+      - ZUpmDeviceEventsAnnotator.*(?:JSON|parse|parsing).*(?:error|fail|exception)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Verify ZCC version is compatible with the ZDX backend — a version mismatch may cause schema differences.
+  - Check ZDX dashboard for backend service health or known API issues.
+  - If fleet-wide, escalate to Zscaler support with sample logs showing the parsing failure timestamps.
+- id: ZDX-005
+  name: ZDX Service Discovery Failure
+  severity: MEDIUM
+  category: ZDX
+  description: ZDX service discovery probes failed to resolve or reach monitored application endpoints. This causes ZDX to report UNKNOWN service type and network type for the affected applications, degrading
+    digital experience monitoring accuracy. May also appear as traceroute interface lookup failures.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - serviceDiscovery Failed
+      - ZTT.*serviceDiscovery.*[Ff]ail
+      - getTracerouteInterface.*Unable to find
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if the monitored application URLs are reachable from the endpoint.
+  - Verify DNS resolution works for the probe targets (may correlate with DNS-001).
+  - If the endpoint has no active route to the ZDX probe destination, check network/VPN connectivity.
+- id: ZDX-006
+  name: ZDX ZEN API Communication Failure
+  severity: MEDIUM
+  category: ZDX
+  description: The ZDX Traceroute Test (ZTT) component failed to communicate with the Zscaler ZEN API. This includes HTTP request failures, empty API responses, and JSON parsing errors for ZEN response
+    data. These failures degrade ZDX probe accuracy and may cause SME parse errors in monitoring results.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZTT.*printApiCallStatus.*HTTP request failed
+      - processZENEcodes.*failed to parse
+      - Zen API response.*Empty
+      - ZTT.*HTTP request failed.*result -\d+
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if the ZEN API endpoint is reachable from the device (may be blocked by firewall or proxy).
+  - Verify that ZIA is forwarding traffic correctly — ZEN API failures often correlate with tunnel issues.
+  - If fleet-wide, check Zscaler cloud status for ZEN API availability in your region.
+- id: ZDX-007
+  name: ZDX Metrics Upload Failure (ZTCM)
+  severity: MEDIUM
+  category: ZDX
+  description: The Zscaler Tunnel Connection Manager (ZTCM) failed to upload ZDX metrics data to the Transparent Proxy Gateway (TPG) host. This commonly manifests as timeout errors (code -4) when the ZDX
+    metrics endpoint is unreachable. High volumes indicate the device cannot report digital experience data back to the ZDX cloud, impacting fleet visibility in the ZDX dashboard.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZTCM.*uploadDataToHost.*failed
+      - ZTCM.*createTPGSession.*(?:failed|error)
+      - ZTCM.*metrics upload failed
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Verify the TPG host IP is reachable — timeouts indicate network path issues to the ZDX metrics endpoint.
+  - Check if tunnel is established and forwarding traffic (ZTCM metrics use the Zscaler tunnel).
+  - If correlated with DISC-001 or NET-024, resolve the connectivity/IPC issue first.
+- id: ZDX-008
+  name: UPM Policy Download Failure
+  severity: HIGH
+  category: ZDX
+  description: The Zscaler Unified Policy Manager (UPM) failed to download or refresh its policy configuration. Common causes include HTTP 429 rate-limiting from the cloud, connectivity drops, and authentication
+    failures. Without a current policy, ZDX probes may use stale configurations or fail to start new monitoring apps.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZPD.*Failed to download.*policy
+      - downloadPolicy.*failed
+      - UPM policy.*(?:fail|error|expired)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - If HTTP 429, the device is being rate-limited — wait and retry, or check if ZCC is in a restart loop.
+  - Verify authentication is valid (check AUTH-001) — expired tokens prevent policy download.
+  - Check connectivity to the Zscaler cloud (DISC-001, NET-024) — policy download requires tunnel access.
+- id: ZIA-008
+  name: ZPHM Ephemeral Port Exhaustion
+  severity: HIGH
+  category: ZIA
+  description: |
+    The Zscaler Proxy Health Monitor (ZPHM) is unable to bind to a source port when probing ZEN gateways — all ephemeral ports in the OS-assigned range are consumed. This is a secondary indicator of a proxy connection storm (see NET-026): when a client application floods the ZSA local proxy with connection attempts to an unreachable destination (e.g., a container VM IP in 172.16.0.0/12), each stuck connection holds a source port for its full 75-second timeout. At ~23 new connections/minute this saturates the ~29-socket concurrent-stuck ceiling and begins consuming all available ports. ZPHM can no longer probe ZEN health, so the ZEN list goes stale — the client may connect to a degraded or geographically suboptimal enforcement node. Prolonged port exhaustion will eventually prevent new user traffic from being proxied.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZPHM.*Source port not available
+      - Source port not available
+      - ZPHM.*(?:bind|socket).*(?:fail|error|unavailable)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Identify the storm source driving port exhaustion — run `netstat -an | grep SYN_SENT` and look for repeated stuck connections to the same destination IP:port. Cross-reference with NET-026 (Proxy CONNECT
+    Storm to Container/VM Private IP).
+  - 'If NET-026 is present, the fix is the same: add 172.16.0.0/12 to Destination Exclusions in the ZCC App Profile. Once the storm stops, ephemeral ports drain within seconds and ZPHM recovers without
+    a ZSA restart.'
+  - 'Emergency recovery without an admin fix: restart Zscaler services to flush stuck sockets. The storm will resume immediately unless the source application is stopped.'
+  - 'Verify recovery: after applying the exclusion, `netstat -an | grep SYN_SENT | grep 172\.1[6-9]` should return empty within 75 seconds (one full timeout cycle).'
+- id: ZIA-009
+  name: ZIA Tunnel Health-Check Echo Timeout Storm (Client CPU Starvation)
+  severity: HIGH
+  category: Disconnect
+  platforms:
+  - macos
+  - windows
+  - linux
+  description: |
+    ZscalerTunnel's internal UDP echo health-check (sent to its own DNS proxy
+    at 100.64.0.1:53) is timing out repeatedly and causing zcc_zia_state_flap_down
+    cascades. Each timeout tears down the ZIA tunnel, which then cascades to
+    ZPA (zcc_zpa_state_flap_down). The echo loops back through the tunnel's
+    own virtual interface — failure indicates the ZscalerTunnel process is
+    CPU-starved (build load, video conferencing, heavy compilation, virus
+    scan) and can't process its own packet within the configured timeout
+    budget (DTLSTimeout, default 9s).
+
+    Evidence chain in ZSATunnel.log:
+      checkZtunnelHealth called.
+        → isUdpEchoServerUpImpl: Connection failed (Error: Timeout)
+        → zcc_zia_state_flap_down
+        → (cascade) zcc_zpa_state_flap_down
+    Repeating every ~2 minutes during high-CPU windows.
+
+    Storm threshold: 3+ echo timeouts within a sliding window. A passing
+    health-check produces no log line (just silent success on its ~33s
+    cadence), so a cluster of timeout lines is the smoking gun.
+
+    Distinguishes from ZIA-003 (ZIA Rapid State Flapping / SERVER_DOWN_ERROR)
+    by the *cause* of the flap: ZIA-003 fires when the cloud server reports
+    DOWN; this fires when the *client itself* tears down the tunnel because
+    its local health probe missed its budget. Both can produce flap_down
+    events, but the remediation is opposite — ZIA-003 is server-side,
+    ZIA-009 is client-config.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZSATunnel.*_log\.zip
+  - ZSATunnel.*\.snapshot
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'isUdpEchoServerUpImpl: Connection failed \(Error: Timeout\)'
+      sources:
+      - ZSATunnel.*\.log
+      - ZSATunnel.*_log\.zip
+      - ZSATunnel.*\.snapshot
+      - ZscalerTunnel.*\.log
+      threshold: 3
+  enrich:
+    counters:
+      echo_timeouts: 'isUdpEchoServerUpImpl: Connection failed'
+      flap_down_zia: zcc_zia_state_flap_down
+      flap_down_zpa: zcc_zpa_state_flap_down
+    stats:
+    - count_total
+    - first_seen
+    - last_seen
+    - rate_per_minute
+  fixes:
+  - 'IMMEDIATE — enable Optimize for Unstable Connections: ZIA Admin → Client Connector Portal → Administration → Forwarding Profiles → [profile applied to this device] → Z-Tunnel 2.0 → Advanced Settings.
+    Toggle "Optimize for Unstable Connections" on. This relaxes the internal health-check thresholds and is designed for exactly this scenario.'
+  - 'POLICY — relax DTLS timeouts: Request your ZIA admin to raise DTLSTimeout from 9 to 30-60s and TLSTimeout from 5 to 15-30s for developer/build machines. The default 9s is appropriate for stable corporate
+    networks but not for CPU-stressed endpoints.'
+  - 'WORKAROUND (macOS) — give the tunnel process higher CPU scheduling priority during builds: `sudo renice -10 -p $(pgrep ZscalerTunnel)`. Non-persistent (resets on reboot) but useful for testing whether
+    CPU starvation is the cause.'
+  - 'CLEAN-SLATE FIX — separate forwarding profile for developer devices: ask your admin to create a "Developer Devices" group with relaxed timeouts and optimiseForUnstableConnections=1, and assign affected
+    users to it. Avoids loosening constraints for the broader fleet.'
+  - 'VERIFY — after the policy change propagates, observe checkZtunnelHealth in ZSATunnel.log. Healthy state = silent passes every ~33s. Storm pattern returning = isUdpEchoServerUpImpl timeouts every ~2
+    min. Re-running this detection on a fresh bundle should show 0 hits.'
+- id: ZIA-010
+  name: Aggressive ZIA Forwarding-Profile Timeouts (Pre-Storm Risk)
+  severity: MEDIUM
+  category: Configuration
+  platforms:
+  - macos
+  - windows
+  - linux
+  description: |
+    The ZIA forwarding profile pushed to this device has aggressive
+    timeout values that can trigger ZIA-009 (Echo Timeout Storm) under
+    CPU load. Specifically, single-digit DTLSTimeout values (default 9s)
+    combined with optimiseForUnstableConnections=0 leave no headroom for
+    process-scheduling delays under build / compile / scan workloads.
+
+    This detection is informational — it fires on the config alone, not
+    on observed failure. The forwarding profile JSON appears in the
+    ZSATunnel log every time the cloud pushes a fresh policy:
+      INF Updating forwarding profile to: (TUNNEL) {"DTLSTimeout":9,...}
+
+    A 9s budget is appropriate for stable, low-CPU office endpoints. It
+    is not appropriate for developer machines, build farms, or systems
+    running endpoint security agents that periodically pin a CPU core.
+    Pair with ZIA-009 — if both fire, the storm has confirmed the risk.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZSATunnel.*_log\.zip
+  - ZSATunnel.*\.snapshot
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'Updating forwarding profile to:[^\n]*"DTLSTimeout":\s*[1-9](?!\d)'
+      - 'Updating forwarding profile to:[^\n]*"optimiseForUnstableConnections":\s*0\b'
+      - 'Updating forwarding profile to:[^\n]*"TLSTimeout":\s*[1-9](?!\d)'
+      sources:
+      - ZSATunnel.*\.log
+      - ZSATunnel.*_log\.zip
+      - ZSATunnel.*\.snapshot
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'PRIMARY — set optimiseForUnstableConnections to 1 on the forwarding profile: this single toggle is designed for endpoints under load and includes its own internal mitigations beyond just the timeout
+    bump. ZIA Admin → Client Connector Portal → Administration → Forwarding Profiles → Z-Tunnel 2.0 → Advanced.'
+  - 'SECONDARY — bump DTLSTimeout to 30-60s and TLSTimeout to 15-30s. Single-digit defaults give no margin for legitimate process delays.'
+  - 'CONTEXT — when this detection fires alongside ZIA-009, the storm has confirmed the risk. When this fires alone, the device is *exposed* to storms but hasn''t hit one yet — fix preemptively to avoid
+    user-visible outages.'

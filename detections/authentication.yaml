@@ -1,0 +1,340 @@
+- id: AUTH-001
+  name: Authentication Failure
+  severity: HIGH
+  category: Authentication
+  description: Zscaler authentication is failing. The client cannot authenticate to the Zscaler cloud.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  detect:
+    match:
+      any_of:
+      - \bauthentication\b.*fail
+      - (?<!Pre)login.*fail
+      - credential.*fail
+      - 401.*unauthorized.*(?:zscaler|zpa|zia|saml|sso)
+      - 403.*forbidden.*(?:zscaler|zpa|zia|saml|sso)
+      - access.*denied.*auth.*(?:zscaler|zpa|zia|saml|sso)
+      - saml.*fail
+      - IdP.*fail
+      - \bSSO\b.*fail
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      threshold: 3
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - Authentication completed
+        - auth.*success
+        - login.*success
+        - SAML.*assertion.*valid
+        - SSO.*success
+        - sendTunnelStatus.*loginName.*[A-Za-z0-9._+\-]+@
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+        - ZscalerService
+        - ZSATray
+        - ZSATrayManager
+    label_recovered: Authentication completed
+    label_active: Auth still failing
+    label_intermittent: Auth flapping
+  fixes:
+  - Verify the user's Zscaler credentials or SSO/SAML token are valid and not expired.
+  - Check IdP (Identity Provider) connectivity from this device — ensure SAML endpoints are reachable.
+  - 'Re-enroll the Zscaler client: Zscaler App → More → About → Re-enroll.'
+  - 'Confirm the machine''s clock is correct (NTP sync) — SAML assertions fail with time skew > 5 min: macOS `sudo sntp -sS time.apple.com` / Windows `w32tm /resync` / Linux `sudo ntpdate -s time.nist.gov`
+    or `timedatectl set-ntp true`'
+  - Check if the user account is active in your Zscaler admin portal (ZCC).
+  - 'If using certificate-based auth: verify the client certificate is valid and trusted.'
+- id: AUTH-002
+  name: SAML / SSO Token Expiry or Refresh Failure
+  severity: HIGH
+  category: Authentication
+  description: SAML token has expired or the SSO refresh flow is failing.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - saml.*token.*expir
+      - sso.*token.*expir
+      - token.*refresh.*fail
+      - oauth.*fail
+      - oidc.*fail
+      - assertion.*expir
+      - saml.*response.*invalid
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Log out and log back in to Zscaler to force a fresh SAML assertion.
+  - Verify the SAML assertion validity window in your IdP settings (should be ≥ 5 minutes).
+  - 'Check clock synchronization: macOS `sudo sntp -sS time.apple.com` / Windows `w32tm /resync` / Linux `timedatectl set-ntp true`'
+  - 'If using Okta/Azure AD: ensure the Zscaler app in the IdP is configured correctly.'
+  - 'Clear Zscaler app data and re-authenticate: macOS `rm -rf ~/Library/Application\ Support/Zscaler` / Windows `rmdir /s %ProgramData%\Zscaler` / Linux `rm -rf /opt/zscaler`'
+- id: AUTH-003
+  name: Certificate Authentication Error
+  severity: HIGH
+  category: Authentication
+  description: Client certificate authentication to Zscaler is failing.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - certificate.*auth.*fail
+      - client.*cert.*invalid
+      - mutual.*tls.*fail
+      - mtls.*fail
+      - certificate.*expired
+      - cert.*not.*trusted
+      - ssl.*handshake.*fail
+      - tls.*handshake.*fail
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Check the client certificate: macOS open Keychain Access → search for Zscaler cert / Windows `certmgr.msc` → Personal/Certificates / Linux `/etc/ssl/certs` directory'
+  - 'Verify the certificate has not expired: macOS `security find-certificate -a | grep -A5 Zscaler` / Windows `certutil -store My` / Linux `openssl x509 -in <cert> -text -noout | grep -i expir`'
+  - Re-push the client certificate via MDM (Jamf/Intune) if it has expired.
+  - 'Ensure the Zscaler root CA is trusted: macOS System keychain / Windows Trusted Root store / Linux ca-certificates (`update-ca-certificates`)'
+  - Check TLS inspection policy — ensure Zscaler's CA cert is in the system trust store.
+- id: AUTH-004
+  name: Clock Skew / Token Time Validation Failure
+  severity: HIGH
+  category: Authentication
+  description: Device clock drift is causing SAML/OIDC token validation failures (not-yet-valid/expired assertions).
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - clock.*skew
+      - time.*skew
+      - assertion.*not.*yet.*valid
+      - token.*not.*yet.*valid
+      - token.*issued.*in.*future
+      - request.*timestamp.*out.*of.*range
+      - signature.*validation.*time
+      - notbefore
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Force NTP sync immediately: macOS `sudo sntp -sS time.apple.com` / Windows `w32tm /resync` / Linux `timedatectl set-ntp true`.'
+  - Verify timezone and system date/time are correct on the endpoint.
+  - 'If VDI/VM: ensure hypervisor time sync is not conflicting with domain/NTP policy.'
+  - Retry Zscaler authentication after clock sync and confirm token validation succeeds.
+- id: AUTH-005
+  name: Authentication Never Completed (loginName Empty)
+  severity: CRITICAL
+  category: Authentication
+  description: ZSATunnel reports 'loginName is empty' in sendTunnelStatus AND no successful authentication ever follows in the capture window — the user was never authenticated. Distinct from transient
+    startup-noise empty-loginName events that resolve seconds later when the auth handshake completes; the detection only fires when the LAST loginName-empty event has no follow-up proving auth succeeded.
+    The tunnel may appear UP but identity-based policies cannot apply. Often caused by domain trust failure, SID mismatch, or ZSATrayManager crash preventing auth flow completion.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZSATrayManager.*\.log
+  detect:
+    unresolved:
+      condition:
+        match:
+          pattern: sendTunnelStatus.*loginName.*empty|loginName is empty
+          sources:
+          - ZSATunnel
+          - ZscalerTunnel
+      resolved_by:
+        match:
+          any_of:
+          - loginName\s*[:=]\s*[A-Za-z0-9._+\-]+@[A-Za-z0-9._\-]+
+          - '"loginName"\s*:\s*"[A-Za-z0-9._+\-]+@[A-Za-z0-9._\-]+'
+          - sendTunnelStatus.*loginName\s*[:=]\s*[A-Za-z0-9._+\-]+@
+          - isZIAEnrolled.*?true.*?loginName.*?[A-Za-z]
+          - Authentication completed
+          - User authenticated successfully
+          - registerForZIA.*success
+          - registerZIA.*success
+          sources:
+          - ZSATunnel
+          - ZscalerTunnel
+          - ZSATrayManager
+      threshold: 5
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - loginName\s*[:=]\s*[A-Za-z0-9._+\-]+@[A-Za-z0-9._\-]+
+        - '"loginName"\s*:\s*"[A-Za-z0-9._+\-]+@'
+        - isZIAEnrolled.*?true.*?loginName.*?[A-Za-z]
+        - Authentication completed
+        - registerForZIA.*success
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+        - ZSATrayManager
+    label_recovered: Auth recovered
+    label_active: Auth still failing
+    label_intermittent: Auth flapping
+  references:
+  - title: Zscaler Client Connector — Connection Status Errors
+    url: https://help.zscaler.com/zscaler-client-connector/zscaler-client-connector-connection-status-errors
+  - title: Login Failures with ZCC Using Active Directory
+    url: https://help.zscaler.com/zscaler-client-connector/login-failures-zscaler-client-connector-using-active-directory
+  - title: ZIA Authentication Error Codes
+    url: https://help.zscaler.com/zia/zia-authentication-error-codes
+  - title: Troubleshooting Zscaler Client Connector
+    url: https://help.zscaler.com/zscaler-client-connector/troubleshooting-zscaler-client-connector
+  fixes:
+  - 'Check if the device is domain-joined: `systeminfo | findstr Domain` — if WORKGROUP, see WIN-004.'
+  - Check for SID mismatch errors in ZSATrayHelper logs.
+  - 'Check if ZSATrayManager.exe crashed: look in AppEvents.xml for .NET Runtime errors.'
+  - 'Force re-authentication: Zscaler App → More → Re-authenticate, or restart ZSATrayManager.'
+  - 'If persistent: repair the Zscaler installation to fix the auth flow chain.'
+- id: AUTH-006
+  name: Digest Proxy Auth Failure (Stale Nonce)
+  severity: MEDIUM
+  category: Authentication
+  description: HTTP Digest authentication to the Zscaler proxy is failing with 'Digest headers already sent' errors. This typically occurs after a ZSA upgrade or tunnel restart when the cached digest nonce
+    becomes stale or the session state is lost. Can cause user-visible connection failures for web traffic until auth re-establishes.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Digest headers already sent.*Digest auth failed
+      - Digest auth failed
+      - 407.*Proxy Authentication Required.*Digest
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - Digest auth.*success
+        - HTTP/1\.[01]\s+(?:200|204)
+        - auth.*completed
+        - session.*established
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    resolved_within: 5m
+  references:
+  - title: ZIA Authentication Error Codes
+    url: https://help.zscaler.com/zia/zia-authentication-error-codes
+  - title: Zscaler Client Connector Errors
+    url: https://help.zscaler.com/zscaler-client-connector/zscaler-client-connector-errors
+  fixes:
+  - Usually self-resolving — ZSA will re-negotiate auth within a few minutes.
+  - 'If persistent: restart ZSA. macOS: `sudo launchctl stop com.zscaler.service && sudo launchctl start com.zscaler.service`'
+  - Check if the ZSA version was recently upgraded — auth failures immediately after upgrade are expected and transient.
+  - 'If occurring repeatedly without upgrades: open a Zscaler support case — may indicate ZEN-side session management issue.'
+- id: EAP-001
+  name: 802.1X / EAP Authentication Failure
+  severity: HIGH
+  category: Auth
+  description: 802.1X / EAP authentication failures detected in WLAN events. This is DISTINCT from the policy-driven cycling pattern (MDM-002). 802.1X failures show EventID 11006 (authentication failed)
+    with specific EAP error codes, while policy cycling shows EventID 8003 with 'policy disabling auto connect' reason. If this issue is detected alongside MDM-002, the 802.1X failures may be a secondary
+    effect of the rapid cycling disrupting the authentication state machine. If detected alone, it points to RADIUS/NPS server issues, certificate problems, or EAP configuration mismatch.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - 802\.1X authentication.*fail
+      - EAP.*authentication.*fail
+      - EventID.*11006
+      - RADIUS.*authentication.*reject
+      - EAP.*reason.*code
+      - EAPOL.*failure
+      - 802\.1X.*supplicant.*error
+      - EAP-TLS.*certificate.*fail
+      - PEAP.*authentication.*error
+      - NPS.*access.*reject
+      - 802\.1X.*timeout
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - First, check if MDM-002 (WLAN rapid cycling) is also detected. If yes, the 802.1X failures are likely SECONDARY — fix the cycling first and re-test.
+  - 'If standalone: check the RADIUS/NPS server logs for the specific rejection reason. Common causes: expired client certificate, mismatched EAP type, NPS policy mismatch.'
+  - 'Verify the client certificate: `certutil -store My` — look for the 802.1X certificate, check expiry date and issuer chain.'
+  - 'Check EAP configuration: `netsh wlan show profile name="<SSID>" key=clear` — verify the authentication method matches what the RADIUS server expects (EAP-TLS, PEAP-MSCHAPv2, etc.).'
+  - 'For EAP-TLS: ensure the RADIUS server''s certificate is trusted by the client AND the client''s certificate is trusted by the NPS server.'
+  - 'Monitor with: `Get-WinEvent -LogName ''Microsoft-Windows-WLAN-AutoConfig/Operational'' | Where-Object { $_.Id -eq 11006 }`'
+- id: ENROLL-001
+  name: Enrollment / Provisioning Failure
+  severity: CRITICAL
+  category: Authentication
+  description: 'Initial device enrollment with Zscaler cloud has failed. The device cannot complete provisioning, which means no tunnel, no authentication, and no policy. Causes include: invalid provisioning
+    key, cloud name mismatch, enrollment URL unreachable, or MDM deployment error.'
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - ZscalerApp.*\.log
+  detect:
+    match:
+      any_of:
+      - enrollment.*fail
+      - provisioning.*key.*invalid
+      - cloud.*name.*mismatch
+      - device.*not.*enrolled
+      - enrollment.*URL.*unreachable
+      - enrollment.*error
+      - provision.*fail
+      - onboarding.*fail
+      - enrollment.*token.*invalid
+      - cloud_name.*not.*match
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - ZscalerApp.*\.log
+  fixes:
+  - Verify the provisioning key/URL in your MDM deployment package matches the Zscaler admin portal.
+  - 'Check DNS resolution for the enrollment URL: nslookup <cloud_name>.zscaler.net'
+  - Verify network connectivity to the enrollment endpoint (TCP 443 outbound).
+  - Re-deploy the ZSA package with a fresh provisioning token from the admin portal.
+  - 'Check MDM logs for deployment errors: macOS Jamf/Intune logs / Windows SCCM/Intune logs.'

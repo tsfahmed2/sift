@@ -1,0 +1,375 @@
+- id: ZPA-001
+  name: ZPA App Connector Unreachable
+  severity: CRITICAL
+  category: ZPA
+  description: Zscaler Private Access (ZPA) App Connector cannot be reached for private application access.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - app.*connector.*unreachable
+      - app.*connector.*fail
+      - zpa.*connector.*down
+      - private.*access.*fail
+      - app.*segment.*unreachable
+      - connector.*group.*empty
+      - no.*connector.*available
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Verify App Connector health in ZPA admin portal: Infrastructure → App Connectors.'
+  - Ping the App Connector's internal IP from a machine on the same segment.
+  - 'Check App Connector service on the host: sudo systemctl status ZscalerConnector (Linux).'
+  - Ensure App Connector egress to Zscaler cloud (TCP 443) is not blocked.
+  - Review ZPA policy — check if application segment is assigned to the correct connector group.
+  - Re-enroll the App Connector if its certificate has expired.
+- id: ZPA-002
+  name: ZPA Policy Not Matching / Application Access Denied
+  severity: HIGH
+  category: ZPA
+  description: ZPA access policy is not matching the user or device, denying access to private apps.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - zpa.*policy.*deny
+      - access.*policy.*no.*match
+      - application.*not.*found.*zpa
+      - segment.*not.*found
+      - zpa.*403
+      - posture.*check.*fail
+      - device.*posture.*fail
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Verify user is in the correct group mapped to the ZPA access policy.
+  - 'Check ZPA access policy in admin portal: Policy → Access Policy.'
+  - 'If using Device Posture: confirm device meets all posture requirements (disk encryption, OS version, etc.).'
+  - 'Re-authenticate to ZPA: Zscaler App → More → Re-authenticate.'
+  - Check ZPA logs in admin portal for the specific deny reason.
+- id: ZPA-003
+  name: ZPA Broker Connectivity Failure
+  severity: CRITICAL
+  category: ZPA
+  description: 'ZPA cannot establish or sustain a broker connection to the
+    Zscaler cloud for private access. Three signature shapes all funnel here:
+    (1) initial connect failures (broker fail / unreachable), (2) read-side
+    timeouts on an established broker socket (`Zpn socket read failed!.*Error:
+    60.*Timeout`, `zcc_zpa_failed_read_error`), and (3) the cycling pattern
+    where ZCC walks every available broker IP in succession and each times
+    out — strongly indicating the network path to the broker IP ranges
+    (`*.zpath.net`, ZPA AWS egress IPs) is being silently blackholed by an
+    upstream device (home router NAT exhaustion, ISP filtering, corporate
+    egress denying `170.85.0.0/16` or `136.226.0.0/16`). Distinguish from
+    MAC-022 (state flap, where ZPA recovers between flips) — this fires
+    when ZPA cannot recover at all.'
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZSAUpm.*\.log
+  detect:
+    match:
+      any_of:
+      - broker.*fail
+      - zpa.*broker.*connect
+      - broker.*timeout
+      - client.*broker.*fail
+      - cloud.*broker.*unreachable
+      - 'ZpnBrokerConn[^\n]{0,80}?Zpn socket read failed!.*Error:\s*60'
+      - 'zcc_zpa_failed_read_error'
+      - 'connect timed out[^\n]{0,80}?(?:broker|zpath\.net)'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZSAUpm.*\.log
+  fixes:
+  - Ensure TCP 443 is open to *.zpa.zscaler.net and *.zscaler.net.
+  - 'Check DNS resolution for ZPA broker: nslookup <tenant>.zpa.zscaler.net'
+  - 'If multiple distinct broker IPs all time out in sequence (e.g. 170.85.x.x,
+    136.226.x.x, AWS 18.x.x.x), the issue is upstream of the client: home
+    router NAT exhaustion / ISP-level filtering. Test from the same network
+    with `nc -zvw5 <broker-ip> 443` — if every broker IP times out but
+    `nc -zvw5 login.microsoftonline.com 443` succeeds, the path-specific
+    blocking is confirmed. Reboot the router or test from a different network
+    (mobile hotspot) to isolate.'
+  - Verify ZPA is enabled in the Zscaler App Profile (ZCC).
+  - Re-enroll the Zscaler client to refresh ZPA credentials.
+- id: ZPA-004
+  name: ZPA App Segment Gaps — Application Not Found
+  severity: HIGH
+  category: ZPA
+  wide_context: true
+  extract_domains: true
+  description: 'ZPA is intercepting DNS queries for domains that have no matching app segment, returning ZPN_ERR_APPLICATION_INVALID (error 1002). The full sequence: app sends DNS query → ZPA intercepts
+    via 100.64.0.x → sends zpn_app_client_check to broker → broker returns error 1002 → ZSA falls back to external DNS. Each rejected domain gets a 30-second TTL error cache (bypass=0), adding latency on
+    every lookup. Domains span corporate VPN infrastructure, Microsoft/Office365, Azure endpoints, ObserveIT/Proofpoint, Kerberos SRV records, and PAC infrastructure.'
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      pattern: '"name":"(?P<host>[^"]+)"[^\n]{0,400}?"error":"ZPN_ERR_APPLICATION_INVALID"'
+      sources:
+      - ZSATunnel
+      - ZscalerTunnel
+      extract:
+        host: 1
+      threshold: 20
+  enrich:
+    aggregate:
+      rejected_hosts:
+        match:
+          pattern: '"name":"(?P<host>[^"]+)"[^\n]{0,400}?"error":"ZPN_ERR_APPLICATION_INVALID"'
+          extract:
+            host: 1
+        group_by:
+        - host
+        as: count
+        top: 25
+    counters:
+      external_dns_fallbacks: Forwarding Dns request to external dns server
+      ttl_expiries_retrying: 'TTL[: ]+\d+ expired for error domain'
+    stats:
+    - count_total
+    - first_seen
+    - last_seen
+    - rate_per_minute
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - zpn_app_client_check[^\n]{0,400}?"has_a":1
+        - zpn_app_client_check[^\n]{0,400}?"error":"None"
+        - zpn_app_client_check[^\n]{0,400}?"error":""
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    label_recovered: All app-check gaps resolved on retry
+    label_active: App-check gaps persistent — no retries succeeded
+    label_intermittent: App-check gaps intermittently resolving
+  fixes:
+  - 'CORPORATE VPN INFRASTRUCTURE (Critical): your corporate VPN headend domains (e.g., sslvpn.example.com, sslvpn.internal.example.com, vpn.example.com, gpproxy.example.com) — AnyConnect headends being
+    intercepted by ZPA. Exclude from app segments or add to Forwarding Profile → ZPA Bypassed Domains.'
+  - 'CORPORATE PAC/PROXY: your internal PAC infrastructure domains (e.g., pac.internal.example.com, pac-test.internal.example.com) — Zscaler''s own PAC infrastructure. Must bypass ZPA.'
+  - 'KERBEROS/AD: _kerberos._tcp/._kkdcp/._http.your.corp.domain (SRV records) — AD authentication discovery. Add *.your.corp.domain to bypass.'
+  - 'OBSERVEIT/PROOFPOINT: *.observeit.net + CNAME targets (oitroot-op1-ingest-blue-*.elb.amazonaws.com) — DLP agent telemetry. Add as ZPA app segment or ZIA bypass.'
+  - 'MICROSOFT/OFFICE365: login.microsoftonline.com, graph.microsoft.com, *.officeapps.live.com, *.events.data.microsoft.com, i.manage.microsoft.com — add wildcard app segments or move to ZIA bypass.'
+  - 'AZURE INFRASTRUCTURE: *.cloudapp.azure.com (onedscolprd*, pexsucpna*, gateway-prod-gw*, in1/in2-gw2-*), *.applicationinsights.azure.com, *.azurewebsites.net — add *.cloudapp.azure.com wildcard.'
+  - 'Verify: grep -c ''ZPN_ERR_APPLICATION_INVALID'' ZSATunnel_*.log — should be 0 after fixes.'
+- id: ZPA-005
+  name: ZPA Posture Provider Telemetry Failure
+  severity: HIGH
+  category: ZPA
+  description: Device posture checks are failing because endpoint security/EDR posture telemetry is unavailable, stale, or rejected.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - posture.*provider.*fail
+      - posture.*telemetry.*stale
+      - crowdstrike.*posture.*fail
+      - defender.*posture.*fail
+      - carbon black.*posture.*fail
+      - edr.*health.*unknown
+      - posture.*timeout
+      - device.*posture.*unavailable
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Verify endpoint security agent health (running, updated, and reporting) on the device.
+  - Confirm posture integration credentials/connectors are healthy in ZPA admin.
+  - Check system clock and network reachability to posture provider APIs to avoid stale-state failures.
+  - Use a temporary posture exception for affected users/devices only while restoring provider telemetry.
+- id: ZPA-006
+  name: ZPA Broker Closed Machine Tunnel
+  severity: MEDIUM
+  category: ZPA
+  description: The ZPA broker is actively closing the machine tunnel session (BRK_MT_CLOSED_FROM_ASSISTANT). Machine-level pre-auth is unavailable.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - BRK_MT_CLOSED_FROM_ASSISTANT
+      - broker.*machine.*tunnel.*closed
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Verify machine tunnel keychain/config exists (see MAC-003 / WIN-008).
+  - Check ZPA admin portal for machine tunnel policy configuration.
+- id: ZPA-007
+  name: ZPA Reauthentication / Okta FastPass Failure
+  severity: MEDIUM
+  category: ZPA
+  description: ZPA reauthentication flow is failing, leaving ZPA in an unauthenticated state. Known issue in ZCC 4.x/5.x where the reauthentication window (especially via Okta FastPass) disappears during
+    the flow, or the SSO session cookie expires and automatic refresh fails. ZPA private apps become inaccessible until manual re-authentication.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZPA.*reauth.*fail
+      - ZPA.*authentication.*expired
+      - zpn_auth.*reauth.*error
+      - ZPA.*SSO.*reauth.*timeout
+      - ZPA.*auth.*window.*disappear
+      - ZPA.*token.*refresh.*fail
+      - ZPA.*session.*expired
+      - FastPass.*fail
+      - ZPA.*reauthentication.*required
+      - ZPA.*login.*required.*again
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Manual fix: Zscaler App > More > Re-authenticate to force a fresh ZPA auth flow.'
+  - 'If using Okta FastPass: verify Okta agent is running and the device is registered.'
+  - Check ZCC version — upgrade to latest 4.8.x or 5.x where FastPass reauth is fixed.
+  - 'If persistent: configure the ZPA admin portal to increase the SSO session lifetime.'
+  - Push an MDM configuration parameter to control reauth window behavior (see Zscaler KB).
+- id: ZPA-008
+  name: ZPA Intercepting Zscaler PAC Infrastructure (Circular Dependency)
+  severity: CRITICAL
+  category: ZPA
+  description: 'ZPA is intercepting DNS queries for Zscaler''s own PAC (Proxy Auto-Config) infrastructure domains (e.g. pac.internal.example.com). This creates a circular dependency: ZSA needs the PAC file
+    to know what to tunnel, but ZPA intercepts the request for the PAC file and rejects it with ZPN_ERR_APPLICATION_INVALID. The result is PAC download failures, stale proxy configuration, and cascading
+    ZIA state flapping. Each rejected PAC lookup gets a 30-second TTL error cache before falling back to external DNS, adding 30 seconds of delay to every PAC refresh cycle.'
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZPN_ERR_APPLICATION_INVALID.*(?:zccpac|pacfile|pac\.\w+\.zscaler)
+      - zpn_app_client_check.*(?:zccpac|pacfile|pac\.\w+\.zscaler).*error
+      - ZPN Domain=.*(?:zccpac|pacfile).*State=not valid zpn
+      - Forwarding Dns request to external dns server.*(?:zccpac|pacfile)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'IMMEDIATE: Add your internal PAC infrastructure domains (e.g., pac.internal.example.com, pac-test.internal.example.com) to ZPA bypass. In ZPA Admin Portal → Administration → Application Segments, ensure
+    these domains are excluded from any wildcard app segments. Alternatively, add them to the Client Connector portal''s ZPA bypass list under Forwarding Profile → ZPA Bypassed Domains. These are Zscaler''s
+    own PAC infrastructure and must never be intercepted by ZPA.'
+  - Add wildcard bypasses for your PAC infrastructure if other internal traffic management domains also pass through this infrastructure (e.g., *.internal.example.com).
+  - 'Verify with: grep -c ''ZPN_ERR.*pac\.internal'' ZSATunnel_*.log — should return 0 after fix.'
+  - This is a configuration error — ZPA app segments are too broad and accidentally catching Zscaler's own control-plane traffic.
+- id: ZPA-009
+  name: ZPA Intercepting VPN Infrastructure Domains
+  severity: HIGH
+  category: ZPA
+  description: ZPA is intercepting DNS queries for corporate VPN headend domains. These are AnyConnect/VPN infrastructure endpoints that ZPA has no app segment for, resulting in ZPN_ERR_APPLICATION_INVALID
+    rejections. Each rejection adds 30 seconds of latency before DNS falls back to the external resolver. This directly impacts VPN connection establishment time and can cause VPN client timeouts if the
+    TTL error cache is still active when AnyConnect tries to reconnect.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      pattern: '"name":"(?P<vpn_host>[^"]*(?:sslvpn|gpproxy|frsslvpn|chsslvpn|cnchvpn|cnabvpn|denvpn)[^"]*)"[^\n]{0,400}?"error":"ZPN_ERR_APPLICATION_INVALID"'
+      sources:
+      - ZSATunnel
+      - ZscalerTunnel
+      extract:
+        vpn_host: 1
+      threshold: 1
+  enrich:
+    aggregate:
+      vpn_hosts_rejected:
+        match:
+          pattern: '"name":"(?P<vpn_host>[^"]*(?:sslvpn|gpproxy|frsslvpn|chsslvpn|cnchvpn|cnabvpn|denvpn)[^"]*)"[^\n]{0,400}?"error":"ZPN_ERR_APPLICATION_INVALID"'
+          extract:
+            vpn_host: 1
+        group_by:
+        - vpn_host
+        as: count
+    stats:
+    - count_total
+    - first_seen
+    - last_seen
+    - unique_sources
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - '"name":"[^"]*(?:sslvpn|gpproxy|frsslvpn|chsslvpn|cnchvpn|cnabvpn|denvpn)[^"]*"[^\n]{0,400}?"has_a":1'
+        - '"name":"[^"]*(?:sslvpn|gpproxy|frsslvpn|chsslvpn|cnchvpn|cnabvpn|denvpn)[^"]*"[^\n]{0,400}?"error":"None"'
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    label_recovered: VPN domain bypass added — no longer intercepted
+    label_active: VPN domains still being intercepted by ZPA
+    label_intermittent: VPN domain interception flapping
+  fixes:
+  - 'IMMEDIATE: Add all VPN headend domains to ZPA bypass. Either (a) exclude them from wildcard app segments in ZPA Admin Portal → Application Segments, or (b) add them to the Client Connector ZPA bypass
+    list (Forwarding Profile → ZPA Bypassed Domains). Examples: sslvpn.example.com, sslvpn.internal.example.com, vpn.example.com, gpproxy.example.com.'
+  - 'Consider adding wildcard bypasses: *sslvpn*.example.* and *vpn*.example.* to catch any future VPN infrastructure domains.'
+  - VPN infrastructure must resolve via corporate DNS or public DNS, never via ZPA. ZPA has no app segment for these endpoints and will always reject them.
+  - 'Verify with: grep -c ''ZPN_ERR.*sslvpn\|gpproxy'' ZSATunnel_*.log — should return 0.'
+- id: ZPA-010
+  name: ZPA Intercepting Kerberos/AD SRV Records
+  severity: HIGH
+  category: ZPA
+  description: ZPA is intercepting Kerberos SRV record lookups (_kerberos._tcp, _kerberos._kkdcp, _kerberos._http) for both Azure AD (kerberos.microsoftonline.com) and on-premises Active Directory (e.g.,
+    your.corp.domain). SRV records are used by Kerberos clients to discover KDC endpoints for authentication. When ZPA intercepts and rejects these with ZPN_ERR_APPLICATION_INVALID, Kerberos authentication
+    fails or is severely delayed, impacting SSO, file shares, and any service relying on Kerberos tickets. The 30-second TTL error cache means Kerberos discovery is broken for 30 seconds after each ZPA
+    rejection.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZPN_ERR_APPLICATION_INVALID.*_kerberos\.
+      - zpn_app_client_check.*_kerberos\..*error
+      - ZPN Domain=.*_kerberos\..*State=not valid zpn
+      - ZPN_ERR_APPLICATION_INVALID.*_ldap\.
+      - Forwarding Dns request to external dns server.*_kerberos\.
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'IMMEDIATE: Add Kerberos SRV domains to ZPA bypass (either exclude from app segments in ZPA Admin Portal, or add to Forwarding Profile → ZPA Bypassed Domains): _kerberos._tcp.kerberos.microsoftonline.com,
+    _kerberos._kkdcp.kerberos.microsoftonline.com, _kerberos._http.kerberos.microsoftonline.com, and the same patterns for your corporate domain (e.g., *.your.corp.domain).'
+  - 'Better approach: Add wildcard bypasses for *.kerberos.microsoftonline.com and *.your.corp.domain to catch all SRV record types (_tcp, _kkdcp, _http, _ldap).'
+  - Kerberos SRV records should NEVER be intercepted by ZPA — they are infrastructure discovery queries that must resolve via the authoritative DNS server.
+  - 'Impact: Failed Kerberos discovery causes SSO failures, slow authentication, and fallback to NTLM (less secure) for on-premises resources.'
+- id: ZPA-011
+  name: ZPA AAAA Query Amplification (IPv6 + App Segment Gap)
+  severity: HIGH
+  category: ZPA
+  description: ZPA is receiving a high volume of AAAA (IPv6) record queries for domains that have no matching app segment. When dropIpv6Traffic=false in the active forwarding profile (see VPN-004), macOS
+    issues both A and AAAA queries for every DNS lookup. Each AAAA query that hits ZPA and gets rejected doubles the ZPA broker load and doubles the number of ZPN_ERR_APPLICATION_INVALID responses. Fixing
+    VPN-004 (setting dropIpv6Traffic=true) would eliminate all AAAA queries going through the Zscaler tunnel and cut ZPA-004 hit counts roughly in half.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - zpn_app_client_check.*type.*AAAA.*ZPN_ERR
+      - ZPN_ERR_APPLICATION_INVALID.*AAAA
+      - Control Message Response Data.*type.*AAAA.*1002
+      - processDnsCheckServerResponse.*AAAA.*error
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      threshold: 50
+  fixes:
+  - 'PRIMARY FIX: Set dropIpv6Traffic=true in the Trusted-VPN forwarding profile (see VPN-004). This eliminates ALL AAAA queries through the Zscaler tunnel when AnyConnect is active, cutting ZPA-004 rejection
+    volume roughly in half.'
+  - 'SECONDARY: Even after fixing VPN-004, some AAAA queries may persist from the Trusted profile if the device has native IPv6. Add the rejected domains to ZPA bypass or as proper app segments to prevent
+    AAAA rejections.'
+  - 'IMPACT: Each unnecessary AAAA rejection adds broker load, 30-second TTL error cache entries, and delays application DNS resolution.'

@@ -1,0 +1,131 @@
+# Trace-derived issue definitions.
+# These are findings generated from deep analysis of packet captures,
+# WiFi ETL traces, and WFP diagnostics — not from log pattern matching.
+#
+# IDs can be referenced in cause_effects.yaml for root-cause correlation.
+
+trace_detections:
+  # ── WiFi / ETL ──
+  - id: "TRACE-WIFI-SIGNAL"
+    name: "Low WiFi Signal (Trace)"
+    severity: "CRITICAL"
+    category: "WiFi"
+    description: "Trace file analysis detected critically low WiFi signal."
+    fixes:
+      - "Move closer to the WiFi access point or switch to a less congested channel."
+      - "Check for interference from other devices (microwave, Bluetooth, neighboring APs)."
+      - "Consider using a wired Ethernet connection for stability."
+
+  - id: "TRACE-WIFI-CONNECT-FAIL"
+    name: "WiFi Connection Failures (Trace)"
+    severity: "HIGH"
+    category: "WiFi"
+    description: "WiFi connection attempts failed during the trace capture."
+    fixes:
+      - "Verify the WiFi password / 802.1X credentials."
+      - "Check RADIUS server connectivity if using WPA-Enterprise."
+      - "Try forgetting and re-adding the WiFi network."
+
+  - id: "TRACE-WIFI-ROAM"
+    name: "WiFi Roaming Events (Trace)"
+    severity: "MEDIUM"
+    category: "WiFi"
+    description: "Frequent WiFi roaming detected — may cause brief tunnel drops."
+    fixes:
+      - "Configure 802.11r (Fast BSS Transition) on the wireless controller."
+      - "Pin the client to a specific BSSID if stationary."
+      - "Verify all APs have consistent SSID/security settings."
+
+  - id: "TRACE-WIFI-HEALTH"
+    name: "Poor WiFi Health Score (Trace)"
+    severity: "HIGH"
+    category: "WiFi"
+    description: "Overall WiFi health score from trace analysis is poor."
+    fixes:
+      - "Address underlying WiFi issues: signal strength, roaming, interference."
+      - "Run a WiFi site survey to identify dead zones."
+      - "Update WiFi adapter drivers."
+
+  # ── Network / pcap ──
+  - id: "TRACE-TCP-RST"
+    name: "High TCP Reset Rate (Trace)"
+    severity: "HIGH"
+    category: "Network"
+    description: >-
+      Packet capture shows elevated TCP RST packets — connections
+      being forcibly closed by a firewall, proxy, or server.
+    fixes:
+      - "Check firewall/IDS rules for blocked connections to product enforcement nodes."
+      - "Verify TLS inspection exceptions are properly configured."
+      - "Check if a middlebox or proxy is resetting connections."
+
+  - id: "TRACE-TCP-RETRANS"
+    name: "Packet Loss / Retransmissions (Trace)"
+    severity: "MEDIUM"
+    category: "Network"
+    description: "Significant TCP retransmissions detected — packet loss on the path."
+    fixes:
+      - "Check WiFi signal strength and interference."
+      - "Test with a wired connection to isolate WiFi from WAN issues."
+      - "Run a traceroute/mtr to the enforcement node to find the lossy hop."
+
+  - id: "TRACE-TCP-FAIL"
+    name: "Failed TCP Connections (Trace)"
+    severity: "HIGH"
+    category: "Network"
+    description: "TCP connection attempts failed (SYN with no SYN-ACK)."
+    fixes:
+      - "Check firewall rules blocking outbound TCP 443."
+      - "Verify the enforcement node is reachable (e.g., curl -I https://<gateway>)."
+      - "Check for network outage or routing issues to the destination."
+
+  - id: "TRACE-DNS-SLOW"
+    name: "Slow DNS Queries (Trace)"
+    severity: "MEDIUM"
+    category: "DNS"
+    description: "DNS queries taking >500ms, slowing connection establishment."
+    fixes:
+      - "Check DNS server responsiveness: dig @<server> google.com"
+      - "Verify product DNS is resolving quickly — check tunnel logs for DNS timings."
+      - "Consider switching to a faster DNS resolver if the corporate DNS is slow."
+
+  - id: "TRACE-NETWORK-HEALTH"
+    name: "Poor Network Health Score (Trace)"
+    severity: "HIGH"
+    category: "Network"
+    description: "Overall network health score from packet capture analysis is poor."
+    fixes:
+      - "Address underlying network issues: resets, retransmissions, failed connections."
+      - "Check the path to enforcement nodes for congestion or filtering."
+
+  - id: "TRACE-DNS-HEALTH"
+    name: "Poor DNS Health Score (Trace)"
+    severity: "HIGH"
+    category: "DNS"
+    description: "DNS health score from trace analysis is poor — resolution failures or slowness."
+    fixes:
+      - "Verify DNS servers are reachable and responsive."
+      - "Check for DNS interception or hijacking on the local network."
+      - "Review DNS configuration in the admin portal."
+
+  # ── EVTX ──
+  - id: "TRACE-WLAN-DISCONNECT"
+    name: "WLAN Disconnect Events (Trace)"
+    severity: "HIGH"
+    category: "WiFi"
+    description: "Windows WLAN event log shows disconnect or authentication failure events."
+    fixes:
+      - "Check WiFi signal strength: netsh wlan show interfaces"
+      - "Review disconnect reason codes in the WLAN-AutoConfig event log."
+      - "Update WiFi adapter driver."
+
+  # ── WFP / cab ──
+  - id: "TRACE-WFP-BLOCK"
+    name: "WFP Filters Blocking Traffic (Trace)"
+    severity: "CRITICAL"
+    category: "Network"
+    description: "Windows Filtering Platform diagnostic shows filters blocking traffic."
+    fixes:
+      - "Check for third-party firewall software conflicting with the product."
+      - "Review WFP filters: netsh wfp show filters"
+      - "Ensure the product is excluded from third-party security scanning."

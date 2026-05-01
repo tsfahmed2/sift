@@ -1,0 +1,162 @@
+- id: DNS-001
+  name: DNS Resolution Failure
+  severity: HIGH
+  category: DNS
+  description: DNS resolution is failing, which can prevent Zscaler from reaching enforcement nodes or private apps.
+  extract_domains: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - (?:DNS|dns)[^\n]{0,40}?resolution[^\n]{0,40}?(?:fail|error)
+      - \bNXDOMAIN\b
+      - \bSERVFAIL\b
+      - (?:host|name|getaddrinfo)[^\n]{0,40}?(?:could\s*not|cannot|unable|failed?)[^\n]{0,30}?resolv
+      - (?:DNS|dns)[^\n]{0,40}?(?:query|lookup)?[^\n]{0,20}?timed?.?out
+      - (?:failed|unable)\s+to\s+resolve\s+(?:host|name|address|domain|[\w.-]+\.[a-z]{2,})
+      - DNS\s+resolution\s+failed\s+for\s+host
+      - resolve\s+[\w.-]+\s+(?:failed|timeout|error)
+      - getaddrinfo\s+(?:for\s+)?(?:hostname\s+)?[\w.-]+\s+failed
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - DNS resolution.*success
+        - resolved\s+[\w.-]+\s+(?:to|=)\s+\d+\.\d+\.\d+\.\d+
+        - getaddrinfo.*succeed
+        - DNS query for.*succeeded
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    resolved_within: 30s
+  fixes:
+  - 'Flush DNS cache: macOS `sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder` / Windows `ipconfig /flushdns` / Linux `sudo systemd-resolve --flush-caches` or `resolvectl flush-caches`'
+  - 'Test DNS resolution: nslookup gateway.zscaler.net 8.8.8.8'
+  - 'Check Zscaler DNS settings: Zscaler App → More → Advanced → DNS settings.'
+  - Verify split-DNS is configured for private domains (ZPA).
+  - 'If using ZPA: ensure the App Connector DNS forwarder is reachable.'
+  - Check if Private DNS or DNS over HTTPS (DoH) is conflicting with Zscaler DNS control.
+- id: DNS-002
+  name: DNS Over Zscaler Tunnel Failure
+  severity: MEDIUM
+  category: DNS
+  description: DNS queries routed through the Zscaler tunnel are failing or timing out.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - zdns.*fail
+      - tunnel.*dns.*fail
+      - dns.*over.*tunnel.*fail
+      - zscaler.*dns.*timeout
+      - local.*dns.*bypass
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Ensure UDP 53 and TCP 53 are not blocked by a local firewall to Zscaler DNS.
+  - Check if 'Tunnel with Local Proxy' mode is set — this requires DNS to route via the tunnel.
+  - 'Re-enable Zscaler service if it was manually paused: Zscaler App → Enable.'
+  - 'Check system logs for DNS issues: macOS `log show --predicate ''process == "mDNSResponder"'' --last 1h` / Windows `Get-WinEvent -LogName System -MaxEvents 100 | grep -i dns` / Linux `journalctl -u
+    systemd-resolved -n 100`'
+- id: DNS-003
+  name: PAC Download DNS Failure (PAC Endpoint)
+  severity: HIGH
+  category: DNS
+  description: DNS resolution for the PAC file download endpoint is failing with 'Host not found'. This prevents ZSA from downloading the forwarding profile, causing fallback to cached PAC or direct mode.
+    Typically occurs during IPv6-only misdetection when DNS resolvers are IPv4-only.
+  extract_domains: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Host not found.*pac\.zscaler
+      - Exception.*Host not found.*pac\.zscaler
+      - pac\.zscaler\w*\.net.*fail
+      - pac download.*fail
+      - getAddrinfo failed for.*pac\.zscaler
+      - getAddrinfo failed for.*gateway\.zscaler
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'If occurring during IPv6-only episodes: fix the root cause (MAC-002 / MAC-009) — PAC download will succeed once IPv4 is available.'
+  - 'Verify PAC URL is resolvable: `nslookup pac.<cloud>.zscaler.net` (replace <cloud> with your Zscaler cloud name, e.g., zscalerone, zscalertwo, zscalerthree)'
+  - Check if corporate DNS can resolve Zscaler cloud domains — add your Zscaler cloud domain as a passthrough zone if needed.
+- id: DNS-004
+  name: DNS Resolution Failures During Network Cycling
+  severity: HIGH
+  category: DNS
+  description: DNS resolution failures are occurring in correlation with network connectivity cycling. Each WLAN disconnect triggers DNS cache flush and resolver reconfiguration. During the brief window
+    between WLAN reconnection and full network stack re-initialization, DNS queries fail with SERVFAIL, timeout, or 'no such host' errors. When WLAN cycling is rapid (every 2-5 seconds), DNS is effectively
+    unavailable for a significant percentage of total time, causing application-level failures beyond just Zscaler.
+  log_sources:
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ZscalerTunnel.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - DNS-Client.*Operational.*query.*failed
+      - DNS-Client.*Operational.*timeout
+      - DNS-Client.*name resolution.*failed
+      - DNS.*resolution.*SERVFAIL
+      - DNS.*query.*timed out
+      - DNS-Client.*Event.*3008
+      - DNS-Client.*Event.*3020
+      - DNS.*no such host
+      - DNS.*server.*unreachable
+      - DnsApi.*resolution failure
+      - DNS cache.*flushed
+      sources:
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ZscalerTunnel.*\.log
+      - system\.log
+      - syslog
+      threshold: 5
+  fixes:
+  - This is a SYMPTOM of WLAN cycling. Fix the root cause (MDM-001) to stop DNS failures.
+  - 'Verify with: `Get-WinEvent -LogName ''Microsoft-Windows-DNS-Client/Operational'' -MaxEvents 200 | Where-Object { $_.Message -match ''fail|timeout|error'' }`'
+  - 'If DNS failures persist after WLAN stabilizes, check Zscaler DNS configuration: ZCC may be using Z-Tunnel DNS forwarding that requires tunnel to be fully established before DNS works.'
+  - 'Temporary workaround: configure a fallback DNS server (e.g., corporate DNS) in the adapter''s IPv4 settings so DNS queries have a secondary path during WLAN transitions.'
+  - Check if Zscaler's local DNS proxy (127.0.0.1:53) is configured — during tunnel teardowns this proxy is unavailable, causing DNS blackouts.
+- id: DNS-005
+  name: ZEN Gateway DNS Resolution Failure (Health Monitor)
+  severity: CRITICAL
+  category: DNS
+  description: The ZPHM (ZEN Proxy Health Monitor) could not resolve a ZEN gateway hostname, logging 'onDnsResolved error (message=No such host is known.)'. This prevents ZCC from probing a specific ZEN
+    for health and usually causes failover to a secondary ZEN. If persistent across multiple ZENs, the tunnel cannot establish at all. Typically caused by corporate DNS blocking Zscaler gateway domains,
+    captive portal interception, or total DNS server unavailability.
+  extract_domains: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZPHM.*onDnsResolved error.*No such host is known
+      - ZPHM.*onDnsResolved error.*message=
+      - ZPHM.*ID=\$\{.*\}.*onDnsResolved error
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Verify the gateway hostname resolves: `nslookup gateway.<cloud>.zscaler.net` (replace <cloud> with your Zscaler cloud name, e.g. zscalerthree).'
+  - 'Check if corporate DNS is blocking Zscaler domains — test against a public resolver: `nslookup gateway.<cloud>.zscaler.net 1.1.1.1`'
+  - Check for captive portal interception of DNS (hotel/airport Wi-Fi) — complete portal auth first.
+  - If on a VPN (AnyConnect / GlobalProtect), DNS may be routing through corporate resolvers that don't forward Zscaler zones — see VPN-003.
+  - Check macOS System Preferences / Windows adapter settings for manually configured DNS servers that may be unreachable or incorrect.

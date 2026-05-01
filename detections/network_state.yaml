@@ -1,0 +1,238 @@
+- id: NET-030
+  name: Public Network Category on Active Adapter
+  severity: MEDIUM
+  category: Network
+  description: A network-connection profile is categorized as Public, which causes Windows Defender Firewall to apply the Public profile rules. On a Public network, many inbound flows that Zscaler / WFP
+    / split-DNS rely on are blocked by default. If this is the user's primary work network or home-office Wi-Fi, the category should be Private.
+  log_sources:
+  - connection_profiles\.txt
+  - connection_profiles\.csv
+  - .*ConnectionProfile.*
+  detect:
+    match:
+      any_of:
+      - NetworkCategory\s*:\s*Public
+      sources:
+      - connection_profiles\.txt
+      - connection_profiles\.csv
+      - .*ConnectionProfile.*
+  fixes:
+  - 'Reclassify the network: Settings → Network & Internet → Wi-Fi/Ethernet → Network profile → Private. Or via PowerShell: `Set-NetConnectionProfile -InterfaceAlias "Wi-Fi" -NetworkCategory Private`.'
+  - If the Public category is sticky (Windows keeps reverting), check `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles` and confirm the profile's Category value (0 = Public, 1 = Private,
+    2 = Domain).
+  - 'Verify Network Location Awareness service is running: `Get-Service NlaSvc` and `nltest /dsgetdc:domain.com`.'
+- id: NET-031
+  name: Multi-Homed Routing — VPN + Wi-Fi Both Active
+  severity: MEDIUM
+  category: Network
+  description: Both a Cisco AnyConnect (or other) VPN adapter and a physical Wi-Fi/ Ethernet adapter have active default-route entries with different metrics. Windows uses the lowest InterfaceMetric for
+    outbound traffic, so the user's path to Zscaler can flip depending on whether the VPN is up. This regularly produces NET-001 network-change cascades and confuses Zscaler's interface tracking.
+  log_sources:
+  - routes\.txt
+  - ip_config\.txt
+  - .*NetRoute.*
+  - .*NetIPConfiguration.*
+  detect:
+    match:
+      any_of:
+      - InterfaceDescription\s*:\s*Cisco AnyConnect Virtual Miniport
+      - NetProfile\.Name\s*:\s*corp\.
+      - IPv4DefaultGateway\s*:\s*10\.\d+\.\d+\.\d+
+      sources:
+      - routes\.txt
+      - ip_config\.txt
+      - .*NetRoute.*
+      - .*NetIPConfiguration.*
+  fixes:
+  - 'Confirm the intended routing model: split-tunnel (Zscaler probes via Wi-Fi, corp via VPN) or full-tunnel (everything via VPN). They behave very differently with Zscaler.'
+  - 'If split-tunnel: ensure the Cisco AnyConnect profile EXCLUDES Zscaler gateway IPs (165.225.0.0/16, 170.85.0.0/16, etc.) so the path is stable.'
+  - 'Check interface metrics: `Get-NetIPInterface | Sort-Object InterfaceMetric | Format-Table InterfaceAlias, AddressFamily, InterfaceMetric, RouteMetric -AutoSize`.'
+- id: NET-032
+  name: Ghost / Not-Present Wi-Fi Adapter Instances
+  severity: LOW
+  category: Network
+  description: Multiple instances of the same physical Wi-Fi adapter are present in the adapter list with status "Not Present" or "Down". This is a well-known Intel Wi-Fi 7 / Killer Wi-Fi driver pattern
+    where the NIC re-enumerates itself on every wake/dock event, leaving stale device IDs behind. Each ghost generates a NET-001 NETWORK_CHANGE event in Zscaler's tunnel, contributing to state-flapping
+    cascades.
+  log_sources:
+  - adapters\.txt
+  - .*NetAdapter.*
+  - wlan_interfaces\.txt
+  detect:
+    match:
+      any_of:
+      - Status\s*:\s*Not Present
+      - Name\s*:\s*Wi-Fi\s+[2-9]\b
+      - Interface\s*:\s*Wi-Fi\s+[2-9]\b
+      sources:
+      - adapters\.txt
+      - .*NetAdapter.*
+      - wlan_interfaces\.txt
+      threshold: 2
+  fixes:
+  - Update the Wi-Fi driver to the latest from the OEM (Dell/HP/Lenovo — not the Intel generic). Intel Wi-Fi 7 BE200 driver 23.40.x and later have known fixes for the re-enumeration bug.
+  - Clean ghost devices via Device Manager → View → Show hidden devices → uninstall any greyed-out Wi-Fi adapters. Reboot.
+  - Disable "Allow the computer to turn off this device to save power" on the active Wi-Fi adapter (Power Management tab in Device Manager).
+- id: NET-033
+  name: Personal Hotspot WLAN Profile Auto-Connect
+  severity: LOW
+  category: Network
+  description: A personal-hotspot or non-corporate WLAN profile is configured with auto-connect enabled. When the corporate Wi-Fi drops, Windows can silently associate to the personal SSID, putting the
+    device on a different network with different routing/DNS — guaranteed to break Zscaler health probes until the user notices.
+  log_sources:
+  - wlan_connected_profile\.txt
+  - .*WlanProfile.*
+  detect:
+    match:
+      any_of:
+      - ProfileName\s*:\s*[A-Za-z0-9 ]*[Ii][Pp]hone
+      - ProfileName\s*:\s*AndroidAP
+      - ProfileName\s*:\s*Hotspot
+      sources:
+      - wlan_connected_profile\.txt
+      - .*WlanProfile.*
+  fixes:
+  - 'Remove unnecessary WLAN profiles: `netsh wlan show profiles` → `netsh wlan delete profile name="..."`.'
+  - 'If a hotspot profile must remain, set its connection mode to manual: `netsh wlan set profileparameter name="..." ConnectionMode=manual`.'
+  - Configure the corporate SSID with a higher preferred priority via `netsh wlan set profileorder name="CORP-SSID" interface="Wi-Fi" priority=1`.
+- id: NET-034
+  name: Corporate DNS Servers Only on VPN Interface
+  severity: MEDIUM
+  category: Network
+  description: The corporate DNS resolvers are bound exclusively to the VPN tunnel interface (Cisco AnyConnect Virtual Miniport). When the VPN drops or flaps, name resolution for any host that isn't in
+    the local hosts file or cached fails until the VPN re-establishes — including Zscaler service-discovery URLs, which then trigger BYP-003 routing failures.
+  log_sources:
+  - dns_servers\.txt
+  - .*DnsClientServer.*
+  detect:
+    match:
+      any_of:
+      - InterfaceAlias\s*:\s*Ethernet 2[\s\S]{0,200}?ServerAddresses\s*:\s*\{10\.\d+\.\d+\.\d+
+      - ServerAddresses\s*:\s*\{10\.250\.46\.35
+      - ServerAddresses\s*:\s*\{10\.242\.46\.35
+      sources:
+      - dns_servers\.txt
+      - .*DnsClientServer.*
+  fixes:
+  - 'Add a public-DNS fallback on the physical interface so a brief VPN drop doesn''t blackhole DNS: `Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ServerAddresses ("10.250.46.35","1.1.1.1")` (corporate
+    first, then backup).'
+  - Confirm split-DNS configuration in the AnyConnect profile — `*.corp.net` should resolve via VPN DNS, everything else via the physical interface.
+  - 'Verify NRPT rules: `Get-DnsClientNrptPolicy` should show explicit domains routed to the VPN resolvers, not a catch-all.'
+- id: NET-035
+  name: Empty MAC Address on Network Adapter
+  severity: LOW
+  category: Network
+  description: One or more network adapters are listed with an empty MacAddress. This indicates the adapter's driver hasn't fully initialized — common after a wake-from-sleep race or a docking-station hot-plug.
+    Empty-MAC adapters often cause spurious NETWORK_CHANGE events in Zscaler.
+  log_sources:
+  - adapters\.txt
+  - .*NetAdapter.*
+  detect:
+    match:
+      any_of:
+      - MacAddress\s*:\s*$
+      - MacAddress\s*:\s*\n
+      sources:
+      - adapters\.txt
+      - .*NetAdapter.*
+  fixes:
+  - 'Disable+enable the affected adapter: `Disable-NetAdapter -Name "Wi-Fi"; Start-Sleep 2; Enable-NetAdapter -Name "Wi-Fi"`.'
+  - If the issue recurs after every dock/undock, update the dock firmware and the Wi-Fi/Ethernet driver. Persistent empty-MAC ghosts indicate driver-level hot-plug bugs.
+- id: NET-036
+  name: WFP Block Affecting Zscaler Service IPs
+  severity: HIGH
+  category: Network
+  description: Windows Filtering Platform blocked traffic to or from a known Zscaler service IP (165.225.0.0/16 ZIA edge, 170.85.0.0/16 ZPA broker, 100.64.0.0/10 tunnel CGN range). A WFP block on these
+    addresses means a third-party security product (EDR, XDR, host-IPS, personal firewall) is interfering with the Zscaler tunnel — this WILL cause BYP-003 / ZIA-003 cascades.
+  log_sources:
+  - wfp_blocks\.csv
+  - .*Security-Auditing.*
+  detect:
+    match:
+      any_of:
+      - Destination Address:\s+165\.225\.\d+\.\d+
+      - Destination Address:\s+170\.85\.\d+\.\d+
+      - Destination Address:\s+100\.64\.0\.[0-9]+
+      - Source Address:\s+100\.64\.0\.[0-9]+
+      - Destination Address:\s+185\.46\.\d+\.\d+
+      sources:
+      - wfp_blocks\.csv
+      - .*Security-Auditing.*
+  fixes:
+  - 'Identify the blocking filter: open Windows Event Viewer → Security log → Filter for EventID 5152/5157 → check the "Filter Run-Time ID" → run `netsh wfp show state` and search for that filter ID in
+    the dump.'
+  - 'Common culprits: CrowdStrike Falcon, Microsoft Defender for Endpoint network protection, Cisco Secure Endpoint, third-party personal firewalls (Norton/McAfee/Bitdefender). Add Zscaler IP ranges to
+    the product''s network exclusions.'
+  - 'Verify Zscaler service endpoints are reachable: `Test-NetConnection gateway.zscalerthree.net -Port 443 -InformationLevel Detailed`.'
+- id: NET-037
+  name: WLAN Connection Storm (Frequent 11005/11010 Events)
+  severity: MEDIUM
+  category: Network
+  description: 'The WLAN AutoConfig service logged a high frequency of "Wireless security succeeded" (EventID 11005) or "Wireless security started" (EventID 11010) events — the wireless client is repeatedly
+    re-authenticating. Each re-auth tears down the link briefly, which Zscaler interprets as a network change and triggers a NET-001 cascade. Common causes: 802.1X re-auth interval too short, weak signal
+    causing roams, driver instability.'
+  log_sources:
+  - wlan_autoconfig\.csv
+  - wlan_autoconfig\.txt
+  - .*WLAN-AutoConfig.*
+  detect:
+    match:
+      any_of:
+      - \b(?:11005|11010|11000|11001|11002)\b.*Wireless security
+      sources:
+      - wlan_autoconfig\.csv
+      - wlan_autoconfig\.txt
+      - .*WLAN-AutoConfig.*
+      threshold: 8
+  fixes:
+  - Check the AP/controller for 802.1X re-auth interval — the RADIUS Session-Timeout (Attribute 27) should be at least 1 hour (3600s); enterprise defaults of 600s are too aggressive for Zscaler tunnel stability.
+  - Look for roaming churn — `netsh wlan show interfaces` to see RSSI and BSSID. If the BSSID changes frequently while stationary, the client is roaming between APs at the same SSID. Disable "Roaming aggressiveness"
+    (Intel) or pin to a single BSSID for the test.
+  - Update the Wi-Fi driver. Recent Intel BE200 / Killer drivers have specific fixes for re-auth churn.
+- id: NET-038
+  name: Network Profile State Change Storm
+  severity: MEDIUM
+  category: Network
+  description: Microsoft-Windows-NetworkProfile EventID 4004 (Network State Change Fired) is appearing repeatedly. NetworkProfile state changes cascade into Network Location Awareness re-evaluation, NCSI
+    probes, DNS suffix re-application, and — critically — they trigger Zscaler's NET-001 NETWORK_CHANGE_EVENT. A storm of these means the OS itself is uncertain about the network state, often because of
+    a flapping adapter or a docking-station glitch.
+  log_sources:
+  - network_profile\.csv
+  - .*NetworkProfile.*
+  detect:
+    match:
+      any_of:
+      - \b4004\b.*Network State Change Fired
+      - Network Connectivity Level Changed:\s*true
+      sources:
+      - network_profile\.csv
+      - .*NetworkProfile.*
+      threshold: 5
+  fixes:
+  - 'Identify the adapter that''s flapping: cross-reference the 4004 timestamps with `Get-WinEvent -LogName Microsoft-Windows-NetworkProfile/Operational | Format-Table TimeCreated, Id, Message`.'
+  - Disable adapters you don't need (Bluetooth Network Connection, old VPN miniports). Each one contributes its own state-change events.
+  - Ensure NCSI is allowed to reach `www.msftconnecttest.com` and `dns.msftncsi.com` — when NCSI fails, every state change triggers re-probing.
+- id: NET-039
+  name: Zscaler Probe Source-Interface Bound to Non-VPN Adapter
+  severity: LOW
+  category: Network
+  description: Test-NetConnection / Get-NetTCPConnection output shows the path to the Zscaler gateway is leaving the device via the physical Wi-Fi/ Ethernet adapter, not via the VPN. This is normally CORRECT
+    for coexistence-mode deployments (Zscaler is meant to be the egress, not the VPN), but in a full-tunnel VPN configuration this means Zscaler probes will fail because the firewall expects them to arrive
+    from the VPN's IP range.
+  log_sources:
+  - tcp_zscaler\.txt
+  - dns_zscaler\.txt
+  - .*Test-NetConnection.*
+  detect:
+    match:
+      any_of:
+      - SourceAddress\s*:\s*192\.168\.\d+\.\d+
+      - SourceAddress\s*:\s*172\.(?:1[6-9]|2[0-9]|3[01])\.\d+\.\d+
+      - NetworkIsolationContext\s*:\s*Internet
+      sources:
+      - tcp_zscaler\.txt
+      - dns_zscaler\.txt
+      - .*Test-NetConnection.*
+  fixes:
+  - Confirm with the network team whether Zscaler is supposed to use VPN or direct egress. If direct (split-tunnel), this is expected — close as informational.
+  - If the VPN should carry Zscaler traffic, check the AnyConnect profile's split-tunnel exclude list — Zscaler IP ranges may be excluded when they should be included.
