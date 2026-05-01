@@ -1,0 +1,96 @@
+{% if trace_analyses %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chartjs-plugin-annotation/3.0.1/chartjs-plugin-annotation.min.js"></script>
+
+<style>
+  .trace-dashboard { margin-bottom: 2rem; }
+  .trace-dash-header { background: linear-gradient(135deg, #1e1b4b 0%, #312e81 50%, #4338ca 100%);
+                       color: white; padding: 1.5rem; border-radius: 10px; margin-bottom: 1.5rem; }
+  .trace-dash-header h2 { font-size: 1.3rem; font-weight: 700; margin: 0; }
+  .trace-dash-header p { opacity: 0.85; font-size: 0.9rem; margin: 0.3rem 0 0 0; }
+  .trace-chart-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(500px, 1fr));
+                     gap: 1.5rem; margin-bottom: 1.5rem; }
+  .trace-chart-card { background: white; border-radius: 10px; padding: 1.2rem;
+                      box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  .trace-chart-card h3 { font-size: 0.95rem; font-weight: 700; color: #1e293b;
+                         margin-bottom: 1rem; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.5rem; }
+  .trace-canvas-wrap { position: relative; height: 300px; }
+  .trace-legend { font-size: 0.8rem; color: #475569; margin-top: 0.8rem; padding-top: 0.8rem;
+                  border-top: 1px solid #e2e8f0; }
+</style>
+
+<div class="section trace-dashboard">
+  <div class="trace-dash-header">
+    <h2>📊 Trace Analysis Dashboard</h2>
+    <p>Network flow visualization and anomaly detection powered by Chart.js</p>
+  </div>
+
+  {% for analysis in trace_analyses %}
+  <div class="trace-chart-row">
+    {% if analysis.signal_timeline_html %}
+    <div class="trace-chart-card">
+      <h3>Signal Timeline</h3>
+      <div class="trace-canvas-wrap">
+        {{ analysis.signal_timeline_html | safe }}
+      </div>
+      <div class="trace-legend">{{ analysis.signal_timeline_legend | escape_html }}</div>
+    </div>
+    {% endif %}
+
+    {% if analysis.event_density_html %}
+    <div class="trace-chart-card">
+      <h3>Event Density Heatmap</h3>
+      <div class="trace-canvas-wrap">
+        {{ analysis.event_density_html | safe }}
+      </div>
+      <div class="trace-legend">{{ analysis.event_density_legend | escape_html }}</div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="trace-chart-row">
+    {% if analysis.protocol_breakdown_html %}
+    <div class="trace-chart-card">
+      <h3>Protocol Breakdown</h3>
+      <div class="trace-canvas-wrap">
+        {{ analysis.protocol_breakdown_html | safe }}
+      </div>
+      <div class="trace-legend">{{ analysis.protocol_breakdown_legend | escape_html }}</div>
+    </div>
+    {% endif %}
+
+    {% if analysis.anomaly_scatter_html %}
+    <div class="trace-chart-card">
+      <h3>Anomaly Scatter</h3>
+      <div class="trace-canvas-wrap">
+        {{ analysis.anomaly_scatter_html | safe }}
+      </div>
+      <div class="trace-legend">{{ analysis.anomaly_scatter_legend | escape_html }}</div>
+    </div>
+    {% endif %}
+  </div>
+
+  {% if analysis.event_bar_charts_html %}
+  <div class="trace-chart-row">
+    <div class="trace-chart-card" style="grid-column: 1 / -1;">
+      <h3>Event Bar Charts</h3>
+      <div class="trace-canvas-wrap" style="height: auto; min-height: 300px;">
+        {{ analysis.event_bar_charts_html | safe }}
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if analysis.gantt_timeline_html %}
+  <div class="trace-chart-row">
+    <div class="trace-chart-card" style="grid-column: 1 / -1;">
+      <h3>WiFi Event Timeline (Gantt)</h3>
+      <div style="overflow-x: auto;">
+        {{ analysis.gantt_timeline_html | safe }}
+      </div>
+    </div>
+  </div>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}

@@ -1,0 +1,36 @@
+<div class="finding sev-bg-{{ finding.severity | lower }}">
+  <div class="finding-header">
+    <span class="finding-icon">{{ icon }}</span>
+    <span class="finding-id">{{ finding.id }}</span>
+    <span class="finding-name">{{ finding.name | escape_html }}</span>
+    <span class="sev-badge sev-{{ finding.severity | lower }}">{{ finding.severity }}</span>
+    {% if is_root_cause %}<span class="root-badge">ROOT CAUSE</span>{% endif %}
+    {% if is_secondary %}<span class="sec-badge">SECONDARY</span>{% endif %}
+    {% if staleness_badge %}{{ staleness_badge }}{% endif %}
+    <span class="hit-count">{{ finding.hit_count }} occurrence{{ 's' if finding.hit_count != 1 else '' }}</span>
+  </div>
+  <div class="finding-body">
+    <p class="desc">{{ finding.description | escape_html }}</p>
+    {% if domain_html %}{{ domain_html | safe }}{% endif %}
+    {% if evidence_html %}{{ evidence_html | safe }}{% endif %}
+    {% if diagram_html %}{{ diagram_html | safe }}{% endif %}
+    {% if network_flow_html %}{{ network_flow_html | safe }}{% endif %}
+    <div class="timeline-section">
+      <strong>Timeline:</strong>
+      {{ timeline_html | safe }}
+    </div>
+    <div class="events-section">
+      <strong>Log Events ({{ finding.hit_count }} total):</strong>
+      {{ events_html | safe }}
+    </div>
+    {% if context_sequences_html %}{{ context_sequences_html | safe }}{% endif %}
+    <div class="fixes">
+      <strong>Recommended Fixes:</strong>
+      <ol>
+        {% for fix in adapted_fixes %}
+        <li>{{ fix | escape_html }}</li>
+        {% endfor %}
+      </ol>
+    </div>
+  </div>
+</div>
