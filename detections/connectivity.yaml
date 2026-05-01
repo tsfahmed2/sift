@@ -1,0 +1,1150 @@
+- id: DISC-001
+  name: Tunnel Disconnect Detected
+  severity: HIGH
+  category: Disconnect
+  description: Zscaler tunnel disconnected unexpectedly.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - tunnel.*disconnect
+      - disconnected from.*zscaler
+      - (?:ZSA|Zscaler|ZIA|ZPA|ztunnel).*tunnel.*closed(?!State)
+      - ztunnel.*disconnect
+      - connection.*lost.*zscaler
+      - ZIA.*disconnect
+      - ZPA.*disconnect
+      - Tunnel state.*DISCONNECTED
+      - ZIA state changed.*To:DISCONNECTED
+      - ZIA state changed.*To:TUNNEL_DOWN
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - ZIA state changed.*To:\s*(?:UP|TUNNEL_FORWARDING|CONNECTED)
+        - tunnel.*(?:UP|established|connected|reconnected)
+        - ZPA.*(?:connected|established)
+        - connection.*restored
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+  references:
+  - title: Zscaler — Troubleshooting Client Connector
+    url: https://help.zscaler.com/zscaler-client-connector/troubleshooting-zscaler-client-connector
+  - title: Zscaler Client Connector — Connection Status Errors
+    url: https://help.zscaler.com/zscaler-client-connector/zscaler-client-connector-connection-status-errors
+  fixes:
+  - 'Restart the Zscaler client: open Zscaler app → More → Restart Client.'
+  - 'Restart Zscaler service: macOS `sudo launchctl stop com.zscaler.service && sudo launchctl start com.zscaler.service` / Windows `Restart-Service ZSATunnelService` or `sc stop/start` / Linux `sudo systemctl
+    restart zscaler`'
+  - 'Check network connectivity: ping gateway, ping 8.8.8.8.'
+  - If on a non-Zscaler VPN, ensure split-tunnel or Zscaler-over-VPN is configured correctly.
+  - 'Verify the Zscaler enforcement node (ZEN) is reachable: curl -I https://gateway.zscaler.net'
+- id: DISC-002
+  name: Repeated Reconnect Attempts
+  severity: HIGH
+  category: Disconnect
+  description: Zscaler is making repeated reconnect attempts, indicating an unstable tunnel.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - reconnect.*attempt
+      - retrying.*connection
+      - re-establishing.*tunnel
+      - retry.*\d+.*times
+      - connection retry
+      - reconnecting to
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check for packet loss on the network path to Zscaler enforcement nodes.
+  - Inspect firewall rules — UDP 443 (DTLS) must be open outbound; TCP 443 as fallback.
+  - Verify captive portal is not intercepting Zscaler traffic.
+  - 'On corporate Wi-Fi: confirm proxy auto-config (PAC) file is not conflicting with Zscaler.'
+  - 'Try switching from DTLS to TLS: Zscaler App → More → Advanced → Disable DTLS.'
+- id: DISC-003
+  name: Tunnel Keepalive Failure
+  severity: MEDIUM
+  category: Disconnect
+  description: Tunnel keepalive packets are failing or timing out, leading to session drops.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - keepalive.*fail
+      - keepalive.*timeout
+      - heartbeat.*fail
+      - heartbeat.*lost
+      - dead.*peer
+      - peer.*unreachable
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check for aggressive firewall or NAT timeout rules (UDP sessions timing out < 120s).
+  - Ensure Zscaler keepalive interval is below the firewall session timeout.
+  - 'Disable ''Wake for network access'': macOS System Settings → Energy → Options / Windows Power Settings → Sleep → allow network to wake / Linux check wake settings in power profile.'
+  - Contact Zscaler support to adjust keepalive parameters on the ZEN if corporate policy allows.
+- id: DISC-004
+  name: Tunnel MTU / Fragmentation Issue
+  severity: MEDIUM
+  category: Disconnect
+  description: MTU mismatch or fragmentation is causing tunnel instability.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - mtu.*mismatch
+      - fragment.*drop
+      - packet.*too.*large
+      - icmp.*fragmentation needed
+      - pmtu.*(?:fail|error|detect|discover|black.?hole|too.?small|change|reduction)
+      - path.?mtu.*(?:fail|error|detect|discover|change|reduction|black.?hole)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Test MTU: macOS `ping -D -s 1400 <gateway>` / Windows `ping -f -l 1400 <gateway>` / Linux `ping -M do -s 1400 <gateway>` (adjust size until packets pass).'
+  - 'Lower MTU on tunnel interface: macOS `sudo ifconfig utun0 mtu 1300` / Windows `netsh interface ipv4 set subinterface "Zscaler" mtu=1300` / Linux `sudo ip link set <tunnel_iface> mtu 1300`'
+  - Enable PMTUD in network equipment along the path.
+  - Check if the 'Do Not Fragment' (DF) bit is being respected by all network hops.
+- id: DISC-005
+  name: OS-Level Network Disconnection
+  severity: HIGH
+  category: Disconnect
+  description: The operating system reported a network disconnection event that may have affected Zscaler connectivity.
+  log_sources:
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ZscalerTunnel.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - WLAN AutoConfig.*disconnected.*(?:driver|roam|disassociat|deauthenticat|AP|signal|radio)
+      - WLAN AutoConfig service failed to connect
+      - Wireless security failed
+      - Wireless.*association.*failed
+      - (?:ERR|WARN).*(?:Wireless|WiFi|Wi-Fi|WLAN|Ethernet|NIC).*disconnect
+      - (?:ERR|WARN).*network.*adapter.*disconnect
+      - (?:ERR|WARN).*media.*disconnect
+      - (?:ERR|WARN).*link.*state.*down
+      - NDIS.*media.*disconnect
+      - Media disconnected.*(?:Ethernet|Wi-Fi|Wireless)
+      - evaluateNetworkChange.*(?:interface.*removed|adapter.*removed|disconnect)
+      sources:
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ZscalerTunnel.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - 'Windows: Run `netsh wlan show interfaces` to check signal strength and connection state. Look for ''Signal'' < 60% as a sign of weak Wi-Fi.'
+  - 'Windows: Check WLAN-AutoConfig logs in Event Viewer → Applications and Services → Microsoft → Windows → WLAN-AutoConfig → Operational. Key events: 8001 (connected), 8002 (failed to connect), 8003 (disconnected),
+    11004 (security stopped), 11006 (security failed).'
+  - 'Windows: Export WLAN events via PowerShell: `Get-WinEvent -LogName Microsoft-Windows-WLAN-AutoConfig/Operational -MaxEvents 500 | Export-Csv WLAN_Log.csv`.'
+  - 'Windows: Update the Wi-Fi driver: Device Manager → Network Adapters → right-click the Wi-Fi adapter (e.g., Intel Wi-Fi 6E AX211) → Update Driver. Or download from intel.com/wireless for Intel adapters.'
+  - 'Windows: Disable Wi-Fi power saving: Device Manager → Wi-Fi adapter → Properties → Power Management → uncheck ''Allow the computer to turn off this device to save power''. Under Advanced tab: set ''Roaming
+    Aggressiveness'' to ''1. Lowest'' and ''Power Saving Mode'' to ''Maximum Performance''.'
+  - 'Windows: Reset Wi-Fi configuration: `netsh wlan disconnect` → `netsh wlan delete profile name=* i=*` → `netsh wlan connect name=<YourSSID>`. After clearing profiles, re-join corporate SSID.'
+  - 'Windows: If using a USB Wi-Fi adapter or Lenovo dock: disable USB selective suspend in Power Options → USB Settings. Also: Device Manager → USB Root Hub → Power Management → uncheck ''Allow the computer
+    to turn off this device''.'
+  - 'Windows: Run Wi-Fi diagnostics: `netsh wlan show wlanreport` generates an HTML report at C:\ProgramData\Microsoft\Windows\WlanReport\wlan-report-latest.html.'
+  - 'macOS: System Settings → Network → Wi-Fi → Advanced → remove unused/old SSIDs. Run `airport -I` to check signal strength and RSSI.'
+  - 'Linux: Run `nmcli device wifi list` to scan, `iw dev wlan0 link` for current link quality, `journalctl -u NetworkManager --since ''1 hour ago''` for recent events.'
+  - 'If disconnects correlate with Zscaler tunnel drops: the network disconnect is the root cause, not Zscaler itself. Fix the Wi-Fi stability first.'
+- id: DISC-006
+  name: Zscaler Disconnect with Reason Code
+  severity: HIGH
+  category: Disconnect
+  description: Zscaler tunnel disconnected and provided a specific reason code indicating the cause.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - disconnect.*reason.*code
+      - tunnel.*down.*reason
+      - ZIA.*disconnect.*reason
+      - disconnect.*error.*0x
+      - tunnel.*err_code
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check the specific reason code in Zscaler documentation for the exact cause.
+  - 'Common codes: ADAPTER_DOWN_ERROR (network adapter issue), SERVER_DOWN_ERROR (gateway unreachable), FIREWALL_BLOCK_ERROR (WFP/firewall blocking).'
+  - 'For SERVER_DOWN_ERROR: check PAC-001 (unresolved secondary_gateway).'
+  - 'For FIREWALL_BLOCK_ERROR: check WIN-001 (zsawdrv driver missing) or VPN-002 (AnyConnect WFP conflict).'
+  - 'For ADAPTER_DOWN_ERROR: check WIN-005 (USB dock cycling) or NET-001 (network interface changes).'
+- id: NET-001
+  name: Network Interface Change Causing Disconnect
+  severity: HIGH
+  category: Network
+  description: A network interface change (Wi-Fi roam, Ethernet plug/unplug, VPN change) caused a Zscaler disconnect.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZNC.*Network change
+      - ZNC.*network change
+      - evaluateNetworkChange.*(?:changed|different|mismatch)
+      - evaluateNetworkChange.*Default Adapter.*changed
+      - ZNC.*After network change
+      - ZNC.*Before network change
+      - 'ZNC.*iface ip:'
+      - nwChange count
+      - default.*route.*(?:changed|absent|removed).*interface
+      - 'Route Changed/absent for dest:'
+      - updateCurrentAdapterList.*(?:Updated|changed|different)
+      - updateCurrentDefaultAdapterList.*(?:add|remove).*interface
+      - WLAN AutoConfig.*failed.*connect
+      - Wireless.*association.*failed
+      - Wireless.*security.*failed
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - ZNC.*Network change.*(?:stable|completed|done)
+        - evaluateNetworkChange.*(?:stable|no change|same)
+        - Tunnel state.*UP
+        - ZIA state changed.*To:\s*(?:UP|TUNNEL_FORWARDING)
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    resolved_within: 2m
+  fixes:
+  - 'Windows: Run `netsh wlan show interfaces` to check current connection state and signal strength.'
+  - 'Windows: Run `netsh wlan show all` to list available networks, profiles, and driver capabilities.'
+  - 'Windows: Check WLAN-AutoConfig event log: Event Viewer → Applications and Services → Microsoft → Windows → WLAN-AutoConfig → Operational. Look for EventID 8001 (connection success), 8002 (connection
+    fail), 8003 (disconnect).'
+  - 'Windows: Update Wi-Fi driver — open Device Manager → Network Adapters → right-click Wi-Fi adapter → Update Driver. For Intel AX211: download latest from intel.com/wireless.'
+  - 'Windows: Reset Wi-Fi stack: `netsh wlan delete profile name=* i=*` (removes all saved profiles), then `netsh int ip reset`, `ipconfig /flushdns`, reboot.'
+  - 'Windows: Disable Wi-Fi power saving: Device Manager → Wi-Fi adapter → Properties → Power Management → uncheck ''Allow the computer to turn off this device to save power''. Also: Advanced tab → set
+    ''Power Saving Mode'' to ''Maximum Performance''.'
+  - 'macOS: System Settings → Network → Wi-Fi → Advanced → remove unused/old SSIDs to prevent unwanted roaming.'
+  - 'macOS: Run `airport -s` to scan nearby networks and check signal strength; `/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport -I` for current connection info.'
+  - 'Linux: Run `nmcli connection show` or `nmtui` to check network status; `iw dev wlan0 link` for Wi-Fi details.'
+  - Enable 'Roaming' mode in Zscaler if available in your tenant policy.
+  - Review Zscaler's network change detection config in your Admin portal (ZCC policy).
+- id: NET-002
+  name: Captive Portal Interference
+  severity: HIGH
+  category: Network
+  description: A captive portal is intercepting Zscaler traffic and preventing tunnel establishment.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZCPM.*captive portal detected state:\s*(?:DETECTED|CAPTIVE|ACTIVE|REDIRECT)
+      - ZCPM.*(?:captive portal redirect|captive portal login|portal authentication required)
+      - captive.*portal.*(?:interfer|block|prevent|redirect|intercept)
+      - network.*login.*required
+      - captive_portal.*status.*(?:(?<!not_)detected|active|redirect)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Complete captive portal authentication in your browser before Zscaler can tunnel.
+  - 'In Zscaler admin portal: configure ''Captive Portal Detection'' to auto-pause.'
+  - Ensure captive portal bypass domains are whitelisted in Zscaler's trusted network detection.
+  - Use a known-trusted SSID to avoid captive portals on corporate networks.
+- id: NET-003
+  name: Firewall Blocking Zscaler Ports
+  severity: CRITICAL
+  category: Network
+  description: Local or upstream firewall is blocking ports required by Zscaler.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - firewall.*block(?!_invoke).*(?:zscaler|gateway\.zs[ae]?|\.zscaler\.net|\.zsfalcon\.net|\.zscalerthree\.net|\.zscalertwo\.net|\.zscloud\.net|\.zscalerbeta\.net|\.zscalergov\.net)
+      - iptables.*(?:DROP|REJECT).*(?:zscaler|gateway\.zs)
+      - pf.*block.*(?:zscaler|gateway\.zs)
+      - WFP.*block.*(?:zscaler|gateway\.zs)
+      - connection refused.*(?:gateway|zen)\.\S*zs[a-z]*\.\w+
+      - connection refused.*\.zscalerthree\.net
+      - connection refused.*\.zscloud\.net
+      - EHOSTUNREACH.*(?:gateway|zen)\.\S*zs[a-z]*\.\w+
+      - ETIMEDOUT.*(?:gateway|zen)\.\S*zs[a-z]*\.\w+
+      - '(?:ERR |WAR |error[: ]|warning[: ]).*dtls.*(?:blocked|dropping all packets|cannot connect|handshake.*fail)'
+      - dtls connection.*(?:refused|denied|timed out)
+      - DTLS handshake.*fail.*(?:gateway|zen|sme)\.\S*zs[a-z]*\.\w+
+      - udp[ /]443.*(?:block|denied|drop)(?:ed|ped)?.*(?:zscaler|gateway|zen)
+      - '(?:ERR |error[: ]).*tunnel.*(?:gateway|zen)\.\S*zs[a-z]*\.\w+.*(?:refused|reset|blocked|filtered)'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - ZPHM:\s*Healthy SME IP
+        - ZPHM[^"\n]{0,80}?Healthy.*Port:\s*\[?443
+        - DTLS handshake.*(?:success|complete)
+        - primaryTransport.*DTLS.*connected
+        - Tunnel state.*CONNECTED
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    label_recovered: Firewall traffic restored — SME healthy on port 443
+    label_active: Firewall still blocking Zscaler ports
+    label_intermittent: Port-blocking flapping
+  fixes:
+  - 'Required ports: TCP 443 (HTTPS/TLS), UDP 443 (DTLS) to Zscaler enforcement nodes.'
+  - 'Test TCP: nc -zv gateway.zscaler.net 443'
+  - 'Test DTLS: macOS `sudo /Applications/Zscaler/Zscaler.app/Contents/MacOS/ZscalerTunnel --test-dtls` / Windows check path `C:\Program Files\Zscaler\Zscaler\` / Linux `sudo /opt/zscaler/bin/zscaler --test-dtls`'
+  - 'Check local firewall: macOS System Settings → Privacy & Security → Firewall / Windows Defender Firewall / Linux `sudo iptables -L | grep 443` or `nftables`'
+  - 'Verify firewall rules: macOS `sudo pfctl -sr | grep -i zscaler` / Windows `netsh advfirewall show allprofiles` / Linux `sudo iptables -L -n`'
+  - 'Contact network admin to allow Zscaler IP ranges: https://config.zscaler.com/zscaler.net/cenr'
+- id: NET-004
+  name: Proxy Configuration Churn
+  severity: MEDIUM
+  category: Network
+  description: ZSA is repeatedly re-applying system proxy settings across all network adapters on every network change event. Each cycle of 'proxy settings changed → applying proxy on <adapter> → existing
+    proxy settings' fires for Wi-Fi, Ethernet, iPhone USB, and any other adapter present. During tunnel instability this creates hundreds of proxy reconfigurations that add overhead and can briefly disrupt
+    HTTP traffic as the system proxy alternates between Zscaler's config and the previous state. Also captures forwarding profile switches between TUNNEL, TUNNEL_LOCAL_PROXY, and ENFORCE_PROXY modes, which
+    indicate the device is flipping between network types (trusted/VPN/off-trusted).
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - proxy settings changed
+      - applying proxy on
+      - existing proxy settings
+      - addHostToProxyBypassList
+      - Empty local proxy pac file
+      - downloadLocalProxyPacFile.*Error
+      - proxyActionType.*ENFORCE_PROXY
+      - proxyActionType.*TUNNEL_LOCAL_PROXY
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Proxy churn is typically a symptom of network instability, not the root cause. Fix the underlying disconnect issue (PAC-001, VPN-001, MAC-002) first.
+  - 'If proxy churn persists after fixing root causes: check how many forwarding profiles are configured in the Zscaler admin portal — each network type change triggers a full proxy re-apply.'
+  - 'Review adapter list: devices with many adapters (Thunderbolt, iPhone USB, Bluetooth PAN) trigger more churn. Disabling unused adapters reduces the blast radius.'
+  - 'If ENFORCE_PROXY profile shows a proxy configuration: verify your corporate proxy (e.g., proxy.example.com:80) is reachable from the device''s current network.'
+  - 'Monitor: `grep -c ''proxy settings changed'' ZSATunnel_*.log` — should be < 10/hour when stable.'
+- id: NET-005
+  name: DHCP Lease Churn / IP Conflict
+  severity: HIGH
+  category: Network
+  description: Frequent DHCP renew failures, NACKs, or duplicate-IP conflicts are causing interface resets and tunnel drops.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - dhcp.*nack
+      - lease.*expired
+      - dhcp.*renew.*fail
+      - ip.*address.*conflict
+      - duplicate.*ip
+      - arp.*duplicate
+      - address.*already.*in.*use
+      - dhcp.*decline
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - Check DHCP server logs/scope utilization for lease exhaustion or frequent NACK responses.
+  - Increase lease stability (avoid overly short lease times) on high-churn WLAN segments.
+  - Investigate duplicate IP/ARP conflicts and remove static-IP collisions.
+  - Validate endpoint NIC driver/firmware and disable aggressive power saving on the adapter.
+- id: NET-006
+  name: 802.1X / NAC Re-authentication Instability
+  severity: HIGH
+  category: Network
+  description: Port/WLAN 802.1X or NAC re-authentication is intermittently de-authorizing the endpoint, interrupting Zscaler sessions.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - 802\.1[xX].*(?:fail|timeout|deauth|unauth|reject|error|denied)
+      - 802\.1[xX]\s+authentication.*(?:fail|error|timeout)
+      - eapol.*(?:fail|timeout|error|logoff|key.*mismatch)
+      - EAPOL.*(?:failure|timeout|reject)
+      - dot1x.*(?:fail|timeout|error|unauth|reject)
+      - radius.*(?:timeout|reject|fail|not.*respond)
+      - authentication.*server.*not.*respond
+      - port.*unauthorized
+      - nac.*(?:deauth|fail|reject|quarantine)
+      - supplicant.*(?:fail|error|timeout|disconnect)
+      - (?<!zpa)(?<!zpn)reauth.*(?:fail|timeout|error|reject)
+      - EventID.*11006.*(?:authentication|802\.1X)
+      - Event ID:\s*11006
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - Review switch/WLAN controller and RADIUS logs for periodic re-auth failures matching disconnect times.
+  - Tune re-auth interval and session timeout policies to avoid frequent endpoint de-authorizations.
+  - Verify machine/user certificates used for 802.1X are valid and trusted.
+  - Check wireless signal quality and roaming behavior if failures occur during movement.
+- id: NET-007
+  name: NAT / Session Timeout Keepalive Drops
+  severity: HIGH
+  category: Network
+  description: Upstream NAT/firewall session timers are expiring tunnel flows before keepalives, causing periodic reconnect loops.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - nat.*(?:session|udp|tcp).*timeout
+      - nat.*table.*(?:expired|aged|cleared)
+      - udp.*session.*(?:expired|timeout|aged)
+      - tcp.*session.*(?:expired|timeout|aged)
+      - (?:tunnel|dtls|tls|ipsec|vpn).*keepalive.*(?:timeout|fail|expired|miss)
+      - keepalive.*(?:timeout|fail|expired).*(?:tunnel|dtls|tls|connection|peer)
+      - no.*response.*to.*keepalive
+      - stateful.*firewall.*(?:drop|reject|expired)
+      - firewall.*session.*(?:aged|expired|timeout)
+      - dead.*peer.*detect
+      - session.*aged.*out.*(?:firewall|nat|connection|udp|tcp)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Increase UDP/TCP session timeout values on upstream NAT/firewall for Zscaler tunnel traffic.
+  - Ensure Zscaler keepalive interval is lower than NAT idle timeout thresholds.
+  - If UDP path is unstable, test TLS fallback behavior and review DTLS allow rules.
+  - Correlate disconnect interval periodicity (e.g., every 60/120s) with network device timeout policies.
+- id: NET-008
+  name: NIC Driver Reset / Power-State Link Flapping
+  severity: HIGH
+  category: Network
+  description: Network adapter driver resets or power-state transitions are causing link flaps and Zscaler disconnects.
+  log_sources:
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ZscalerTunnel.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - NDIS.*miniport.*(?:reset|halt|restart|pause)
+      - NDIS.*adapter.*(?:reset|removed|surprise)
+      - NDIS.*link.*(?:down|disconnect|flap)
+      - (?:ERR|WARN).*network link is down
+      - (?:ERR|WARN).*link.*(?:flap|down|lost)
+      - power state.*[dD]3
+      - (?:NDIS|miniport).*power.*(?:D0|D3|transition)
+      - (?:ERR|WARN).*(?:adapter|NIC|miniport).*(?:reset|restart|removed)
+      - device.*not.*ready.*(?:network adapter|NIC|miniport)
+      sources:
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ZscalerTunnel.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - Update NIC driver and firmware from OEM/vendor (Intel/Broadcom/Realtek) to the latest stable release.
+  - 'Disable aggressive adapter power saving: uncheck device sleep options and set performance mode.'
+  - If on docking stations/USB NICs, test directly on built-in adapter to isolate dock/USB instability.
+  - Correlate OS driver reset timestamps with Zscaler disconnect bursts to confirm root cause.
+- id: NET-009
+  name: No Default Route / Routing Table Empty
+  severity: HIGH
+  category: Network
+  description: The device has no default route in its routing table. ZSA requires a default route to determine the primary network interface and establish the tunnel. Common in segmented networks, some
+    VPN configurations, and containerized environments. ZCC 5.x improved handling of no-default-route environments.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - findDefaultIndex.*no.*default
+      - findDefaultIndex.*not found
+      - No default interface found
+      - cannot find default interface
+      - ZSZiaRouteManager.*no default
+      - ZSZiaRouteManager.*default route.*not
+      - getDefaultGateway.*fail
+      - getDefaultGateway.*0\.0\.0\.0
+      - Default Interface IP:\s*$
+      - Default Interface IP:\s*0\.0\.0\.0
+      - route print.*0\.0\.0\.0.*0\.0\.0\.0.*0\.0\.0\.0
+      - (?:ERR|WARN|WARNING|ERROR).*no default route
+      - (?:ERR|WARN|WARNING|ERROR).*routing table.*empty
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Check routing table: macOS/Linux `netstat -rn | grep default` / Windows `route print | findstr 0.0.0.0`.'
+  - 'If using a VPN that removes the default route: configure split-tunnel to retain a default route.'
+  - 'If on a segmented network: add a default route pointing to the local gateway.'
+  - Upgrade ZCC to 5.x which has improved handling of no-default-route environments.
+  - Check if another VPN or network tool has removed the default route.
+- id: NET-010
+  name: Link-Local IP as Next Hop / Default Interface
+  severity: HIGH
+  category: Network
+  description: 'ZSA has detected a link-local IP address (169.254.x.x on Windows, or fe80:: on macOS) as the default interface or next hop. This prevents tunnel establishment because link-local addresses
+    are not routable. Common after DHCP failure, cable disconnect, or VPN teardown that leaves a stale route.'
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 169\.254\.\d+\.\d+.*default
+      - Default Interface IP:.*169\.254
+      - iface ip:.*169\.254
+      - link.local.*as.*default
+      - 169\.254.*next.*hop
+      - APIPA.*169\.254
+      - autoconf.*169\.254
+      - Default Interface IP:.*fe80::(?!.*primary service:com\.cisco)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Check DHCP: the device failed to get an IP address. macOS `ipconfig getifaddr en0` / Windows `ipconfig /all` / Linux `ip addr show`.'
+  - 'Renew DHCP: macOS `sudo ipconfig set en0 DHCP` / Windows `ipconfig /release && ipconfig /renew` / Linux `sudo dhclient -r && sudo dhclient`.'
+  - 'If after VPN disconnect: the VPN left a stale route. Restart networking: macOS `sudo ifconfig en0 down && sudo ifconfig en0 up` / Windows `netsh int ip reset`.'
+  - 'Check Wi-Fi connection: 169.254.x.x means the adapter has no DHCP-assigned address.'
+- id: NET-011
+  name: NetworkProfile Rapid Re-Identification Cycling
+  severity: HIGH
+  category: Disconnect
+  description: Windows Network Location Awareness (NLA) is rapidly re-identifying the network connection. Each WLAN disconnect/reconnect cycle forces a full network identification pass — reassigning the
+    network category (Domain/Private/Public), re-evaluating firewall rules, and triggering NCSI connectivity probes. When caused by MDM WiFi CSP conflicts, these re-identifications occur at the same cadence
+    as the WLAN cycling. Each re-identification briefly marks the connection as 'Identifying...' which causes applications (including Zscaler) to see the network as unavailable.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Network State Change.*Identifying
+      - NetworkProfile.*network identification
+      - NetworkProfile.*category changed
+      - Network Location Awareness.*identifying
+      - NLA.*network.*changed
+      - NetworkProfile.*Operational.*Event.*10000
+      - NetworkProfile.*Operational.*Event.*10001
+      - network identification started
+      - network category.*Domain.*Private.*Public
+      - NlaSvc.*network.*state
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - This is a SYMPTOM, not a root cause. The rapid re-identification is driven by WLAN cycling — see MDM-001 and MDM-002 first.
+  - 'Verify temporal correlation: export NetworkProfile events alongside WLAN-AutoConfig disconnects. Each WLAN disconnect (EventID 8003) should be followed by a NetworkProfile re-identification within
+    1-2 seconds.'
+  - If re-identification shows 'Public' network category during cycling, this can trigger Windows Firewall public profile rules that block Zscaler tunnel traffic — compounding the connectivity loss.
+  - 'Monitor with: `Get-WinEvent -LogName ''Microsoft-Windows-NetworkProfile/Operational'' -MaxEvents 100 | Select TimeCreated, Id, Message | Format-Table`'
+- id: SLEEP-001
+  name: Disconnect After System Sleep/Wake
+  severity: HIGH
+  category: Sleep/Wake
+  description: Zscaler disconnects when the device wakes from sleep and fails to reconnect promptly.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - (?:ZNC|ZSA|Zscaler).*(?:wake|sleep|resume|suspend)
+      - tunnel.*(?:disconnect|down).*(?:sleep|wake|suspend|resume)
+      - (?:sleep|wake|suspend|resume).*(?:tunnel|disconnect|reconnect)
+      - Kernel-Power.*(?:sleep|wake|hibernate|standby|resume)
+      - Power-Troubleshooter.*(?:wake|resume|source)
+      - IOPMrootDomain.*(?:Sleep|Wake)
+      - powerd.*(?:Sleep|Wake|Idle Sleep)
+      - systemWillSleep
+      - systemDidWake
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Enable 'Reconnect on Wake' in Zscaler policy if not already set.
+  - Set a lower reconnect timeout in the Zscaler App profile (ZCC → App Profile).
+  - 'Disable ''Power Nap'': macOS `sudo pmset -a powernap 0` / Windows `powercfg /change monitor-timeout-ac 10` / Linux check power settings in your power profile'
+  - 'Ensure Zscaler service starts at login: macOS check `/Library/LaunchDaemons/com.zscaler.*.plist` / Windows check Services / Linux check systemd units (`systemctl list-unit-files | grep zscaler`)'
+  - Increase OS network interface bring-up time after wake (can be a system bug with certain drivers).
+- id: SLEEP-002
+  name: Zscaler Service Not Restarting After Wake
+  severity: HIGH
+  category: Sleep/Wake
+  description: The Zscaler daemon/service does not restart after the device wakes from sleep.
+  log_sources:
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - daemon.*not.*running
+      - service.*crash.*after.*wake
+      - launchd.*fail
+      - com\.zscaler(?!.*\.systemextension).*not.*(?:loaded|running)
+      - zscaler.*service.*not.*running
+      sources:
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - 'Restart Zscaler service: macOS `sudo launchctl stop com.zscaler.service && sudo launchctl start com.zscaler.service` / Windows `Restart-Service ZSATunnelService` / Linux `sudo systemctl restart zscaler`'
+  - 'Check service status: macOS `sudo launchctl list | grep -i zscaler` / Windows `Get-Service ZSATunnelService` / Linux `sudo systemctl status zscaler`'
+  - 'Inspect service configuration: macOS `/Library/LaunchDaemons/com.zscaler.*.plist` / Windows Services registry / Linux `/etc/systemd/system/zscaler.service`'
+  - Reinstall Zscaler client if config is corrupted or missing.
+  - 'Check system logs for crash reason: macOS `log show --predicate ''subsystem contains "com.zscaler"'' --last 2h` / Windows Event Viewer / Linux `journalctl -u zscaler -n 50`'
+- id: TUNNEL-001
+  name: Z-Tunnel 2.0 DTLS-to-TLS Fallback
+  severity: MEDIUM
+  category: Performance
+  description: 'Z-Tunnel 2.0 has fallen back from DTLS (UDP 443) to TLS (TCP 443). This halves throughput and adds 30-50% latency because TCP requires in-order delivery and retransmission. Common causes:
+    ISP or hotel network blocking/deprioritizing UDP, or upstream firewall dropping DTLS handshake packets. Users experience slower browsing and app performance without any visible error — the tunnel appears
+    ''connected''.'
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - DTLS.*fallback.*TLS
+      - switching.*from.*DTLS.*to.*TLS
+      - DTLS handshake.*fail.*TLS
+      - tunnel protocol.*changed.*DTLS.*TLS
+      - UDP.*blocked.*falling back.*TCP
+      - DTLS.*timeout.*switching
+      - Z-Tunnel 2\.0.*TLS mode
+      - fallback.*from.*DTLS
+      - DTLS.*connect.*fail.*retrying.*TLS
+      - tunnel type.*changed.*2\.0.*1\.0
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Verify UDP 443 is open outbound: macOS `nc -zvu gateway.<cloud>.zscaler.net 443` / Windows `Test-NetConnection -ComputerName gateway.<cloud>.zscaler.net -Port 443 -Protocol UDP` / Linux `nc -zvu gateway.<cloud>.zscaler.net
+    443` (replace <cloud> with your Zscaler cloud name).'
+  - Check firewall/NAT rules — DTLS requires UDP 443 to Zscaler enforcement nodes. Some corporate firewalls block all outbound UDP except DNS.
+  - 'On hotel/airport Wi-Fi: DTLS fallback to TLS is expected. Performance will be degraded until back on a UDP-friendly network.'
+  - 'If persistent on corporate network: contact network admin to allow UDP 443 outbound to Zscaler IP ranges.'
+  - 'Monitor: check the tunnel mode in ZSA logs — look for ''DTLS'' vs ''TLS'' in tunnel establishment lines.'
+- id: TUNNEL-002
+  name: Tunnel Never Established (TUNNEL_NOT_ESTABLISHED)
+  severity: CRITICAL
+  category: Disconnect
+  description: The ZSA tunnel was never established — distinct from a disconnect where the tunnel was up and then dropped. TUNNEL_NOT_ESTABLISHED means the client cannot build the tunnel at all, which may
+    be caused by enrollment failure, no network connectivity, policy blocking tunnel creation, or missing driver/extension.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - TUNNEL_NOT_ESTABLISHED
+      - tunnel.*not.*established
+      - unable to establish tunnel
+      - ZIA.*TUNNEL_NOT_ESTABLISHED
+      - tunnel.*never.*connected
+      - tunnel setup.*fail
+      - ZIA state changed.*To:TUNNEL_NOT_ESTABLISHED
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Check if the device is enrolled: Zscaler App > More > About — if ''Not Enrolled'', re-enroll via MDM or manual provisioning.'
+  - 'Check network connectivity: can the device reach gateway.<cloud>.zscaler.net (replace <cloud> with your Zscaler cloud name) on ports 80 and 443?'
+  - 'Check for missing system extension/driver: macOS `systemextensionsctl list | grep zscaler` / Windows `sc query zsawdrv`.'
+  - Check if another VPN or security tool is blocking tunnel creation (VPN-001, VPN-002).
+  - Review ZSATunnel logs for the specific reason tunnel setup failed.
+- id: NET-013
+  name: SNI Parsing / TLS ClientHello Failure
+  severity: HIGH
+  category: Connectivity
+  description: Zscaler failed to parse the Server Name Indication (SNI) from a TLS ClientHello message. Without SNI, Zscaler cannot determine the destination hostname and may block or misroute the connection.
+    Common causes include TLS 1.3 Encrypted Client Hello (ECH), non-standard TLS implementations, or packet fragmentation.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - SNI.*(?:parse|extract).*(?:fail|error|empty)
+      - ClientHello.*(?:invalid|malform|truncat)
+      - TLS.*(?:handshake|hello).*(?:fail|error).*SNI
+      - server_name.*extension.*(?:missing|empty)
+      - ECH.*(?:block|reject|unsupport)
+      - sni_filter.*(?:drop|reject|fail)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if applications use TLS 1.3 Encrypted Client Hello (ECH) — add affected domains to SSL bypass.
+  - 'Verify MTU settings: fragmented ClientHello can break SNI extraction.'
+  - For internal applications without SNI, use IP-based rules in ZIA/ZPA instead of domain-based.
+- id: NET-018
+  name: TcpConnection Socket Closure Exception
+  severity: MEDIUM
+  category: Connectivity
+  description: The Zscaler tunnel proxy encountered exceptions where both client and server sockets are already closed when TcpConnection tries to process them. High volumes indicate proxy instability,
+    often caused by upstream connection resets cascading through active TCP sessions.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Exception in TcpConnection run\(\).*Both client and server sockets are closed
+      - TcpConnection.*Application exception.*sockets are closed
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      threshold: 20
+  fixes:
+  - Usually a symptom of upstream connection resets — check for middlebox interference (firewalls, IDS, proxy chaining).
+  - If volume is very high (>100/hour), check for packet loss on the WAN link using ZDX or mtr/traceroute.
+  - Review ZPHM proxy health results for the same timeframe to see if a specific ZEN is unhealthy.
+- id: NET-019
+  name: Server Connection Reset by Peer
+  severity: MEDIUM
+  category: Connectivity
+  description: The Zscaler tunnel proxy received a connection reset from the upstream server while reading the response. This means the remote server (or a middlebox) forcibly closed the TCP connection
+    mid-stream.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - readFromServer failed.*Connection reset by peer
+      - readFromServer.*Error.*(?:Connection reset|ECONNRESET)
+      - readFromClient failed.*Connection reset by peer
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if specific destinations consistently reset — may indicate server-side load balancer timeouts.
+  - Review network path for packet-modifying middleboxes (DPI, IPS, transparent proxies).
+  - If correlated with high tunnel latency, investigate WAN quality.
+- id: NET-020
+  name: PAC Fetch Connection Refused
+  severity: HIGH
+  category: Connectivity
+  description: PAC file retrieval failed with connection refused. The PAC server (local or cloud) is unreachable, which prevents proper proxy auto-configuration and may cause traffic to bypass or fail.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - fetchPacData.*(?:Error|fail).*Connection refused
+      - PAC.*(?:fetch|download|retrieve).*(?:Connection refused|ECONNREFUSED)
+      - pac\.(?:zscaler\w+|zscloud)\.net.*(?:refused|unreachable)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Verify PAC server is accessible from the endpoint network.
+  - Check if a local firewall or VPN is blocking outbound connections to the PAC URL.
+  - 'Test PAC URL reachability: curl -v <pac_url> from the affected endpoint.'
+- id: NET-021
+  name: HTTP 407 Proxy Authentication Failure (Persistent)
+  severity: HIGH
+  category: Connectivity
+  description: The Zscaler Proxy Health Monitor (ZPHM) received HTTP 407 Unauthorized responses AND no successful authentication / connection-recovery follows in the capture window. Distinguished from transient
+    407 challenges that resolve when ZPHM completes the auth handshake (those self-heal within seconds and don't indicate a real problem). Only fires when the LAST 407 isn't followed by evidence of recovery.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    unresolved:
+      condition:
+        match:
+          any_of:
+          - ZPHM.*(?:Response|reply).*407\s+Unauthorized
+          - SME response.*407.*Unauthorized
+          - HTTP/1\.[01]\s+407\s+(?!.*Proxy Authentication Required.*Digest)
+          sources:
+          - ZSATunnel
+          - ZscalerTunnel
+      resolved_by:
+        match:
+          any_of:
+          - ZPHM.*(?:Response|reply).*HTTP/1\.[01]\s+(?:200|204)
+          - SME response.*HTTP/1\.[01]\s+(?:200|204)
+          - ZPHM probe result.*healthy
+          - Tunnel.*(?:UP|established|connected).*to\s+\S+
+          - registerForZIA.*success
+          - keepAlive.*(?:HTTP/1\.[01]\s+200|success)
+          sources:
+          - ZSATunnel
+          - ZscalerTunnel
+          - ZSATrayManager
+      threshold: 3
+      resolved_within: 5m
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - ZPHM.*(?:Response|reply).*HTTP/1\.[01]\s+(?:200|204)
+        - ZPHM probe result.*healthy
+        - Tunnel.*(?:UP|established|connected).*to\s+\S+
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    label_recovered: Proxy auth recovered
+    label_active: Proxy auth still failing
+    label_intermittent: Proxy auth flapping
+  references:
+  - title: Zscaler Client Connector — ZPA Authentication Errors
+    url: https://help.zscaler.com/client-connector/zscaler-client-connector-zpa-authentication-errors
+  - title: ZIA Authentication Error Codes
+    url: https://help.zscaler.com/zia/zia-authentication-error-codes
+  fixes:
+  - Verify proxy authentication credentials in the Zscaler Client Connector profile.
+  - Check if an upstream proxy requires separate credentials that Zscaler needs to chain through.
+  - 'If using Kerberos auth: verify the machine has a valid TGT (`klist` on endpoint).'
+- id: NET-022
+  name: TCP Listener Bind Failure (Address In Use)
+  severity: HIGH
+  category: Connectivity
+  description: The Zscaler tunnel failed to bind its TCP listener to the virtual interface address (100.64.0.1 or fc00::6440:1). This prevents the tunnel from intercepting traffic, typically because another
+    process holds the address or the virtual NIC is not yet configured.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Exception while startTcpListener.*Cannot assign requested address
+      - startTcpListener.*(?:EADDRNOTAVAIL|EADDRINUSE|Address.*in.*use)
+      - bind.*100\.64\.0\.1.*(?:fail|error|exception)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if the Zscaler virtual adapter (utun/tun) is properly created and has 100.64.0.1 assigned.
+  - 'macOS: verify with `ifconfig utun*` — look for 100.64.0.1.'
+  - If another VPN assigns the same CGNAT range, reconfigure to avoid IP conflicts.
+- id: NET-023
+  name: Malformed HTTP Request Exception
+  severity: MEDIUM
+  category: Connectivity
+  description: The Zscaler proxy received a malformed HTTP request that could not be parsed. This can be caused by non-HTTP traffic hitting the proxy port, corrupted packets, or applications sending invalid
+    HTTP.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - readFromClient.*Exception.*parsing http request.*Malformed message
+      - Malformed message.*HTTP request method invalid
+      - HTTP.*(?:parse|parsing).*(?:error|fail|exception|malformed)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Identify which application is sending malformed traffic (check source port/PID in the log context).
+  - If a specific app consistently triggers this, consider adding it to the Zscaler tunnel bypass list.
+  - Non-HTTP protocols (SSH, RDP, etc.) hitting the HTTP proxy port will cause this — verify app-specific forwarding rules.
+- id: NET-024
+  name: ZReq IPC Timeout Between Zscaler Components
+  severity: HIGH
+  category: Connectivity
+  description: The ZReq inter-process communication channel between Zscaler components timed out. This means one Zscaler service (typically ZSATunnel or ZSAService) failed to respond to another within the
+    expected time window. This can cause tunnel establishment failures, policy refresh delays, and degraded connectivity. High frequency indicates system resource contention or a hung Zscaler process.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZReq.*Timeout Exception
+      - ZReq.*(?:timeout|timed out)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check system resource usage (CPU, memory) during the timeout period — resource contention is the most common cause.
+  - Restart Zscaler services if timeouts are persistent (ZSATunnel and ZSAService).
+  - If correlated with high CPU, investigate other processes consuming resources (antivirus scans, backups).
+- id: NET-026
+  name: Proxy CONNECT Storm to Container/VM Private IP (172.16.0.0/12)
+  severity: CRITICAL
+  category: Network
+  description: |
+    ZSA's local proxy is receiving a sustained flood of CONNECT requests targeting an RFC1918 172.16.0.0/12 address — the range used by Docker, Lima, and Rancher Desktop VM interfaces. Because ZSA's kernel extension intercepts all TCP traffic and injects routing table entries for these addresses (flags: WASCLONED, interface: utun4), it routes them into ZPA instead of to the local VM. ZPA has no app segment for the VM IP, so every connection attempt eventually times out (75-second timeout per connection). At typical storm rates (~23 new connections/minute), ~29 sockets are stuck concurrently, exhausting the ephemeral port pool and degrading all ZIA/ZPA proxy capacity on the device. The storm continues indefinitely until either the application is reconfigured or 172.16.0.0/12 is added to Destination Exclusions in the ZCC App Profile. Common sources: Rancher Desktop (Lima/vzNAT, guestPortRange 1-65535), Docker Desktop, colima, or any tool that forwards all VM ports to the host. The vzNAT IP is assigned by Apple's Virtualization Framework and cannot be specified — it falls somewhere in 172.16.0.0/12, making a /16 or /32 exclusion insufficient.
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Method=CONNECT Uri=172\.1[6-9]\.
+      - Method=CONNECT Uri=172\.2[0-9]\.
+      - Method=CONNECT Uri=172\.3[01]\.
+      - HTTP Request.*CONNECT.*Host=172\.1[6-9]\.
+      - HTTP Request.*CONNECT.*Host=172\.2[0-9]\.
+      - HTTP Request.*CONNECT.*Host=172\.3[01]\.
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'ROOT FIX (Zscaler admin): Add 172.16.0.0/12 to Destination Exclusions in the ZCC App Profile for macOS developers. This tells the kernel extension to skip interception for the entire RFC1918 172.x
+    block. PAC-based DIRECT is insufficient — Z-Tunnel 2.0 bypasses require Destination Exclusions, not PAC.'
+  - 'Identify the storm source: on the device run `lsof -i TCP:9000 | grep SYN_SENT` to see which process is originating the connections. Rancher Desktop (limactl hostagent) is the most common culprit —
+    its lima.yaml sets guestPortRange [1, 65535] + vzNAT: true, forwarding all VM ports to the host.'
+  - 'Verify ZSA route injection: `route -n get 172.19.0.4` (substitute actual VM IP). If flags include WASCLONED and interface is utun4, ZSA has injected a kernel route — confirm the exclusion is applied
+    correctly after the fix.'
+  - 'Scope: use 172.16.0.0/12 (not a narrower /16 or /32) because Docker/Lima use sequential subnets within this range (172.17, 172.18, 172.19, 172.20, 172.24, 172.28) and vzNAT assigns the IP dynamically
+    — different machines land on different subnets.'
+  - 'While awaiting admin fix: the developer can stop Rancher Desktop to halt the storm immediately. Do not use `localhost:7233` or `127.0.0.1:7233` in app configs — those route correctly. Only 172.x.x.x
+    VM IPs are intercepted.'
+- id: NET-025
+  name: Unhandled Socket Exception in Zscaler Thread
+  severity: HIGH
+  category: Connectivity
+  description: A Zscaler worker thread caught an unhandled Poco socket exception (typically Invalid socket with Operation timed out). This indicates a socket became invalid during an active operation, often
+    due to network disruption, system sleep/wake transitions, or socket resource exhaustion. High volumes (thousands per minute) suggest a persistent connectivity problem or a bug in socket lifecycle management.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Thread caught unhandled poco exception.*Invalid socket
+      - Thread caught unhandled poco exception.*Operation timed out
+      - unhandled poco exception.*(?:socket|timeout)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check if the errors correlate with network disconnections or system sleep events.
+  - High volumes indicate a socket leak — restart Zscaler services to recover.
+  - If persistent across restarts, escalate to Zscaler support with the log showing the volume and timing.
+- id: BYP-001
+  name: PAC File Download or Parse Failure
+  severity: HIGH
+  category: Bypass
+  description: The Zscaler client failed to download or parse the PAC (Proxy Auto-Config) file. This can cause all traffic to either bypass the proxy (fail-open) or be blocked (fail-close), depending on
+    the forwarding profile configuration. Common causes include DNS failure for the PAC domain, network interruption during PAC download, or a malformed PAC file from the server.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  detect:
+    match:
+      any_of:
+      - WinHttpGetProxyForUrl.*Failed.*error
+      - WinHttpGetProxyForUrl_LastError
+      - downloadAndParse.*(?:fail|error|timeout)
+      - Pac.*(?:download|fetch|refresh).*(?:fail|error|timeout)
+      - (?:Local proxy|System) PAC.*(?:fail|invalid|error)
+      - validatePacFileImpl.*(?:fail|error)
+      - Pac parse.*(?:fail|error)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - Pac.*(?:download|fetch|refresh).*(?:success|complete|done)
+        - PAC file.*loaded.*success
+        - downloadAndParse.*success
+        - validatePacFileImpl.*success
+        - PAC Parse Host:.*Proxy=PROXY\s+\d+\.\d+\.\d+\.\d+:\d+
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+        - ZscalerService
+    label_recovered: PAC fetch / parse recovered
+    label_active: PAC fetch / parse still failing
+    label_intermittent: PAC fetch flapping
+  fixes:
+  - 'Verify PAC URL is reachable: try downloading the PAC URL in a browser or with curl.'
+  - Check DNS resolution for the PAC domain (e.g., pac.<cloud>.zscaler.net).
+  - If on VPN, ensure the PAC domain is accessible through the VPN tunnel or split tunnel.
+  - Check the forwarding profile — if tunnel2FallbackType is T1_WITH_BYPASS, traffic will bypass Zscaler on PAC failure.
+  - Restart the Zscaler client to trigger a fresh PAC download.
+- id: BYP-002
+  name: Forwarding Profile Switch or Conflict
+  severity: MEDIUM
+  category: Bypass
+  description: The Zscaler client switched forwarding profiles (e.g., between OFF_TRUSTED, ON_TRUSTED, Trusted-VPN). Frequent switching may indicate network instability or misconfigured trusted network
+    detection. Different profiles use different PAC files, proxy settings, and tunnel modes, so unexpected switches can cause connectivity issues.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Updating forwarding profile to
+      - (?:OFF.Trusted|ON.Trusted|Trusted.VPN|NON.TRUSTED).*Profile Actions
+      - networkType.*changed.*(?:TRUSTED|NON_TRUSTED|OFF_TRUSTED)
+      - proxyActionType.*(?:TUNNEL|ENFORCE_PROXY|NONE)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check the forwarding profile configuration in ZIA admin portal — verify trusted network criteria (DNS servers, DHCP scope, etc.).
+  - If switching happens during VPN connect/disconnect, this is expected. Check timing correlation.
+  - Verify the PAC file used in each profile is correct and reachable.
+  - If proxyActionType changes between TUNNEL and ENFORCE_PROXY, ensure the proxy server is reachable from the network.
+- id: BYP-003
+  name: Service Discovery Bypass Reason Indicating Routing Failure
+  severity: HIGH
+  category: Bypass
+  description: The Zscaler Service Discovery (ZSD) module returned a bypass reason code indicating traffic cannot be routed through Zscaler and must be sent directly. bypassReason values > 0 indicate a
+    routing decision was overridden. Common reasons include no reachable ZEN (bypassReason=10), PAC-based bypass, VPN-induced bypass, or fail-open mode.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - bypassReason.*(?:[1-9]|[1-9]\d)
+      - Service Discovery Response.*bypassReason.*[1-9]
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - bypassReason=6 typically means VPN-based bypass — check if VPN is connected and if the forwarding profile allows bypass on VPN.
+  - bypassReason=10 means no reachable ZEN — check SME health, DNS resolution for gateway domain, and tunnel connectivity.
+  - Check if strict enforcement is enabled. If not, traffic will fail-open (bypass) when Zscaler is unreachable.
+  - Correlate with forwarding profile — if tunnel2FallbackType is T1_WITH_BYPASS, Tunnel 2 failures trigger bypass.
+- id: BYP-004
+  name: App Bypass Configuration Issue
+  severity: MEDIUM
+  category: Bypass
+  description: The Zscaler App Bypass module (WFP-based per-app bypass on Windows, or LWF-based on macOS) is encountering issues — either the WFP driver is disabled preventing app bypass, or the bypass
+    map is experiencing rapid churn. This can affect applications that are configured to bypass Zscaler (e.g., VPN clients, UCaaS apps like Zoom/Teams).
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  detect:
+    match:
+      any_of:
+      - \[AppBypass\].*wfpdriver is disabled
+      - \[AppBypass\].*(?:fail|error|unable)
+      - updateLwfTcpProxyBypassMapEntry.*(?:fail|error)
+      - startBypassAppIdentities.*(?:fail|error|exception)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+  fixes:
+  - 'Check if the Zscaler WFP driver (zsawdrv) is installed and running: `sc query zsawdrv`.'
+  - Verify app bypass policies in ZIA admin portal under Forwarding Control → App Bypass.
+  - On macOS, check if the network extension has full disk access and is properly authorized.
+  - If app bypass is needed for a specific application (e.g., Zoom, Teams), ensure the app is in the bypass list.
+- id: BYP-005
+  name: Proxy Setting Application Failure
+  severity: HIGH
+  category: Bypass
+  description: The Zscaler client failed to apply system proxy settings (INTERNET_PER_CONN_AUTOCONFIG_URL, ProxyAutoConfigEnable, etc.). This means the system may not be routing traffic through the Zscaler
+    local proxy PAC, causing traffic to bypass Zscaler or fail to connect. On Windows this involves WinINet settings; on macOS this involves Network System Preferences proxy configuration.
+  log_sources:
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - INTERNET_PER_CONN.*(?:fail|error)
+      - (?:Set|Apply|Update).*proxy.*(?:fail|error|unable)
+      - ProxyAutoConfig.*(?:fail|error|unable)
+      - applying proxy.*(?:fail|error)
+      - (?:proxy|PAC).*setting.*(?:not applied|rejected|denied)
+      sources:
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check for third-party software that may be overriding proxy settings (Group Policy, MDM, or security software).
+  - Verify the Zscaler service has permission to modify system proxy settings.
+  - On Windows, check HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections for unexpected proxy settings.
+  - On macOS, check System Preferences → Network → Advanced → Proxies for conflicting configuration.

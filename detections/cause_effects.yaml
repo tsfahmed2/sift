@@ -1,0 +1,163 @@
+# Cause-Effect Correlation Pairs
+#
+# Format: [cause_id, effect_id]
+# Meaning: when cause_id is detected, effect_id is likely related
+# (cause_id precedes effect_id — effect_id is marked as SECONDARY in the report).
+#
+
+[[AUTH-001, DISC-001], [AUTH-002, AUTH-001], [AUTH-003, AUTH-001], [AUTH-004, AUTH-001],
+  [NET-003, DISC-001], [NET-003, DISC-002], [NET-001, DISC-001], [SLEEP-001, DISC-001],
+  [SLEEP-002, DISC-001], [SYS-001, DISC-001], [SYS-002, DISC-001], [SYS-002, NET-003],
+  [SYS-006, SYS-002], [SYS-006, DISC-001], [DNS-001, ZPA-001], [ZPA-001, ZPA-002],
+  [ZPA-005, ZPA-002], [ZIA-004, ZIA-002], [ZIA-006, ZIA-001], [VPN-001, DISC-001],
+  [VPN-002, DISC-001], [VPN-003, DNS-001], [VPN-003, ZIA-002], [NET-005, DISC-001],
+  [NET-005, DISC-002], [NET-006, DISC-001], [NET-006, DISC-002], [NET-007, DISC-001],
+  [NET-007, DISC-002], [NET-008, DISC-001], [NET-008, DISC-002], [NET-002, DISC-001],
+  [NET-004, DISC-002], [SYS-003, DISC-001], [PAC-001, ZIA-003], [PAC-001, ZDX-002],
+  [WIN-004, AUTH-005], [WIN-004, WIN-006], [WIN-004, WIN-007], [WIN-001, WIN-002],
+  [VPN-001, VPN-002], [VPN-001, VPN-003], [MAC-001, MAC-006], [MAC-002, VPN-001],
+  [MAC-002, MAC-009], [MAC-002, MAC-012], [MAC-009, MAC-011], [MAC-009, MAC-010],
+  [MAC-011, SYS-007], [MAC-012, MAC-009], [MAC-012, DNS-003], [MAC-010, DNS-003],
+  [PAC-001, CONN-005], [PAC-001, MAC-013], [DNS-003, CONN-005], [DNS-003, MAC-013],
+  [CONN-005, MAC-013], [CONN-005, AUTH-006], [MAC-013, AUTH-006], [SYS-008, MAC-013],
+  [VPN-001, CONN-006], [VPN-001, VPN-004], [VPN-004, NET-001], [WIN-010, DISC-002],
+  [WIN-010, ZIA-003], [WIN-012, AUTH-003], [WIN-013, AUTH-005], [WIN-013, WIN-006],
+  [WIN-011, WIN-006], [WIN-014, MAC-005], [NET-003, TUNNEL-001], [SLEEP-001, TUNNEL-001],
+  [DISC-005, WIN-005], [WIN-005, ZIA-003], [WIN-005, DISC-001], [ENROLL-001, AUTH-001],
+  [ENROLL-001, AUTH-005], [ENROLL-001, TUNNEL-002], [DISC-003, DISC-001], [MAC-007,
+    DISC-003], [NET-010, TUNNEL-002], [NET-009, TUNNEL-002], [ZPA-007, ZPA-002], [
+    LNX-001, SYS-002], [LNX-002, DNS-001], [LNX-003, NET-003], [LNX-004, TUNNEL-002],
+  [TLS-001, ZIA-001], [MDM-001, DISC-005], [NET-011, ZIA-003], [DNS-004, ZIA-003],
+  [DNS-004, DNS-001], [MDM-003, MDM-001], [EAP-001, DISC-005], [ZCC-001, DISC-001],
+  [ZCC-001, DISC-005], [ZCC-001, ZIA-003], [MAC-015, MAC-025], [MAC-015, MAC-017],
+  [MAC-015, TUNNEL-001], [MAC-015, MAC-019], [MAC-019, ZIA-003], [MAC-019, MAC-017],
+  [MAC-020, MAC-022], [MAC-020, ZPA-001], [MAC-020, ZPA-002], [MAC-021, MAC-024],
+  [MAC-021, ZIA-002], [MAC-023, MAC-015], [MAC-023, MAC-017], [MAC-023, TUNNEL-002],
+  [MAC-024, ZIA-002], [MAC-026, MAC-017], [MAC-026, DISC-001], [MAC-027, SYS-002],
+  [MAC-028, TUNNEL-001], [MAC-028, MAC-015], [ZPA-008, PAC-001], [ZPA-008, MAC-019],
+  [ZPA-008, ZIA-003], [ZPA-008, MAC-017], [ZPA-009, VPN-001], [ZPA-010, AUTH-001],
+  [ZPA-010, AUTH-003], [VPN-004, ZPA-011], [ZPA-011, ZPA-004], [ZPA-004, ZPA-008],
+  [ZPA-004, ZPA-009], [ZPA-004, ZPA-010], [BYP-001, DISC-001], [BYP-001, CONN-005],
+  [BYP-001, ZIA-003], [BYP-002, DISC-001], [BYP-002, BYP-001], [BYP-003, DISC-001],
+  [BYP-003, CONN-005], [BYP-005, BYP-001], [BYP-005, ZIA-003], [VPN-001, BYP-002],
+  [VPN-002, BYP-002], [NET-018, BYP-003],
+  [NET-026, ZIA-008], [NET-026, ZPA-006], [NET-026, NET-025], [NET-026, DISC-001],
+  [NET-026, CONN-005], [ZIA-008, CONN-005], [ZIA-008, ZIA-003],
+  [VPN-002, WIN-001],
+  # ── ZIA-009 / ZIA-010: client-side health-check storm + risky config ────
+  # ZIA-009 (storm) is the cause; ZIA-003 (server-down flapping) and DISC-001
+  # (tunnel disconnect) are downstream symptoms of the same client-tear-down.
+  # ZIA-010 (aggressive config) is the predisposing condition for ZIA-009 —
+  # so ZIA-010 → ZIA-009 (config exposes you to the storm).
+  [ZIA-010, ZIA-009], [ZIA-009, ZIA-003], [ZIA-009, DISC-001], [ZIA-009, ZPA-002],
+  # ── Orphan-detection linkages (added in Sift refactor) ──────────────────
+  [BYP-004, ZIA-003],
+  [DISC-004, DISC-001],
+  [SYS-002, DISC-006], [NET-003, DISC-006],
+  [DNS-002, DNS-001], [DNS-002, ZIA-003],
+  [DNS-005, CONN-005], [DNS-005, ZIA-003],
+  [LNX-005, SYS-002],
+  [DNS-001, LOG-010], [ZIA-003, LOG-010],
+  [LOG-011, LOG-015],
+  [LOG-015, WIN-001], [LOG-015, DISC-001],
+  [MAC-003, AUTH-001],
+  [MAC-004, ZDX-005], [MAC-004, ZDX-006],
+  [MAC-014, ZPA-001],
+  [MAC-029, SYS-002], [MAC-029, DISC-001],
+  [MAC-030, DISC-001],
+  [MAC-031, NET-001], [MAC-031, DISC-001],
+  [MAC-032, SYS-002],
+  [MAC-033, NET-001],
+  [NET-013, ZIA-002],
+  [NET-003, NET-019],
+  [NET-020, CONN-005], [NET-020, PAC-001],
+  [NET-021, AUTH-001],
+  [NET-022, SYS-002],
+  [TLS-001, NET-023],
+  [NET-024, SYS-013],
+  [SYS-004, DISC-001],
+  [SYS-005, MDM-001],
+  [SYS-009, AUTH-001],
+  [SYS-012, SYS-002],
+  [SYS-013, CONN-005],
+  [SYS-014, ZIA-003],
+  [SLEEP-001, SYS-015], [SYS-015, DISC-001],
+  [SYS-016, SYS-002],
+  [SYS-018, SYS-002],
+  [VPN-005, VPN-001],
+  [WIN-003, WIN-001],
+  [WIN-008, AUTH-001],
+  [WIN-015, SYS-002],
+  [WIN-016, SYS-002],
+  [WIN-017, SYS-002],
+  [WIN-018, WIN-016],
+  [WIN-019, SYS-002],
+  [DNS-001, ZDX-001], [ZDX-001, ZDX-006],
+  [ZIA-003, ZDX-003],
+  [ZDX-004, ZDX-007],
+  [ZDX-005, ZDX-006],
+  [ZDX-006, ZDX-007],
+  [ZDX-008, SYS-002],
+  [ZIA-003, ZIA-005],
+  [NET-003, ZIA-007],
+  [ZPA-003, ZPA-002], [ZPA-003, ZPA-001],
+  # ── Cisco Secure Client (CSC-*) linkages ──
+  # HTTP transport error on AnyConnect auth → cascading VPN-1/2/3 symptoms
+  [CSC-001, VPN-001], [CSC-001, VPN-002], [CSC-001, AUTH-001],
+  # Route-table failures → network interface churn → ZCC disconnects
+  [CSC-002, NET-001], [CSC-002, DISC-001],
+  # Certificate errors → AnyConnect auth failure → Zscaler auth downstream
+  [CSC-003, CSC-001], [CSC-003, AUTH-001],
+  # Browser proxy apply failure → ZCC forwarding profile conflict
+  [CSC-004, BYP-002],
+  # Socket canceled → transient VPN failure
+  [CSC-005, VPN-001],
+  # Management tunnel warnings → mgmt-tunnel-driven policy / cert issues
+  [CSC-006, CSC-001], [CSC-006, AUTH-005],
+  # File-not-found / access-denied → higher-level config failure (CSC-002/003)
+  [CSC-007, CSC-002], [CSC-007, CSC-003],
+  # Dynamic split-tunnel churn → route-table verification failures
+  [CSC-008, CSC-002],
+  # ── Reason-code-15 reconnect loop (CSC-009) is the umbrella cause ──
+  # Multi-homed default gateway feeds the loop
+  [CSC-010, CSC-009],
+  # Dynamic split-tunnel churn and route-verify failures both drive / are driven by the loop
+  [CSC-008, CSC-009], [CSC-002, CSC-009],
+  # The loop itself causes the entire cascade of VPN / proxy / socket errors:
+  [CSC-009, CSC-001], [CSC-009, CSC-004], [CSC-009, CSC-005],
+  [CSC-009, NET-019], [CSC-009, BYP-002], [CSC-009, NET-001],
+  [CSC-009, AUTH-006], [CSC-009, VPN-001],
+  # ── DPD failure (CSC-011) is the upstream cause for non-route-15 reconnects ──
+  # DPD timeouts force tunnel teardown / reconnect, which then triggers all the
+  # downstream churn that ZCC reacts to.
+  [CSC-011, CSC-013], [CSC-011, CSC-012], [CSC-011, NET-001],
+  [CSC-011, AUTH-005], [CSC-011, ZIA-003], [CSC-011, BYP-002],
+  [CSC-011, NET-019],
+  # Reconnect-storm umbrella (CSC-013) — same downstream effects as CSC-009 but
+  # for reason codes other than 15.
+  [CSC-013, NET-001], [CSC-013, AUTH-005], [CSC-013, ZIA-003],
+  [CSC-013, BYP-002], [CSC-013, NET-019], [CSC-013, AUTH-006],
+  # Tunnel-termination storm (CSC-012) is downstream of DPD failure and a peer
+  # of the reconnect storm.
+  [CSC-012, NET-001], [CSC-012, NET-019],
+  # ── Network-state snapshot detections (NET-030..NET-039) ────────────────
+  # Public network category → WFP rules block ZCC/Zscaler inbound flows
+  [NET-030, NET-036], [NET-030, BYP-003], [NET-030, ZIA-003],
+  # Multi-homed VPN+Wi-Fi → routing-driven NETWORK_CHANGE storms → ZIA flapping
+  [NET-031, NET-001], [NET-031, VPN-005], [NET-031, BYP-003], [NET-031, ZIA-003],
+  # Ghost adapter re-enumeration → NETWORK_CHANGE storm
+  [NET-032, NET-001], [NET-032, NET-038],
+  # Personal hotspot bleed → unexpected DNS/route → tunnel disconnect
+  [NET-033, NET-001], [NET-033, DISC-001], [NET-033, DNS-001],
+  # DNS only on VPN → on VPN drop, ZCC service-discovery DNS fails
+  [NET-034, DNS-001], [NET-034, DNS-003], [NET-034, BYP-003],
+  # Empty MAC → driver init churn → NETWORK_CHANGE
+  [NET-035, NET-001], [NET-035, NET-032],
+  # WFP block on Zscaler IPs → service unreachable → service-discovery bypass
+  [NET-036, BYP-003], [NET-036, ZIA-003], [NET-036, ZIA-008], [NET-036, DISC-001],
+  # WLAN re-auth churn → Zscaler interprets as NETWORK_CHANGE → state flap
+  [NET-037, NET-001], [NET-037, ZIA-003], [NET-037, MAC-017],
+  # NetworkProfile state-change storm → cascades into Zscaler NETWORK_CHANGE
+  [NET-038, NET-001], [NET-038, ZIA-003], [NET-038, NET-035],
+  # Probes leaving via non-VPN interface — feeds VPN-005 coexistence label
+  [NET-039, VPN-005], [NET-039, NET-031]]

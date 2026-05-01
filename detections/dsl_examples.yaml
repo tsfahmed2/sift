@@ -1,0 +1,447 @@
+# DSL examples — the 5 translated detections from DSL_DESIGN.md as
+# executable lint fixtures. Run:
+#
+#     python -m zscaler_analyzer.detection_dsl detections/dsl_examples.yaml
+#
+# Should report "no issues found".
+
+# ─────────────────────────────────────────────────────────────────────
+# 1. CSC-009 — burst with dedupe + stats
+# ─────────────────────────────────────────────────────────────────────
+- id: CSC-009-DSL
+  name: Cisco Reason-15 Reconnect Loop (DSL form)
+  severity: CRITICAL
+  category: VPN
+  description: >-
+    Cisco Secure Client is in a self-sustaining reconnect loop driven by
+    reason-code 15. Each cycle emits up to four trigger phrases —
+    they're collapsed within 5s.
+  detect:
+    burst:
+      match:
+        any_of:
+          - 'Session level reconnect reason code 15'
+          - 'Reconfigure reason code 15'
+        sources: [csc_vpnagent, csc_vpnmgmttun]
+      dedupe_within: 5s
+      threshold: 5
+      window: 5m
+  enrich:
+    stats:
+      - count_total
+      - first_seen
+      - last_seen
+      - median_gap
+      - min_gap
+      - max_gap
+      - rate_per_minute
+      - longest_gap_above_45s
+  fixes:
+    - 'Check `route print` — Cisco''s route-table verification race fires when
+      multiple default routes exist with different metrics.'
+
+# ─────────────────────────────────────────────────────────────────────
+# 2. VPN-004 — match + enrich (counters + extract_first + extract_each)
+# ─────────────────────────────────────────────────────────────────────
+- id: VPN-004-DSL
+  name: AnyConnect IPv6 / Dual-Stack Configuration
+  severity: HIGH
+  category: VPN
+  description: >-
+    AnyConnect's IPv6 dual-stack config is causing route-installation
+    failures. Reports per-line counters and the resolved interface
+    description.
+  detect:
+    match:
+      pattern: 'No route exist for 2000::/3|current network stack:Dual_stack|deleteZIARoutes Called'
+      sources: [csc_vpnagent, ZSATunnel]
+      threshold: 3
+  enrich:
+    counters:
+      route_failures:        'No route exist for 2000::/3'
+      dual_stack_detections: 'current network stack:Dual_stack'
+      cycle_count:           'deleteZIARoutes Called'
+      v6_translate_failures: 'Not generating V6 translated address'
+    extract_first:
+      anyconnect_iface:
+        from: 'iface ip:([^;]+).*def iface ipv6:([^;]+).*primary service:([^;]+).*interface:(\S+)'
+        as: { ip: 1, ipv6: 2, service: 3, interface: 4 }
+  fixes:
+    - 'Confirm AnyConnect profile dropIpv6Traffic value matches the network''s
+      dual-stack capability.'
+
+# ─────────────────────────────────────────────────────────────────────
+# 3. STORM-001 — burst with extract + group_by
+# ─────────────────────────────────────────────────────────────────────
+- id: STORM-001-DSL
+  name: Connection Storm to Zscaler Edge
+  severity: HIGH
+  category: Connectivity
+  description: >-
+    50 or more outbound connection attempts within 30 seconds. Reports
+    per-target counts and special-cases 0.0.0.0 destinations.
+  detect:
+    burst:
+      match:
+        pattern: 'Connecting to (\d+\.\d+\.\d+\.\d+):(\d+)'
+        extract:
+          dst_ip: 1
+          dst_port: 2
+      threshold: 50
+      window: 30s
+      group_by: [dst_ip, dst_port]
+  enrich:
+    stats:
+      - count_total
+      - first_seen
+      - last_seen
+      - rate_per_second
+  fixes:
+    - 'A connection storm is usually triggered by ZPHM probes failing in a loop —
+      check ZIA-008 for ephemeral-port exhaustion.'
+
+# ─────────────────────────────────────────────────────────────────────
+# 4. NET-031 — correlate with extract_record + where
+# ─────────────────────────────────────────────────────────────────────
+- id: NET-031-DSL
+  name: Multi-Homed Routing — VPN + Wi-Fi Both Active (DSL form)
+  severity: MEDIUM
+  category: Network
+  description: >-
+    Two default-route entries exist on different interfaces, with at
+    least one on Cisco AnyConnect. Detects the multi-homed routing
+    inversion that drives NETWORK_CHANGE storms.
+  detect:
+    correlate:
+      left:
+        match:
+          pattern: 'DestinationPrefix\s*:\s*0\.0\.0\.0/0'
+          sources: [routes.txt]
+          extract_record:
+            iface:  'InterfaceAlias\s*:\s*(\S+)'
+            metric: 'InterfaceMetric\s*:\s*(\d+)'
+      right:
+        match:
+          pattern: 'DestinationPrefix\s*:\s*0\.0\.0\.0/0'
+          sources: [routes.txt]
+          extract_record:
+            iface:  'InterfaceAlias\s*:\s*(\S+)'
+            metric: 'InterfaceMetric\s*:\s*(\d+)'
+      where: |
+        left.iface != right.iface
+        and (left.iface matches /AnyConnect/
+             or right.iface matches /AnyConnect/)
+      within: 60s
+      threshold: 1
+  fixes:
+    - 'Confirm whether the deployment intends split-tunnel (VPN excludes
+      Zscaler) or full-tunnel (VPN includes everything).'
+
+# ─────────────────────────────────────────────────────────────────────
+# 5. NCSI-001 — minimal example
+# ─────────────────────────────────────────────────────────────────────
+- id: NCSI-001-DSL
+  name: NCSI Probe State Changes
+  severity: MEDIUM
+  category: Network
+  description: >-
+    Network Connectivity Indicator probe state changes — Windows is
+    re-evaluating internet reachability, which often correlates with
+    Zscaler tunnel disconnects.
+  detect:
+    match:
+      pattern: 'NCSI|Network Connectivity Indicator|connectivity.*(?:lost|restored)'
+      sources: [system_log, ZSATunnel]
+      threshold: 3
+  enrich:
+    counters:
+      probe_failures:      'fail|not available|not connected|lost'
+      probe_successes:     'succeed|available|connected|restored'
+      not_connected_events: 'not.*connected'
+  fixes:
+    - 'Identify which adapter is flapping by cross-referencing 4004 timestamps
+      with NetworkProfile/Operational events.'
+# Phase C — translations of the remaining 5 extractors.
+#
+# Each detection is a faithful translation of the corresponding Python
+# extractor. We're stress-testing the DSL grammar to surface gaps.
+
+# ─────────────────────────────────────────────────────────────────────
+# 6. WIN-005 — Windows adapter cycling (split into 2 detections)
+# ─────────────────────────────────────────────────────────────────────
+
+# 6a. The base detection — counts adapter-state issues
+- id: WIN-005-DSL
+  name: Windows Adapter Cycling
+  severity: HIGH
+  category: System
+  description: >-
+    Sift detects rapid cycling of network adapter states (Connect/Disconnect
+    edge events on the same IfIndex within 1s).
+  detect:
+    match:
+      pattern: 'IfIndex:\s*\d+|ConvertInterfaceLuidToAlias|ADAPTER_DOWN'
+      sources: [ZSATunnel, ZSAService]
+      threshold: 5
+  enrich:
+    counters:
+      alias_errors: 'ConvertInterfaceLuidToAlias.*(?:Error|Failed)'
+      adapter_down_transitions: 'ADAPTER_DOWN'
+    aggregate:
+      alias_error_codes:
+        match:
+          pattern: 'ConvertInterfaceLuidToAlias.*?(0x[0-9A-Fa-f]+)'
+          extract: { code: 1 }
+        group_by: [code]
+        as: count
+      state_transitions:
+        match:
+          pattern: 'From:\s*(\S+)\s+To:\s*(\S+)'
+          extract: { from_state: 1, to_state: 2 }
+        group_by: [from_state, to_state]
+        as: count
+        top: 10
+    extract_first:
+      default_ip:
+        from: 'Default Interface IP:\s*(\S+)'
+        as: { value: 1 }
+  fixes:
+    - 'Identify which adapter is cycling via `Get-NetAdapter | Sort LinkSpeed`.'
+    - 'Update NIC driver — Intel Wi-Fi 7 BE200 23.40.x and later have known fixes.'
+
+# 6b. Rapid cycle sub-detection (uses correlate)
+- id: WIN-005-RAPID-DSL
+  name: Adapter Rapid Connect/Disconnect Cycling (sub-detection)
+  severity: HIGH
+  category: System
+  description: >-
+    Same IfIndex flips Connected:1 → Connected:0 within 1 second.
+    Indicates driver instability or hot-plug race.
+  detect:
+    correlate:
+      left:
+        match:
+          pattern: 'IfIndex:\s*(\d+)\s+Connected:\s*1.*?Metric:\s*(\d+).*?\[Changed\s*:\s*True\]'
+          extract: { ifindex: 1, metric: 2 }
+          sources: [ZSATunnel]
+      right:
+        match:
+          pattern: 'IfIndex:\s*(\d+)\s+Connected:\s*0.*?Metric:\s*(\d+).*?\[Changed\s*:\s*True\]'
+          extract: { ifindex: 1, metric: 2 }
+          sources: [ZSATunnel]
+      where: 'left.ifindex == right.ifindex'
+      within: 1s
+      threshold: 5
+  fixes:
+    - 'NIC is cycling because of driver / power-management / dock-firmware issues.'
+
+# ─────────────────────────────────────────────────────────────────────
+# 7. ZIA-003 — state-machine extraction (introduces `state_machine` op)
+# ─────────────────────────────────────────────────────────────────────
+- id: ZIA-003-DSL
+  name: ZIA State Machine — Tunnel Health Transitions
+  severity: CRITICAL
+  category: Connectivity
+  description: >-
+    Tracks ZIA tunnel state transitions and computes time-in-state
+    durations. Reports total disconnected time and longest outage.
+  detect:
+    match:
+      pattern: 'ZIA state changed\s+From:\s*(\w+)\s+To:\s*(\w+)'
+      extract: { from_state: 1, to_state: 2 }
+      sources: [ZSATunnel]
+      threshold: 1
+  enrich:
+    aggregate:
+      transitions:
+        group_by: [from_state, to_state]
+        as: count
+      state_counts:
+        group_by: [to_state]
+        as: count
+    counters:
+      captive_portal_events: 'CAPTIVE_PORTAL'
+      unhealthy_probes: 'ZPHM probe result.*unhealthy'
+      healthy_probes:   'ZPHM probe result.*healthy'
+    state_machine:
+      # Treat each match as a state transition (uses extracted from/to fields)
+      state_field: to_state
+      bad_states: [DISCONNECTED, SERVER_DOWN_ERROR, TUNNEL_DOWN,
+                   ADAPTER_DOWN_ERROR, DRIVER_ERROR]
+      compute:
+        - state_durations          # how long spent in each state
+        - total_time_in_bad_states # total seconds disconnected
+        - longest_period_in_bad_states  # longest contiguous outage
+  fixes:
+    - 'Cross-reference state transitions with ZPHM probe failures.'
+    - 'If captive_portal_events > 0, the device is on a captive-portal Wi-Fi.'
+
+# ─────────────────────────────────────────────────────────────────────
+# 8. PAC-001 — multi-aggregate + collect_unique
+# ─────────────────────────────────────────────────────────────────────
+- id: PAC-001-DSL
+  name: PAC File Issues — URLs / Template Variables / Gateways
+  severity: CRITICAL
+  category: Network
+  description: >-
+    Fires when the PAC has an actual problem (unresolved server-side
+    template variable, or fetch / parse failure). The enrich block
+    reports PAC URLs, server-side template variables, client-side
+    template variables (informational), and every gateway referenced.
+
+    IMPORTANT: This detection distinguishes server-substituted from
+    client-substituted PAC template variables.
+
+    Server-substituted (BUG when literal in client-side PAC):
+      ${secondary_gateway}, ${primary_gateway}, ${default_gateway}
+      Must be replaced by Zscaler's PAC distribution server before
+      reaching the client. Their presence indicates a misconfigured
+      tenant or PAC pipeline.
+
+    Client-substituted (NORMAL when literal in PAC):
+      ${ZAPP_*}, ${Z_*} prefixes
+      Replaced by Zscaler App / Client Connector at PAC parse time.
+      Example: ${ZAPP_TUNNEL2_BYPASS} is correctly handled by ZTunnel
+      and is NOT a bug. This detection's match patterns specifically
+      exclude these via negative lookahead.
+  detect:
+    match:
+      any_of:
+        # ONLY match server-side template variables (not ZAPP_/Z_)
+        - '\$\{(?!ZAPP_|Z_)[^}]+\}'
+        - 'pac.*(?:fail|error|timeout|unreachable)'
+        - 'downloadAndParse.*(?:fail|error|timeout)'
+        - 'validatePacFileImpl.*(?:fail|error)'
+      sources: [ZSATunnel, ZSATrayManager]
+      threshold: 1
+  enrich:
+    aggregate:
+      pac_urls:
+        match:
+          # Note YAML single-quote escaping: '' is a literal '
+          pattern: '(?:pac[_\s]*(?:url|file|path))\s*[:=]\s*["'']?(\S+?)["'';\s]'
+          extract: { url: 1 }
+        group_by: [url]
+        as: count
+      # Server-substituted variables. Anything still here in the live
+      # PAC content is a tenant misconfiguration.
+      server_side_template_vars:
+        match:
+          pattern: '(\$\{(?!ZAPP_|Z_)[^}]+\})'
+          extract: { var: 1 }
+        group_by: [var]
+        as: count
+      # Client-substituted variables. Informational — surfaced so the
+      # operator can confirm what client-side macros are in use, but
+      # their presence is normal.
+      client_side_template_vars:
+        match:
+          pattern: '(\$\{(?:ZAPP_|Z_)[^}]+\})'
+          extract: { var: 1 }
+        group_by: [var]
+        as: count
+      gateways_referenced:
+        match:
+          pattern: '(?:PROXY|DIRECT|SOCKS)\s+(\S+?)(?:;|"|\s|$)'
+          extract: { gw: 1 }
+        group_by: [gw]
+        as: count
+    counters:
+      fetch_failures: '(?:pac|proxy\s*auto).*(?:fail|error|timeout|unreachable)'
+    collect_unique:
+      unique_errors:
+        match: { pattern: '(?:pac|proxy\s*auto).*(?:fail|error|timeout|unreachable)' }
+        strip: timestamp
+        max: 10
+        max_length: 200
+  fixes:
+    - 'If `server_side_template_vars` contains `${secondary_gateway...}` or similar,
+      your PAC distribution is failing to substitute server-specific values at
+      download time. Fix in ZIA Admin Console → PAC Files.'
+    - 'If `client_side_template_vars` contains `${ZAPP_*}` or `${Z_*}` entries,
+      this is informational — those are substituted by Zscaler App at runtime
+      and are normal in raw PAC content.'
+    - 'Verify the PAC URL is reachable from the device.'
+
+# ─────────────────────────────────────────────────────────────────────
+# 9. MDM-001 — Intune WiFi CSP profile sync issues
+# ─────────────────────────────────────────────────────────────────────
+- id: MDM-001-DSL
+  name: Intune WiFi CSP Profile Sync Issues
+  severity: HIGH
+  category: System
+  description: >-
+    Tracks profile names, error HRESULTs, enrollment GUIDs, and CSP
+    URIs from Intune sync events. Surfaces the typical "delete-and-
+    recreate WiFi profile" loop that occasionally hits managed devices.
+  detect:
+    match:
+      pattern: 'WiFi/Profile|CSP URI|MDM.*(?:enrollment|sync)'
+      sources: [Application, Microsoft-Windows-DeviceManagement]
+      threshold: 3
+  enrich:
+    aggregate:
+      profiles:
+        match:
+          pattern: 'WiFi/Profile/([^/]+)/WlanXml'
+          extract: { name: 1 }
+        group_by: [name]
+        as: count
+      error_codes:
+        match:
+          pattern: 'error[:\s]+\(?0x([0-9A-Fa-f]+)\)?'
+          extract: { code: 1 }
+        group_by: [code]
+        as: count
+        normalize: { code: uppercase_with_0x_prefix }
+      enrollment_ids:
+        match:
+          pattern: '(?:Source ID|Enrollment.*?Name)[:\s]+\(?([0-9A-Fa-f-]{36})\)?'
+          extract: { eid: 1 }
+        group_by: [eid]
+        as: count
+      csp_uris:
+        match:
+          pattern: 'CSP URI[:\s]+\(([^)]+)\)'
+          extract: { uri: 1 }
+        group_by: [uri]
+        as: count
+    counters:
+      total_failures:    'failed|failure|cannot create|error'
+      delete_operations: 'delete child|node delete'
+  fixes:
+    - 'Check Intune Admin Center → Devices → <device> → Configuration profiles for
+      conflicting WiFi configs.'
+    - 'If error_codes contains 0x80004005 / 0x87D1FDE8, the profile XML is malformed.'
+
+# ─────────────────────────────────────────────────────────────────────
+# 10. NET-011 — NetworkProfile re-identification (simple)
+# ─────────────────────────────────────────────────────────────────────
+- id: NET-011-DSL
+  name: NetworkProfile Re-Identification Storm
+  severity: MEDIUM
+  category: Network
+  description: >-
+    NLA / Network Location Awareness re-evaluating the network category
+    repeatedly. Each re-identification cascades into Zscaler's
+    NETWORK_CHANGE handler.
+  detect:
+    burst:
+      match:
+        pattern: 'identifying|identification|NLA|category.*changed.*(?:Domain|Private|Public|Identifying)'
+        sources: [network_profile.csv, ZSATunnel]
+      threshold: 5
+      window: 5m
+  enrich:
+    counters:
+      identifying_events: 'identifying|identification|NLA'
+    aggregate:
+      categories_seen:
+        match:
+          pattern: '(?:category|type).*?(?:changed|set).*?(Domain|Private|Public|Identifying)'
+          extract: { cat: 1 }
+        group_by: [cat]
+        as: count
+  fixes:
+    - 'Rapid re-identifications usually indicate a flapping adapter or NLA
+      not finding an authoritative DC.'

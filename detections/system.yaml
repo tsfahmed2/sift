@@ -1,0 +1,722 @@
+- id: LNX-001
+  name: SELinux / AppArmor Blocking ZCC
+  severity: CRITICAL
+  category: System
+  platforms:
+  - linux
+  description: SELinux in enforcing mode or AppArmor is blocking Zscaler Client Connector operations, including network access, tun device creation, or file access. This prevents the ZCC tunnel from operating
+    and may cause silent failures.
+  log_sources:
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - syslog
+  - messages
+  - kern\.log
+  - auth\.log
+  - daemon\.log
+  - journal.*\.log
+  detect:
+    match:
+      any_of:
+      - avc:\s+denied.*zscaler
+      - apparmor.*DENIED.*zscaler
+      - SELinux.*denied.*zscaler
+      - type=AVC.*zscaler
+      - audit.*denied.*zscaler
+      - selinux.*block.*zscaler
+      sources:
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - syslog
+      - messages
+      - kern\.log
+      - auth\.log
+      - daemon\.log
+      - journal.*\.log
+  fixes:
+  - 'Check SELinux status: `getenforce` — if Enforcing, check audit log: `ausearch -m avc -c zscaler`.'
+  - 'Create a custom SELinux policy module: `ausearch -m avc -c zscaler | audit2allow -M zscaler_policy && semodule -i zscaler_policy.pp`.'
+  - 'For AppArmor: check `/var/log/syslog` for DENIED entries, then edit the profile in `/etc/apparmor.d/`.'
+  - 'Temporary workaround: `sudo setenforce 0` (permissive mode) to confirm SELinux is the cause, then create proper policy.'
+- id: LNX-002
+  name: NetworkManager / systemd-resolved DNS Conflict
+  severity: HIGH
+  category: DNS
+  platforms:
+  - linux
+  description: NetworkManager or systemd-resolved is overriding Zscaler DNS settings. The systemd-resolved stub resolver (127.0.0.53) intercepts DNS queries before they reach the ZCC tunnel DNS, or NetworkManager
+    resets the DNS configuration on every network change.
+  log_sources:
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - syslog
+  - messages
+  - kern\.log
+  - auth\.log
+  - daemon\.log
+  - journal.*\.log
+  detect:
+    match:
+      any_of:
+      - systemd-resolved.*stub
+      - 127\.0\.0\.53.*dns
+      - NetworkManager.*dns.*override
+      - resolvconf.*overwritten
+      - /etc/resolv\.conf.*changed
+      - dns.*manager.*reconfigur
+      - NetworkManager.*dns.*systemd-resolved
+      sources:
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - syslog
+      - messages
+      - kern\.log
+      - auth\.log
+      - daemon\.log
+      - journal.*\.log
+  fixes:
+  - 'Check current DNS config: `resolvectl status` or `cat /etc/resolv.conf`.'
+  - 'If using systemd-resolved stub: configure it to forward to ZCC DNS. Edit `/etc/systemd/resolved.conf` and set `DNSStubListener=no`.'
+  - 'Prevent NetworkManager from overriding DNS: add `[main]\ndns=none` to `/etc/NetworkManager/NetworkManager.conf`.'
+  - 'Restart after changes: `sudo systemctl restart systemd-resolved && sudo systemctl restart NetworkManager`.'
+  - 'Verify: `dig +short gateway.<cloud>.zscaler.net` (replace <cloud> with your Zscaler cloud name) should resolve via Zscaler DNS.'
+- id: LNX-003
+  name: iptables / nftables Firewall Rule Conflict
+  severity: HIGH
+  category: Network
+  platforms:
+  - linux
+  description: Local iptables or nftables rules are blocking ZCC tunnel traffic or interfering with Zscaler port requirements (TCP/UDP 443, DNS).
+  log_sources:
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - syslog
+  - messages
+  - kern\.log
+  - auth\.log
+  - daemon\.log
+  - journal.*\.log
+  detect:
+    match:
+      any_of:
+      - iptables.*DROP.*443
+      - iptables.*REJECT.*zscaler
+      - nftables.*reject.*zscaler
+      - nft.*drop.*443
+      - conntrack.*drop.*zscaler
+      - firewalld.*reject.*443
+      - ufw.*BLOCK.*443
+      sources:
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - syslog
+      - messages
+      - kern\.log
+      - auth\.log
+      - daemon\.log
+      - journal.*\.log
+  fixes:
+  - 'Check iptables rules: `sudo iptables -L -n -v | grep -E ''443|zscaler''`.'
+  - 'Check nftables: `sudo nft list ruleset | grep -E ''443|zscaler''`.'
+  - 'Check firewalld: `sudo firewall-cmd --list-all`.'
+  - 'Check ufw: `sudo ufw status verbose`.'
+  - 'Allow Zscaler traffic: `sudo iptables -I OUTPUT -p tcp --dport 443 -j ACCEPT && sudo iptables -I OUTPUT -p udp --dport 443 -j ACCEPT`.'
+- id: LNX-004
+  name: TUN/TAP Device Creation Failure
+  severity: CRITICAL
+  category: System
+  platforms:
+  - linux
+  description: ZCC cannot create or access the /dev/net/tun device required for tunnel operation. This can be caused by missing kernel module, incorrect permissions, or container restrictions.
+  log_sources:
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - syslog
+  - messages
+  - kern\.log
+  - auth\.log
+  - daemon\.log
+  - journal.*\.log
+  detect:
+    match:
+      any_of:
+      - /dev/net/tun.*(?:permission|denied|No such|EPERM|EACCES|EBUSY)
+      - TUNSETIFF.*(?:fail|error|EPERM|EACCES|EBUSY|EINVAL)
+      - (?:cannot|failed to|unable to)\s+open\s+/dev/net/tun
+      - (?:cannot|failed to|unable to)\s+create\s+(?:tun|tap)\s+device
+      - tun(?:tap)?\s+(?:module|driver)\s+(?:not\s+loaded|missing|unavailable)
+      - modprobe.*tun.*(?:fail|error|not found)
+      sources:
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - syslog
+      - messages
+      - kern\.log
+      - auth\.log
+      - daemon\.log
+      - journal.*\.log
+  fixes:
+  - 'Check if tun module is loaded: `lsmod | grep tun` — if not: `sudo modprobe tun`.'
+  - 'Make tun persistent: `echo tun >> /etc/modules-load.d/tun.conf`.'
+  - 'Check device permissions: `ls -la /dev/net/tun` — should be crw-rw-rw-. Fix: `sudo chmod 0666 /dev/net/tun`.'
+  - 'In containers/VMs: ensure --device /dev/net/tun is passed, or NET_ADMIN capability is granted.'
+- id: LNX-005
+  name: D-Bus / Polkit Authorization Failure
+  severity: MEDIUM
+  category: System
+  platforms:
+  - linux
+  description: ZCC cannot communicate with system services via D-Bus, or Polkit is denying authorization for privileged operations needed by ZCC.
+  log_sources:
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - syslog
+  - messages
+  - kern\.log
+  - auth\.log
+  - daemon\.log
+  - journal.*\.log
+  detect:
+    match:
+      any_of:
+      - dbus.*denied.*zscaler
+      - polkit.*not.*authorized.*zscaler
+      - org\.freedesktop.*reject.*zscaler
+      - D-Bus.*connection.*refused.*zscaler
+      - PolicyKit.*deny.*zscaler
+      sources:
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - syslog
+      - messages
+      - kern\.log
+      - auth\.log
+      - daemon\.log
+      - journal.*\.log
+  fixes:
+  - 'Check D-Bus permissions: `dbus-monitor --system` while starting ZCC.'
+  - 'Add Polkit rules: create `/etc/polkit-1/rules.d/50-zscaler.rules` allowing ZCC operations.'
+  - 'Verify ZCC service file: `systemctl cat zscaler` — check for correct User/Group and capabilities.'
+  - 'Check journal: `journalctl -u zscaler --since ''1 hour ago''` for detailed error messages.'
+- id: SYS-001
+  name: Zscaler Process Crash
+  severity: CRITICAL
+  category: System
+  description: A Zscaler process has crashed on this device.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - '(?:ERR |error[: ]).*zscaler.*crash'
+      - ZscalerTunnel(?:Service|Daemon)?.*crashed
+      - ZscalerService.*has stopped working
+      - process.*ZscalerTunnel.*terminated.*unexpected
+      - abnormal.*exit.*ZscalerTunnel
+      - signal[ :]+11.*ZscalerTunnel
+      - 'segfault[: ].*Zscaler'
+      - killed.*ZscalerTunnel
+      - SIGSEGV.*ZscalerTunnel
+      - crash report.*(?:ZscalerTunnel|ZscalerService|ZscalerDaemon)
+      - EXC_BAD_ACCESS.*Zscaler
+      - EXC_CRASH.*Zscaler
+      - Application Specific Information:.*Zscaler
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - 'Check crash reports: macOS `~/Library/Logs/DiagnosticReports/` / Windows Event Viewer / Linux `journalctl -u zscaler` or `dmesg`'
+  - 'Restart Zscaler: macOS `sudo launchctl stop com.zscaler.service && sudo launchctl start com.zscaler.service` / Windows `Restart-Service ZSATunnelService` / Linux `sudo systemctl restart zscaler`'
+  - Reinstall the Zscaler client if crashes are persistent.
+  - 'Check available disk space (crash can occur when disk is full): df -h'
+  - Submit crash report to Zscaler support for investigation.
+  - 'Check for OS compatibility: verify OS version meets Zscaler client minimum requirements.'
+- id: SYS-002
+  name: System Extension / Driver Issue
+  severity: CRITICAL
+  category: System
+  description: The Zscaler system extension (macOS), driver (Windows), or kernel module (Linux) is not loading or has been blocked.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - system extension.*(?:fail|deni|block|reject|not load|terminat)
+      - network extension.*(?:fail|deni|block|reject|not load|terminat)
+      - kext.*(?:block|deni|not load|fail to load|reject)
+      - kernel extension.*(?:deny|denied|block|fail to load|not load)
+      - sysext.*(?:fail|deni|block|reject)
+      - NEPacketTunnelProvider.*(?:fail|deni|terminat|reject)
+      - extension.*not.*approved
+      - systemextension.*denied
+      - (?:zscaler|zsa|zdp).*driver.*(?:fail|not.*load|cannot.*load|install.*fail)
+      - failed to (?:load|install|start) (?:zscaler|zsa|zdp).*driver
+      - kernel module.*(?:zscaler|zsa).*(?:fail|not.*load|cannot.*load)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - 'Approve system extension: macOS System Settings → Privacy & Security → Security → Allow (for Zscaler) / Windows check Device Manager for driver warnings / Linux check `dmesg` for kernel module errors'
+  - 'If managed by MDM: push the approval profile via Jamf/Intune/SCCM.'
+  - 'Check extension/driver/module status: macOS `systemextensionsctl list | grep -i zscaler` / Windows Device Manager / Linux `lsmod | grep zscaler`'
+  - 'On macOS: confirm Zscaler has VPN permission under System Settings → Privacy & Security → VPN.'
+  - Reboot the device after approving the extension/driver.
+  - 'If extension is stuck (macOS): `sudo systemextensionsctl reset` (WARNING: removes all system extensions — use only as last resort).'
+- id: SYS-003
+  name: Network Extension / VPN Conflict
+  severity: HIGH
+  category: System
+  description: Another VPN or network extension is conflicting with Zscaler's tunnel interface.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - vpn.*conflict
+      - multiple.*vpn
+      - tunnel.*conflict
+      - utun.*conflict
+      - network.*extension.*conflict
+      - cisco.*anyconnect.*conflict
+      - palo.*alto.*conflict
+      - ivanti.*conflict
+      - pulse.*secure.*conflict
+      - globalprotect.*conflict
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - Disconnect the conflicting VPN before starting Zscaler.
+  - Configure Zscaler-over-VPN if both must run simultaneously (requires Zscaler support).
+  - 'Check active tunnels: macOS/Linux `ifconfig | grep -E ''utun|ipsec|ppp''` / Windows `ipconfig /all | findstr "Tunnel\|VPN"`'
+  - 'Review network extension order: macOS System Settings → Privacy & Security → Network Extensions / Windows Device Manager / Linux `ip link show` and `nmcli connection show`'
+  - Contact Zscaler support for co-existence configuration with the specific VPN client.
+- id: SYS-004
+  name: High Memory or CPU Usage by Zscaler
+  severity: MEDIUM
+  category: System
+  description: Zscaler processes are consuming excessive CPU or memory, potentially causing instability.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - high.*cpu.*zscaler
+      - memory.*leak.*zscaler
+      - zscaler.*cpu.*100
+      - performance.*degraded.*zscaler
+      - out.*of.*memory.*zscaler
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - 'Restart Zscaler to reclaim memory: Zscaler App → More → Restart Client.'
+  - 'Check current resource usage: ps aux | grep -i zscaler'
+  - Reduce SSL inspection scope if certain sites generate excessive connections.
+  - Ensure the client version is up to date — resource leaks are often fixed in newer versions.
+  - Report to Zscaler support if consistently high after restart.
+- id: SYS-005
+  name: MDM / Management Profile Conflict
+  severity: MEDIUM
+  category: System
+  description: An MDM configuration profile is conflicting with or overriding Zscaler settings.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - mdm.*conflict
+      - profile.*conflict
+      - management.*profile.*zscaler
+      - configuration.*profile.*override
+      - jamf.*conflict
+      - intune.*conflict
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - 'Check installed profiles: macOS System Settings → Privacy & Security → Profiles / Windows Group Policy Editor / Linux config files in `/etc/`'
+  - Look for duplicate or conflicting VPN/proxy profiles installed by MDM.
+  - Re-push the Zscaler MDM profile if it has become corrupted.
+  - Verify the Zscaler App Profile in ZCC matches the MDM-deployed configuration.
+  - Contact your MDM administrator to audit conflicting profile payloads.
+- id: SYS-006
+  name: OS Privacy / Permission Framework Blocking Zscaler
+  severity: HIGH
+  category: System
+  description: Privacy or permission controls are blocking Zscaler from accessing required resources (macOS TCC, Windows UAC, Linux permissions).
+  log_sources:
+  - system\.log
+  - syslog
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  detect:
+    match:
+      any_of:
+      - tcc.*denied
+      - privacy.*denied.*zscaler
+      - full.?disk.?access.*denied
+      - fda.*denied
+      - transparency.*block
+      - com\.apple\.security.*denied.*zscaler
+      - permission denied.*zscaler
+      - access denied.*zscaler
+      - uac.*denied
+      sources:
+      - system\.log
+      - syslog
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+  fixes:
+  - 'Grant permissions: macOS System Settings → Privacy & Security → Full Disk Access → add Zscaler / Windows Run as Administrator or adjust UAC settings / Linux verify user in sudoers and appropriate groups'
+  - 'Grant network filtering permissions: macOS System Settings → Privacy & Security → Network Extensions / Windows Firewall → allow app / Linux `sudo usermod -a -G -list username`'
+  - Push approval profiles via MDM to pre-approve Zscaler access (prevents user prompts).
+  - 'Verify Zscaler is properly signed: macOS `spctl -a -v /Applications/Zscaler/Zscaler.app` / Windows check certificate / Linux verify GPG signature if applicable'
+  - Check for recent permission prompts in system settings and approve them.
+  - 'If running as daemon: ensure permissions are granted at system level.'
+- id: SYS-007
+  name: Service Restart Rate Limiting
+  severity: MEDIUM
+  category: System
+  description: ZSAService is rate-limiting tunnel restart requests because the tunnel is crashing and restarting faster than allowed (more than once per minute). This extends outage duration because the
+    service delays restarting the tunnel even after the underlying network issue has resolved.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  detect:
+    match:
+      any_of:
+      - Restart service called with rate limit
+      - Restart service called within a minute rate limiting
+      - rate limiting the request
+      - restart.*rate.?limit
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - Tunnel.*started.*successfully
+        - Service.*restart.*success
+        - ZIA state changed.*To:CONNECTED
+        - Tunnel state.*CONNECTED
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+        - ZscalerService
+    label_recovered: Service restart succeeded
+    label_active: Service still rate-limited
+    label_intermittent: Service restart cycling
+  fixes:
+  - Fix the root cause of tunnel crashes first (MAC-009 / MAC-011 on macOS, or the relevant crash trigger on Windows).
+  - 'Monitor crash frequency: `grep -c ''Restart service called with rate limit'' ZSAService_*.log` — should be 0 after root cause fix.'
+  - 'If rate limiting persists: check .diag crash reports in the log directory for the underlying crash reason.'
+- id: SYS-008
+  name: ZSA Version Lag After Upgrade
+  severity: MEDIUM
+  category: System
+  description: The ZSA installer completed successfully but the running tunnel process is still executing the old binary version. The new version only takes effect after the old process exits/crashes and
+    the service restarts. This can leave the device on an outdated version with known bugs for hours or days until a natural restart occurs.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  detect:
+    match:
+      any_of:
+      - Version updated to:(\S+) from (?!\1)\S+
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+  fixes:
+  - 'After deploying a ZSA upgrade via MDM/Intune, force a service restart: macOS `sudo launchctl stop com.zscaler.service && sudo launchctl start com.zscaler.service`'
+  - 'Verify running version matches installed: `ps aux | grep ZscalerTunnel` PID + check log for ''Starting Tunnel Service version''.'
+  - 'For fleet deployments: include a post-install service restart step in the MDM deployment script.'
+  - The installbuilder log at /Library/Application Support/Zscaler/installbuilder_installer.log shows install time vs. actual version activation.
+- id: SYS-009
+  name: Secondary Session Management Disabled
+  severity: MEDIUM
+  category: System
+  description: Zscaler Client Connector's secondary session management feature is disabled or not functioning. In multi-session environments (RDP, Citrix, multi-user Windows), secondary session management
+    ensures each user session gets proper tunnel and policy assignment.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - Secondary.*session.*(?:disabled|not.*enabled|not.*supported)
+      - multi.*session.*(?:fail|error|disabled)
+      - RDP.*session.*(?:tunnel|policy).*(?:fail|missing)
+      - session.*management.*disabled
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Enable secondary session management in ZCC Admin Portal > Client Connector > Forwarding Profile.
+  - Verify the Client Connector version supports multi-session (requires 4.x+).
+  - For Citrix/RDP servers, ensure the Zscaler VDI agent is installed alongside ZCC.
+- id: SYS-012
+  name: UPM JSON Parsing Failure
+  severity: MEDIUM
+  category: System
+  description: The Zscaler UPM service encountered a JSON parsing error while processing configuration or event data from the Zscaler cloud. Can indicate corrupted policy responses, network-level data truncation,
+    or a cloud-side API issue.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  detect:
+    match:
+      any_of:
+      - JSON\s+pars(?:e|ing)\s+(?:fail|error)
+      - JSON Exception
+      - NSCocoaErrorDomain Code=3840
+      - unexpected token in JSON
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+  fixes:
+  - Check network connectivity to the Zscaler cloud — truncated HTTPS responses can produce malformed JSON.
+  - Restart the UPM service to force a fresh policy download.
+- id: SYS-013
+  name: Service Discovery (SD) Request Timeout
+  severity: HIGH
+  category: System
+  description: Zscaler Service Discovery request timed out. SD locates the optimal Zscaler cloud data center for the client. Timeouts cause delayed tunnel establishment and potentially force the client
+    to use cached endpoints.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - ZSD.*PerformSDRequest.*(?:Timeout|timed?\s*out)
+      - ServiceDiscovery.*(?:timeout|fail|error)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Verify the client can reach the Zscaler cloud: curl -v https://gateway.<cloud>.zscaler.net/'
+  - Check for DNS resolution of Zscaler endpoints.
+- id: SYS-014
+  name: Zscaler Cloud HTTP 500 Error
+  severity: HIGH
+  category: System
+  description: The Zscaler cloud returned an HTTP 500 (Internal Server Error). The client will retry with exponential backoff, but persistent 500 errors prevent policy updates and telemetry uploads.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - eCode.*500
+      - HTTP.*500\s+Internal\s+Server
+      - backoff.*eCode.*500
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - Check trust.zscaler.com for ongoing cloud incidents.
+  - If isolated to one client, verify the client clock is synchronized.
+- id: SYS-015
+  name: ZIA Restart Blocked After Wake
+  severity: HIGH
+  category: System
+  description: After system wake from sleep, ZIA is stuck in a restart-blocked state. Multiple wake trials cannot re-establish the ZIA tunnel, leaving the device without Zscaler internet protection.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - wake:\s*trial#\d+\s+ZIA\s+state\s+\d+\s+restartBlockState:[2-9]
+      - restartBlockState:[2-9].*restartCounter:[3-9]
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - restartBlockState:0
+        - restartBlockState:\s*0\b
+        - ZIA state changed.*To:CONNECTED
+        - Tunnel state.*CONNECTED
+        sources:
+        - ZSATunnel
+        - ZscalerTunnel
+    label_recovered: ZIA restart unblocked
+    label_active: ZIA still restart-blocked
+    label_intermittent: ZIA restart-block flapping
+  fixes:
+  - Force a network change to trigger re-evaluation (toggle WiFi off/on).
+  - Restart ZscalerService manually.
+- id: SYS-016
+  name: Child Process Crash (Exit Code 0xFFFFFFFF)
+  severity: HIGH
+  category: System
+  description: A Zscaler child process exited with code 4294967295 (0xFFFFFFFF / -1), indicating an abnormal termination.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  detect:
+    match:
+      any_of:
+      - (?:exit code|exited with code):?\s*\[?4294967295\]?
+      - Child process exit code:\s*\[4294967295\]
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+  fixes:
+  - Check system event logs for crash reports around the same timestamp.
+  - 'macOS: check /Library/Logs/DiagnosticReports/ for Zscaler crash dumps.'
+- id: SYS-018
+  name: Service Termination Signal Received
+  severity: MEDIUM
+  category: System
+  description: A Zscaler service received a termination signal (typically SIGTERM/Code 15). This is expected during clean shutdown or upgrade, but unexpected signals during normal operation indicate external
+    process management (MDM, script, or user) forcing a service stop.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ztunnel.*\.log
+  - zscaler.*\.log
+  detect:
+    match:
+      any_of:
+      - Got termination signal.*Code:\s*15
+      - Got termination signal.*Code:\s*\d+
+      - termination signal.*(?:Code|Signal):\s*(?:9|11|15)
+      - ZPHM stopAndJoinManager Called
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ztunnel.*\.log
+      - zscaler.*\.log
+  fixes:
+  - If during an upgrade or planned maintenance window, this is expected behavior.
+  - If unexpected, check MDM/SCCM task sequences and system event logs for what triggered the stop.
+  - SIGTERM (15) = clean shutdown request; SIGKILL (9) = forced kill; SIGSEGV (11) = crash.

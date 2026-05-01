@@ -1,0 +1,960 @@
+- id: MDM-001
+  name: Intune WiFi CSP Profile Conflict (0xB7 ERROR_ALREADY_EXISTS)
+  severity: CRITICAL
+  category: System
+  description: Intune MDM is pushing WiFi profiles via the WiFi Configuration Service Provider (CSP) that fail on every sync with error 0xB7 (ERROR_ALREADY_EXISTS). The CSP's delete-then-recreate sequence
+    still modifies the WLAN interface state even on failure, triggering repeated 'policy disabling auto connect' disconnects. Profiles named *-NO-AUTOCONNECT explicitly disable auto-connect on corporate
+    SSIDs, creating a tight disconnect/reconnect loop that cascades into ZCC tunnel teardown storms. This is an Intune-side configuration issue, not a Zscaler or wireless problem.
+  log_sources:
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ZscalerTunnel.*\.log
+  - system\.log
+  - syslog
+  detect:
+    match:
+      any_of:
+      - WiFiConfigurationServiceProvider.*failed.*set.*wlan.*profile.*0xB7
+      - WiFiConfigurationServiceProvider.*Node set value failed
+      - Cannot create a file when that file already exists
+      - WiFi/Profile/.*NO-AUTOCONNECT
+      - WiFi/Profile/.*WlanXml.*Cannot create
+      - MDM ConfigurationManager.*Command failure.*WiFi
+      - WiFiConfigurationServiceProvider.*Node delete child
+      - WiFi.*CSP.*error.*0xB7
+      - MDM.*WiFi.*Profile.*already exists
+      sources:
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ZscalerTunnel.*\.log
+      - system\.log
+      - syslog
+  fixes:
+  - 'Intune Admin: Locate the WiFi configuration profile with source ID matching the enrollment GUID in the MDM logs. Check Microsoft Intune admin center → Devices → Configuration profiles → filter by WiFi
+    type.'
+  - 'Intune Admin: The 0xB7 error means the profile already exists on the device. Change the CSP command from ''Add'' to ''Replace'' in the profile deployment, or remove the conflicting duplicate profile.'
+  - 'Intune Admin: Review whether *-NO-AUTOCONNECT profiles are the intended policy for this device group. Disabling auto-connect on the primary corporate SSID conflicts with Zscaler''s need for persistent
+    network connectivity.'
+  - 'Intune Admin: Check if the WiFi profiles are assigned from multiple sources (e.g., duplicate assignments from different configuration profiles or compliance policies). Consolidate to a single assignment.'
+  - 'Device-level workaround: Run `netsh wlan delete profile name="<SSID>-NO-AUTOCONNECT"` to clear the stale profile. This will succeed until the next Intune sync re-creates it.'
+  - 'Device-level workaround: Run `Get-WinEvent -LogName Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin -MaxEvents 200 | Export-Csv MDM_diag.csv` to capture the full MDM diagnostic
+    sequence for the Intune team.'
+  - 'Verify fix: After Intune profile correction, monitor WLAN-AutoConfig events: `Get-WinEvent -LogName Microsoft-Windows-WLAN-AutoConfig/Operational -MaxEvents 100` — cycling should stop immediately.'
+  evidence:
+    related_log_patterns:
+    - source: ZSATunnel.*\.log
+      pattern: WiFiConfigurationServiceProvider|WiFi.*Profile.*0xB7|WiFi.*already exists
+      window_seconds: 180
+      max_lines: 6
+      caption: The MDM-pushed WiFi profile conflict as it appears in the tunnel log
+    related_findings:
+    - MDM-003
+    - DISC-005
+  verification:
+    windows:
+    - label: Count recent 0xB7 (ERROR_ALREADY_EXISTS) WiFi CSP failures
+      shell: powershell
+      command: |
+        Get-WinEvent -LogName 'Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin' -MaxEvents 500 -ErrorAction SilentlyContinue |
+          Where-Object { $_.Message -match '0xB7|ERROR_ALREADY_EXISTS|WiFi.*Profile.*Node set value failed' } |
+          Measure-Object | Select-Object -ExpandProperty Count
+      interpret: 0 = Intune WiFi CSP conflict resolved. Non-zero = still pushing duplicate profiles.
+      run_as: admin
+    - label: List currently-installed WLAN profiles (find the duplicates)
+      shell: powershell
+      command: |
+        netsh wlan show profiles
+      interpret: Look for SSIDs appearing twice with a '-NO-AUTOCONNECT' variant. That's the Intune-pushed conflict.
+    - label: Count WLAN disconnect events in the last hour
+      shell: powershell
+      command: |
+        Get-WinEvent -LogName 'Microsoft-Windows-WLAN-AutoConfig/Operational' -MaxEvents 500 -ErrorAction SilentlyContinue |
+          Where-Object { $_.TimeCreated -gt (Get-Date).AddHours(-1) -and
+                         $_.Message -match 'policy disabling auto connect|disconnected' } |
+          Measure-Object | Select-Object -ExpandProperty Count
+      interpret: 'Post-fix: 0. Pre-fix: 20+/hour is typical when Intune is thrashing profiles.'
+      run_as: admin
+    - label: Immediate device-level workaround (temporary)
+      shell: powershell
+      command: |
+        # List profiles matching the *-NO-AUTOCONNECT pattern
+        $stale = netsh wlan show profiles | Select-String 'NO-AUTOCONNECT' |
+          ForEach-Object { $_.ToString().Split(':')[1].Trim() }
+        $stale | ForEach-Object { netsh wlan delete profile name="$_" }
+        Write-Host "Deleted $($stale.Count) NO-AUTOCONNECT profile(s). Intune will re-push on next sync."
+      interpret: Use this to un-stick the current cycle. The Intune admin still needs to fix the CSP deployment upstream, or this comes back.
+      run_as: admin
+- id: MDM-003
+  name: MDM Enrollment State / Azure AD Join Issues
+  severity: MEDIUM
+  category: System
+  description: The device's MDM enrollment state or Azure AD join status indicates issues that may affect Intune policy delivery. Problems with AAD join status (WorkplaceJoined vs AzureAdJoined), stale
+    enrollment GUIDs, or multiple enrollment records can cause Intune to push conflicting or outdated WiFi CSP profiles. This is upstream of MDM-001 — enrollment issues can explain WHY incorrect profiles
+    are being pushed.
+  log_sources:
+  - ZscalerService.*\.log
+  - ZscalerDaemon.*\.log
+  - zdaemon.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - dsregcmd.*AzureAdJoined\s*:\s*NO
+      - dsregcmd.*DomainJoined\s*:\s*NO
+      - dsregcmd.*WorkplaceJoined.*error
+      - MDM.*enrollment.*failed
+      - MDM.*enrollment.*expired
+      - AAD.*device.*registration.*error
+      - Intune.*enrollment.*state.*not compliant
+      - MDMDeviceWithAAD.*enrollment.*error
+      - certificate.*MDM.*expired
+      - device.*compliance.*failed
+      - enrollment.*GUID.*mismatch
+      sources:
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Run `dsregcmd /status` to check Azure AD join and MDM enrollment status. Look for AzureAdJoined: YES, MDM enrollment: Enrolled, and valid certificates.'
+  - 'If WorkplaceJoined shows an error, the device may need re-registration: `dsregcmd /leave` then re-join via Settings → Accounts → Access work or school.'
+  - 'Check for multiple enrollment records: `Get-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Enrollments\*'' | Select PSChildName, UPN, ProviderID` — there should be exactly one active Intune enrollment.'
+  - If enrollment certificates are expired, force a re-enrollment through the Company Portal app or via `%windir%\system32\deviceenroller.exe /c /AutoEnrollMDM`.
+  - Escalate to Intune admin if device shows 'Not Compliant' — this can trigger remediation policies that repeatedly push WiFi CSP changes.
+- id: WIN-001
+  name: Zscaler WFP Driver (zsawdrv) Not Installed
+  severity: CRITICAL
+  category: System
+  description: 'The Zscaler WFP (Windows Filtering Platform) driver service ''zsawdrv'' is not registered, even though the driver files exist on disk. This prevents ZIA 2.0 DTLS tunnel activation and can
+    cause FIREWALL_BLOCK_ERROR. Note: on some devices the tunnel may still function via ZIA 1.0 fallback without visible FIREWALL_BLOCK_ERROR.'
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - ExitCode:\s*1060
+      - FAILED\s+1060
+      - specified service does not exist as an installed service
+      - OpenService FAILED 1060
+      - zsawdrv.*not.*exist
+      - zsawdrv.*not.*found
+      - FIREWALL_BLOCK_ERROR[^\n]*?(?:zsawdrv|zdp|WFP\s+(?:driver|filter))
+      - (?:zsawdrv|zdp|WFP\s+(?:driver|filter))[^\n]*?FIREWALL_BLOCK_ERROR
+      - WFP.*driver.*missing
+      - WFP.*filter.*fail
+      - zsawdrv.*fail
+      - ztap.*1060
+      - ztap.*not.*exist
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - 'Repair Zscaler installation: `C:\Program Files\Zscaler\ZSAInstaller\uninstall.exe` → Repair. This registers zsawdrv, ztap, and ZDP services.'
+  - 'Verify fix: `sc query zsawdrv` should show STATE: RUNNING. Also check `sc query ztap`.'
+  - 'If repair fails: fully uninstall and reinstall Zscaler Client Connector.'
+  - 'Note: missing zsawdrv does not always cause FIREWALL_BLOCK_ERROR — on some devices ZIA 2.0 DTLS still activates. Check tunnel logs for actual FIREWALL_BLOCK_ERROR count before escalating.'
+  evidence:
+    related_log_patterns:
+    - source: ZSATunnel.*\.log
+      pattern: FIREWALL_BLOCK_ERROR|zsawdrv|WFP.*(?:driver|filter)
+      window_seconds: 300
+      max_lines: 8
+      caption: Tunnel-log context for the WFP driver registration failure
+    collected_state:
+    - source: secure-client-install-state.*\.txt
+      extract: (?:vpn-core|dart)[^\n]+
+      caption: Cisco Secure Client install state (if AnyConnect is present, cscdwfp.sys may be blocking zsawdrv registration — see VPN-002)
+      max_matches: 4
+    related_findings:
+    - WIN-002
+    - VPN-002
+    - LOG-015
+  verification:
+    windows:
+    - label: Is the zsawdrv driver service registered?
+      shell: powershell
+      command: |
+        sc.exe query zsawdrv
+      interpret: 'STATE: RUNNING = driver is up. STATE: STOPPED / ''specified service does not exist'' = WIN-001 is still active.'
+      run_as: admin
+    - label: Are the Zscaler driver services in the expected set?
+      shell: powershell
+      command: |
+        Get-Service -Name 'zsawdrv','ztap','ZDPService','ZSATunnel','ZSAService' -ErrorAction SilentlyContinue |
+          Format-Table Name, Status, StartType
+      interpret: All should show 'Running' with StartType 'Automatic'. Missing entries = the installer didn't register them — re-run Zscaler → Repair.
+      run_as: admin
+    - label: Count FIREWALL_BLOCK_ERROR events in the last hour
+      shell: powershell
+      command: |
+        Get-ChildItem 'C:\ProgramData\Zscaler\ZSATunnel*.log' |
+          Sort-Object LastWriteTime -Descending | Select-Object -First 3 |
+          Get-Content |
+          Select-String 'FIREWALL_BLOCK_ERROR' |
+          Measure-Object | Select-Object -ExpandProperty Count
+      interpret: 0 = fix is holding. Non-zero = WFP driver still missing OR AnyConnect cscdwfp is still holding the firewall anchor (see VPN-002).
+    - label: Check WFP filter count attributed to Zscaler
+      shell: powershell
+      command: |
+        $tmp = New-TemporaryFile
+        netsh wfp show filters file=$tmp | Out-Null
+        (Select-String -Path $tmp -Pattern 'zscaler|zsawdrv|ZIA' | Measure-Object).Count
+        Remove-Item $tmp -Force
+      interpret: 'Healthy: 20+. 0 = driver not registered or driver not inserting filters.'
+      run_as: admin
+- id: WIN-002
+  name: ZDP Service Not Installed / Not Registered (Windows)
+  severity: HIGH
+  category: System
+  platforms:
+  - windows
+  description: The Zscaler Data Protection (ZDP) service is not registered despite the binary existing on disk. Same root cause as missing zsawdrv — the installer placed files but did not register the service.
+    Appears as both 'not installed' and 'not registered' in different log components. Windows-only — macOS uses the system extension model and does not have a separate ZDP Windows service.
+  log_sources:
+  - ZSATunnel\.exe.*\.log
+  - ZSAService\.exe.*\.log
+  - ZSATray\.exe.*\.log
+  - ZSATunnel.*windows.*\.log
+  - ZscalerTunnel.*windows.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - ZDP.*0x00000424
+      - ZDPService.*not.*found
+      - Zdp Service is not registered
+      - ZDP Service is not installed on the machine
+      - ZSAZdp Service stop fail
+      - Failed to open Service.*error.*0x00000424
+      - sc.*query.*ZDPService.*does.*not.*exist
+      sources:
+      - ZSATunnel\.exe.*\.log
+      - ZSAService\.exe.*\.log
+      - ZSATray\.exe.*\.log
+      - ZSATunnel.*windows.*\.log
+      - ZscalerTunnel.*windows.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - 'Repair Zscaler installation (same fix as WIN-001): `C:\Program Files\Zscaler\ZSAInstaller\uninstall.exe` → Repair.'
+  - 'Verify fix: `sc query ZDPService` should show the service registered.'
+  - 'If ZDP is not required for your deployment: this can be deprioritized, but the installer failure pattern indicates a deeper issue that also affects zsawdrv.'
+- id: WIN-003
+  name: Duplicate Npcap Versions / DLL Conflict
+  severity: HIGH
+  category: System
+  description: Multiple Npcap driver versions are installed simultaneously, causing wpcap.dll conflicts. This has been observed to cause ZSATunnel.exe heap corruption crashes (ntdll.dll 0xC0000374) and
+    ZSATrayManager.exe crashes.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - npcap.*1\.\d+.*npcap.*1\.\d+
+      - wpcap\.dll.*conflict
+      - heap.*corrupt
+      - '0xC0000374'
+      - ntdll\.dll.*crash.*zscaler
+      - npcap.*multiple
+      - npcap\.inf.*oem\d+
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - Run the latest Npcap installer (https://npcap.com) to force a single clean version.
+  - 'Verify: `dir C:\Windows\System32\Npcap\*.dll` should show only one version.'
+  - Check Device Manager → Network Adapters for duplicate Npcap entries.
+  - 'If crashes persist after cleanup: uninstall Npcap entirely if not needed, or reinstall Zscaler.'
+- id: WIN-004
+  name: Device Not Domain-Joined (WORKGROUP)
+  severity: HIGH
+  category: System
+  description: The Windows device is in WORKGROUP instead of the corporate domain. This causes Kerberos TGT renewal failures, ZSA re-authentication failures, process signature verification failures, SID
+    mismatches, and missing GPO policies.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - OS Configuration.*Standalone Workstation
+      - Domain:\s+WORKGROUP
+      - Applied Group Policy Objects.*N/A
+      - Group Policy was applied from:\s+N/A
+      - domain.*join.*fail
+      - Kerberos.*TGT.*fail
+      - WinUserUtils\.cpp\(\d+\)
+      - ZSASecurityShared\.cpp\(\d+\)
+      - signature.*verification.*fail
+      - SID did not match with system SID
+      - SID.*mismatch
+      - ZEP.*fail.*user
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - Investigate why the device left the domain — check Event Viewer → System for Netlogon errors and domain trust failures.
+  - 'Re-join the device to the corporate domain: Settings → Accounts → Access work or school → Connect.'
+  - 'After domain re-join: restart Zscaler service to pick up new Kerberos credentials and refresh GPO.'
+  - 'Verify: `systeminfo | findstr Domain` should show the corporate domain, not WORKGROUP.'
+  - 'Verify: `gpresult /r` should show applied GPOs from the domain.'
+- id: WIN-005
+  name: Network Adapter Cycling / ADAPTER_DOWN_ERROR
+  severity: HIGH
+  category: Network
+  description: 'One or more network adapters are rapidly cycling (connect/disconnect), causing ADAPTER_DOWN_ERROR state transitions and ConvertInterfaceLuidToAlias failures. Each cycle triggers Zscaler
+    network change detection, route table recalculation, and temporary service interruption. Common causes: Wi-Fi DBS (Dual Band Simultaneous) adapters switching bands, USB dock Ethernet power management,
+    or unstable drivers.'
+  wide_context: true
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - ADAPTER_DOWN_ERROR
+      - ConvertInterfaceLuidToAlias.*Failed
+      - ConvertInterfaceLuidToAlias.*0x
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+      threshold: 50
+  fixes:
+  - 'IDENTIFY THE ADAPTER: Check the report''s evidence table below to see which IfIndex values are cycling. Cross-reference with `Get-NetAdapter | Select Name, InterfaceIndex, Status` to find the adapter
+    name.'
+  - 'FOR WI-FI DBS ADAPTERS (Qualcomm FastConnect, Intel AX): Device Manager → Wi-Fi adapter → Advanced → set ''Dual Band Simultaneous'' or ''Preferred Band'' to a single band (5GHz recommended). This prevents
+    the DBS virtual adapters from cycling between bands.'
+  - 'FOR USB DOCK/ETHERNET: Device Manager → adapter → Properties → Power Management → uncheck ''Allow the computer to turn this device off to save power''.'
+  - 'SYSTEM-WIDE: Control Panel → Power Options → Change advanced power settings → USB settings → USB selective suspend → Disabled. Also: Wireless Adapter Settings → Maximum Performance.'
+  - 'UPDATE DRIVERS: If using Qualcomm FastConnect 6900, check Lenovo Vantage / Dell Command Update for the latest Wi-Fi driver. Known DBS cycling issues were fixed in driver v2.0.0.1340+.'
+  - 'VERIFY: After fix, `ADAPTER_DOWN_ERROR` and `ConvertInterfaceLuidToAlias Failed` should stop.'
+- id: WIN-006
+  name: SID Mismatch — User/System SID Conflict
+  severity: HIGH
+  category: System
+  description: ZSA detects a SID mismatch between the logged-in user context and the system SID. Typically occurs when the device has fallen off the corporate domain.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - SID did not match with system SID
+      - SID.*mismatch
+      - SID.*did not match
+      - user.*SID.*system.*SID
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - 'Verify domain join status: `systeminfo | findstr Domain` — if WORKGROUP, re-join the domain (see WIN-004).'
+  - 'After fixing domain join: restart all Zscaler services to pick up correct SID context.'
+  - Check Event Viewer → Security for logon/SID-related errors.
+- id: WIN-007
+  name: ZEP Anti-Tamper / Signature Verification Errors
+  severity: MEDIUM
+  category: System
+  description: ZEP service logs persistent errors in WinUserUtils.cpp and ZSASecurityShared.cpp for user context and process signature verification. Consequence of domain trust loss.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - WinUserUtils\.cpp\(\d+\)
+      - ZSASecurityShared\.cpp\(\d+\)
+      - process signature verification
+      - zep_service.*error
+      - anti.tamper.*fail
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - These errors are secondary to domain join loss (WIN-004) or SID mismatch (WIN-006). Fix root cause first.
+  - 'After domain re-join: restart Zscaler services and verify ZEP errors stop.'
+  - 'If errors persist on a domain-joined device: repair the Zscaler installation.'
+- id: WIN-008
+  name: Machine Tunnel Config Missing (Windows)
+  severity: MEDIUM
+  category: Authentication
+  description: The machine tunnel configuration file does not exist on this Windows device, preventing ZPA machine-level pre-authentication.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - machine tunnel.*tunnel config file doesn't exist
+      - machine config doesn't exist
+      - machine.*tunnel.*config.*not.*found
+      - fetchPolicybyToken.*machine.*config.*doesn't exist
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - Deploy the machine tunnel config via MDM (Intune/SCCM) or Zscaler admin portal.
+  - 'If machine tunnel is not required: this finding can be deprioritized.'
+- id: WIN-010
+  name: ZIA WFP Driver Error (DRIVER_ERROR State)
+  severity: CRITICAL
+  category: Disconnect
+  description: The Windows Filtering Platform (WFP) callout driver used by Zscaler hit an error, causing ZIA to transition to DRIVER_ERROR state. During this state all tunneled traffic is interrupted. Typically
+    triggers during network type transitions (e.g. NON_TRUSTED → TRUSTED_VPN) and may cause a protocol downgrade from DTLS v2.0 to v1.0 during recovery.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - DRIVER_ERROR
+      - ZIA state changed.*DRIVER_ERROR
+      - state changed.*From:.*To:.*DRIVER_ERROR
+      - DRIVER_ERROR.*CONNECTING
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - Check Windows Event Viewer → System log for WFP/BFE errors around the same timestamp.
+  - 'Verify Zscaler network drivers: run `driverquery /v | findstr -i zscaler` — look for ZscalerWFPCallout and ZscalerTunDriver.'
+  - Update Zscaler client to latest version — WFP driver crashes are often fixed in newer builds.
+  - 'If recurring during VPN connect/disconnect: review AnyConnect/Zscaler driver load order and check for WFP filter conflicts.'
+  - 'As a workaround: `netsh wfp show state` before and after the error to capture WFP filter state for Zscaler TAC.'
+- id: WIN-011
+  name: Hardware Fingerprint Failure (SMBios Table)
+  severity: MEDIUM
+  category: System
+  description: ZSA cannot read the system's SMBIOS table to generate a hardware fingerprint. This affects device posture evaluation and hardware ID generation, which may cause the device to appear as a
+    different endpoint on each restart. Common on VMs, thin clients, or devices with incomplete BIOS data.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - pSmBiosTable.*null
+      - invalid stringIndex.*stringIndex.*0
+      - pSmBiosTable is null or invalid
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - 'Check BIOS version: Dell Latitude 5450 BIOS updates may fix SMBIOS table exposure. Update via Dell Command Update.'
+  - 'Verify hardware ID stability: in Zscaler admin portal, check if this device has duplicate enrollments.'
+  - 'If running in a VM: ensure SMBIOS data is passed through from the hypervisor.'
+  - May be benign if only stringIndex:0 — ZSA falls back to other hardware identifiers. Escalate to Zscaler TAC if device posture checks are failing.
+- id: WIN-012
+  name: ZSA Encrypted Config / Certificate Store Missing
+  severity: HIGH
+  category: System
+  description: ZSA cannot read its encrypted configuration or certificate store files from disk. This prevents ZPA certificate parsing and may break authentication, enrollment, and policy retrieval. Often
+    caused by incomplete installation, disk corruption, or permissions issues on C:\ProgramData\Zscaler.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - ZSAEncryptedFile::readFromFile.*file open failed
+      - Cannot parse ZPA certificate
+      - Could not move config file does not
+      - getConfigPropertyFromFile.*key not found in ztc
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - 'Check file permissions: `icacls C:\ProgramData\Zscaler` — SYSTEM and Administrators need Full Control.'
+  - 'Verify config files exist: `dir C:\ProgramData\Zscaler\*.ztc` and `dir C:\ProgramData\Zscaler\*.enc*`.'
+  - 'If files are missing: the device likely needs re-enrollment. Uninstall ZSA, delete C:\ProgramData\Zscaler, reinstall, and re-enroll.'
+  - 'If files exist but can''t be read: check for disk errors (`chkdsk C: /f`) or third-party encryption/DLP software blocking access.'
+  - 'For ZPA certificate failure specifically: verify the ZPA SAML IdP configuration in the admin portal and that the device has a valid machine certificate.'
+- id: WIN-013
+  name: Windows Session User Resolution Failure
+  severity: HIGH
+  category: System
+  description: ZSA Service cannot resolve the Windows user session — it's running with Session ID 0 (SYSTEM) and cannot get the logged-in user's username, domain, or SID. This is the root cause of persistent
+    'loginName is empty' status. ZPA authentication and user-based policies cannot function without a user session.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - Failed setting username from sessionId
+      - Failed setting domain from sessionId
+      - createInitialSessionObjects.*could not be initialized
+      - sessionId <= 0.*not creating secondary session
+      - 'Session id: 0.*WTSDisconnected'
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - 'Check if a user is actually logged in: `query user` — if no interactive session exists, ZSA runs in machine-only mode.'
+  - 'If user IS logged in but ZSA can''t see it: restart ZSAService (`sc stop ZSAService & sc start ZSAService`) — the session notification may have been missed.'
+  - 'For devices at the login screen: this is expected. ZSA needs a machine tunnel configuration (WIN-008) to work pre-logon.'
+  - 'If SessionId is always 0: check Windows Terminal Services configuration and ensure the service has ''Interact with desktop'' rights.'
+  - 'On standalone workstations (WORKGROUP): domain-based SSO won''t work. User must authenticate manually via the Zscaler tray app.'
+- id: WIN-014
+  name: ZSA Inter-Service Communication Failure
+  severity: MEDIUM
+  category: System
+  description: ZSA services cannot communicate with each other via Windows Service Control Manager. Error 0x00000426 means the service is not active (SERVICE_NOT_ACTIVE). This typically occurs during startup
+    race conditions when ZSAService tries to send commands to ZSATunnel or ZSAUpm before they've finished starting.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - ControlService failed.*0x00000426
+      - SendUserCommandToService.*ControlService failed
+      - islocalCaptiveMode failed
+      - getTunnelStatusMT failed
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - Usually transient during startup — check if the issue persists after services are fully running.
+  - 'If persistent: check service startup order and dependencies: `sc qc ZSATunnel` should show ZSAService as a dependency.'
+  - 'Verify all Zscaler services are running: `sc query ZSAService & sc query ZSATunnel & sc query ZSAUpm`.'
+  - 'If services are crashing: check Windows Event Viewer → Application log for Zscaler crash entries.'
+  - 'Reinstall ZSA if service registration is broken: uninstall, reboot, reinstall.'
+- id: WIN-015
+  name: RPC Communication Failure (0x800706BA)
+  severity: HIGH
+  category: System
+  description: Windows RPC communication failure detected. Error 0x800706BA ('The RPC server is unavailable') indicates the ZSA service cannot communicate with a required system component or partner service.
+    This commonly occurs when the ZscalerService tries to interact with the ZscalerTunnel or when inter-process communication fails after a service restart.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - '0x800706BA'
+      - RPC server is unavailable
+      - RPC.*communication.*fail
+      - HRESULT.*800706BA
+      - RpcServerUnavailable
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - 'Restart the Zscaler services in order: ZscalerService first, then ZscalerTunnel.'
+  - Check Windows Event Log (System) for service crash events around the same timestamp.
+  - 'Ensure Windows RPC service (RpcSs) is running: `sc query RpcSs`.'
+  - If persistent, check for third-party security software (EDR, AV) blocking named pipe or TCP port 135 communication.
+- id: WIN-016
+  name: ZSA Service Startup Failure (0x426)
+  severity: CRITICAL
+  category: System
+  description: Zscaler service failed to start with error 0x426 ('The service has not been started'). This indicates the ZscalerService or ZscalerTunnel process could not initialize properly. Common causes
+    include corrupted installation, missing dependencies, driver load failures, or resource exhaustion during boot.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - '0x426'
+      - service has not been started
+      - ERROR_SERVICE_NOT_ACTIVE
+      - StartService.*FAILED
+      - Service Control Manager.*Zscaler.*failed to start
+      - SCM.*7000.*Zscaler
+      - SCM.*7009.*Zscaler
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - 'Check Windows Event Log > System > Source: Service Control Manager for detailed failure reason.'
+  - 'Try manual service restart: `net stop ZscalerService && net start ZscalerService`.'
+  - 'Check for driver conflicts: `driverquery /v | findstr -i zscaler` — verify ZscalerTunDriver is loaded.'
+  - 'Repair installation: run the ZSA installer with /repair flag or re-deploy via MDM.'
+- id: WIN-017
+  name: Registry Configuration Missing or Corrupt (0x00000002)
+  severity: HIGH
+  category: System
+  description: Zscaler registry configuration key not found (error 0x00000002 — ERROR_FILE_NOT_FOUND). The ZSA client stores critical configuration in the Windows registry under HKLM\SOFTWARE\Zscaler Inc\.
+    Missing registry keys indicate corrupted installation, failed MDM policy push, or registry permissions issues.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - (?:Registry|RegKey|RegValue).*0x00000002
+      - ERROR_FILE_NOT_FOUND.*Zscaler
+      - HKLM.*Zscaler.*not found
+      - registry.*key.*missing.*Zscaler
+      - GetRegistryValue.*fail
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - Re-deploy the Zscaler client via MDM to restore registry configuration.
+  - 'Check registry manually: `reg query "HKLM\SOFTWARE\Zscaler Inc." /s` — verify CloudName, PolicyToken keys exist.'
+  - If using GPO/Intune for policy delivery, verify the policy template version matches the client version.
+- id: WIN-018
+  name: Code Signing / Signature Verification Failure (0x80096002)
+  severity: HIGH
+  category: System
+  description: Windows code signing verification failed with TRUST_E_NOSIGNATURE or similar errors. Affects Zscaler binary verification during updates or service startup.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - '0x80096002'
+      - TRUST_E_NOSIGNATURE
+      - signature\s+verif(?:y|ication)\s+(?:fail|error)
+      - code\s+signing?\s+(?:fail|error|invalid)
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - Verify the system clock is correct — certificate validation fails with wrong date/time.
+  - Ensure the Zscaler signing certificates and root chain are in the Windows certificate store.
+- id: WIN-019
+  name: Encrypted Configuration File Missing
+  severity: HIGH
+  category: System
+  description: Zscaler could not open its encrypted configuration file. This file stores authentication tokens, policy cache, and enrollment state. A missing or corrupted encrypted config means the client
+    cannot authenticate and must re-enroll, causing extended downtime.
+  log_sources:
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - ZscalerApp.*\.log
+  - ZscalerDaemon.*\.log
+  - \.evtx$
+  - EventLog.*\.csv
+  - event_log.*\.csv
+  - WLAN.*\.csv
+  - NetworkProfile.*\.csv
+  - MDM.*\.csv
+  - gpo-result.*\.log
+  detect:
+    match:
+      any_of:
+      - ZSAEncryptedFile.*readFromFile.*file open failed
+      - ZSAEncryptedFile.*(?:not found|cannot find|open failed)
+      - encrypted.*(?:config|file).*(?:missing|not found|open failed|corrupted)
+      sources:
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerApp.*\.log
+      - ZscalerDaemon.*\.log
+      - \.evtx$
+      - EventLog.*\.csv
+      - event_log.*\.csv
+      - WLAN.*\.csv
+      - NetworkProfile.*\.csv
+      - MDM.*\.csv
+      - gpo-result.*\.log
+  fixes:
+  - Re-enroll the device through the Zscaler portal or MDM push.
+  - 'Check file existence: `dir "%ProgramData%\Zscaler\*.enc"` (Windows) or `ls /Library/Application\ Support/Zscaler/*.enc` (macOS).'
+  - If caused by disk space or permissions, resolve those first before re-enrollment.

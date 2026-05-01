@@ -1,0 +1,90 @@
+# Bypass Sequence Detection Configuration
+# Defines event patterns and chain types for multi-step bypass failure detection
+#
+# This file configures the event pattern matching and chain detection logic
+# in detect_bypass_sequences(). If this file is not found, hardcoded defaults
+# will be used instead, maintaining backward compatibility.
+
+# Global settings
+window_size_seconds: 120    # Default max seconds between related events in a chain
+max_chains: 50              # Maximum chains to return (prevent memory issues)
+
+# Event pattern definitions - each event type has a regex pattern
+# Patterns are Python regex (re module) unless literal: true
+event_patterns:
+  pac_fail:
+    pattern: "WinHttpGetProxyForUrl.*(?:Failed|error)|downloadAndParse.*fail|Pac.*(?:download|fetch).*fail"
+    case_insensitive: true
+    description: "PAC download or parsing failure"
+
+  profile_switch:
+    pattern: "Updating forwarding profile to:"
+    literal: true   # Use literal string match instead of regex
+    description: "Forwarding profile switch event"
+    extract_field: "profile"
+    extract_pattern: "\\((\\w+)\\)"
+
+  bypass_reason:
+    pattern: "bypassReason.*[1-9]"
+    case_insensitive: false
+    description: "Service discovery bypass reason indicator"
+    extract_field: "reason"
+    extract_pattern: "bypassReason[\"\\s:]+([\\d]+)"
+
+  disconnect:
+    pattern: "tunnel.*(?:disconnect|down|lost)|connection.*(?:reset|refused|timed out)"
+    case_insensitive: true
+    description: "Tunnel disconnect or connection loss"
+
+  app_bypass_fail:
+    pattern: "\\[AppBypass\\].*(?:fail|error|disabled)"
+    case_insensitive: true
+    description: "Application bypass failure"
+
+  proxy_fail:
+    pattern: "(?:Set|Apply|Update).*proxy.*(?:fail|error)|INTERNET_PER_CONN.*(?:fail|error)"
+    case_insensitive: true
+    description: "Proxy setting application failure"
+
+  vpn_change:
+    pattern: "VPN.*detected|VPN.*connect|networkType.*changed.*TRUSTED"
+    case_insensitive: true
+    description: "VPN state change or detection"
+
+# Chain type definitions
+# Each chain specifies a trigger event and which follow-up events to look for
+chain_types:
+  pac_fail_chain:
+    trigger: pac_fail
+    severity: HIGH
+    follow_events: [profile_switch, bypass_reason, disconnect, proxy_fail]
+    stop_on: [disconnect]           # Stop extending chain when these events are found
+    max_lookahead: 50               # Look ahead up to N events
+    window_seconds: 120             # Time window override (if omitted, uses global window_size_seconds)
+    min_chain_length: 2             # Minimum steps required to report this chain
+    description: "PAC failure leading to bypass/connectivity loss"
+    trigger_event_desc: "PAC download/parse failure"
+
+  vpn_bypass_chain:
+    trigger: vpn_change
+    severity_default: MEDIUM
+    severity_if_contains:           # Upgrade severity if chain contains these event types
+      HIGH: [disconnect]
+    follow_events: [profile_switch, bypass_reason, pac_fail, disconnect]
+    stop_on: [disconnect]
+    max_lookahead: 50
+    window_seconds: 120
+    min_chain_length: 2
+    description: "VPN state change triggering bypass cascade"
+    trigger_event_desc: "VPN state change detected"
+
+  app_bypass_chain:
+    trigger: app_bypass_fail
+    severity: MEDIUM
+    follow_events: [disconnect, proxy_fail]
+    stop_on: []                     # Don't stop on any event (look through entire window)
+    max_lookahead: 30
+    window_seconds: 60              # Tighter window for app bypass chains
+    min_chain_length: 2
+    description: "Application bypass failure with downstream impact"
+    trigger_event_desc: "App bypass failure"
