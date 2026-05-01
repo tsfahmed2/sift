@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ analyzer_name | default('Sift') }} — {{ report_title | default('Log Analysis Report') }} — {{ generated_at }}</title>
+  {% include '_css.html' %}
+</head>
+<body>
+  <div class="header">
+    <h1>🔍 {{ analyzer_name | default('Sift') }} — {{ report_title | default('Log Analysis Report') }}</h1>
+    <p>{% if product_full_name %}Target product: <strong>{{ product_full_name | escape_html }}</strong> &nbsp;|&nbsp; {% endif %}Generated: {{ generated_at }} &nbsp;|&nbsp; Analysis window: last {{ hours }} hour{{ 's' if hours != 1 else '' }} &nbsp;|&nbsp; v{{ version }}</p>
+  </div>
+  <div class="container">
+    {% block content %}{% endblock %}
+  </div>
+  <div class="footer">
+    {{ analyzer_name | default('Sift') }} v{{ version }}{% if author %} &nbsp;•&nbsp; {{ author | escape_html }}{% endif %} &nbsp;•&nbsp; {{ generated_at }}
+  </div>
+</body>
+</html>

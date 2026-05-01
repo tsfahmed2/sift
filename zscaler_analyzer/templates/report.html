@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="summary-grid">
+  <div class="summary-card">
+    <div class="label">Total Findings</div>
+    <div class="value">{{ stats.total_findings }}</div>
+    <div class="sub">{{ stats.critical_count }} critical, {{ stats.high_count }} high</div>
+  </div>
+  <div class="summary-card">
+    <div class="label">Log Lines Analyzed</div>
+    <div class="value">{{ stats.total_log_lines | format_number }}</div>
+    <div class="sub">{{ stats.total_file_lines | format_number }} file + {{ stats.total_syslog_lines | format_number }} syslog</div>
+  </div>
+  <div class="summary-card">
+    <div class="label">Log Files Found</div>
+    <div class="value">{{ log_files_count }}</div>
+    <div class="sub">{{ found_log_dir | escape_html }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="label">Categories Affected</div>
+    <div class="value">{{ categories_count }}</div>
+    <div class="sub">{{ categories_str | escape_html }}</div>
+  </div>
+</div>
+
+<div class="section">
+  <h2>📋 System Information</h2>
+  <div class="meta-grid">
+    <div class="meta-row"><span class="meta-key">Hostname:</span>        <code>{{ sysinfo.hostname | escape_html }}</code></div>
+    <div class="meta-row"><span class="meta-key">OS Version:</span>     <code>{{ sysinfo.os_name | escape_html }} {{ sysinfo.os_version | escape_html }}</code></div>
+    <div class="meta-row"><span class="meta-key">{{ product_name | default('Product') }} Version:</span> <code>{{ sysinfo.zscaler_ver | escape_html }}</code></div>
+    <div class="meta-row"><span class="meta-key">Analysis Time:</span>   <code>{{ sysinfo.generated_at }}</code></div>
+    <div class="meta-row"><span class="meta-key">Analysis Window:</span> <code>Last {{ hours }} hours</code></div>
+    <div class="meta-row"><span class="meta-key">Log Directory:</span>   <code>{{ found_log_dir | escape_html }}</code></div>
+    <div class="meta-row"><span class="meta-key">Detections Version:</span> <code>v{{ detections_version }}</code></div>
+  </div>
+</div>
+
+{% if errors_html %}
+{{ errors_html | safe }}
+{% endif %}
+
+<div class="section">
+  <h2>🗂️ Log Files Analyzed</h2>
+  <p><strong>Source Coverage:</strong></p>
+  <ul class="log-file-list">
+    {{ coverage_list_html | safe }}
+  </ul>
+  <p><strong>Potential Blind Spots (missing sources):</strong></p>
+  <ul class="log-file-list">
+    {{ missing_cov_html | safe }}
+  </ul>
+  <ul class="log-file-list">
+    {{ log_files_html | safe }}
+  </ul>
+</div>
+
+<div class="section">
+  <h2>🚨 Findings</h2>
+  <div class="sev-summary">
+    {{ sev_summary | safe }}
+  </div>
+  {{ staleness_summary_html | safe }}
+  {% if no_findings_html %}
+  {{ no_findings_html | safe }}
+  {% endif %}
+  {% if cat_overview_html %}
+  <div class="cat-overview-section">
+    <h2>Issue Categories Overview</h2>
+    <div class="cat-overview-grid">
+      {{ cat_overview_html | safe }}
+    </div>
+  </div>
+  {% endif %}
+  {{ findings_html | safe }}
+</div>
+
+{% if interactive_timeline_html %}
+{{ interactive_timeline_html | safe }}
+{% endif %}
+
+{% if global_timeline_html %}
+{{ global_timeline_html | safe }}
+{% endif %}
+
+{% if bypass_intel_html %}
+{{ bypass_intel_html | safe }}
+{% endif %}
+
+{% if trace_analysis_html %}
+{{ trace_analysis_html | safe }}
+{% endif %}
+{% endblock %}
