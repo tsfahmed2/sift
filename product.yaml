@@ -275,15 +275,28 @@ version_detection:
     version_file: "/opt/zscaler/version"
 
 # ── Unified / system log queries ──────────────────────────────────────────────
+# Anything not set here falls back to defaults defined in product_config.py
+# (generic OS-subsystem queries: networking, power, DNS, DHCP, WLAN).
 system_log_queries:
   macos_unified:
+    # Product-specific predicate; combined with generic_predicates below.
     predicate: 'process == "ZscalerTunnel" OR process == "ZscalerService" OR process == "ZscalerApp" OR subsystem CONTAINS "com.zscaler"'
+    # Optional: override the OS-generic predicate list. Omit to use defaults.
+    # generic_predicates:
+    #   - 'subsystem == "com.apple.networkextension"'
+    #   - 'process == "powerd" AND (eventMessage CONTAINS "Sleep" OR eventMessage CONTAINS "Wake")'
   windows_event_log:
+    # Product-specific Application-log providers (appended to the generic ones).
     provider_names:
       - "Zscaler"
       - "ZscalerService"
       - "ZSATunnel"
       - "ZscalerTunnel"
+    # Optional overrides — omit to use defaults from product_config.py.
+    # system_providers: [...]                     # Windows System log filter
+    # application_providers_generic: [...]        # extra Application providers
+    # channels:                                   # extra channels (no provider filter)
+    #   - "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin"
   linux_journal:
     units:
       - "zscaler*"

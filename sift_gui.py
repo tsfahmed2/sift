@@ -754,13 +754,21 @@ class DetectionEditorPanel(tk.Frame):
         _styled_entry(parent, textvariable=self._f_category, width=20).grid(
             row=3, column=1, padx=12, pady=(6, 0), sticky="ew")
 
-        # File (read-only display)
+        # File (read-only display) + per-file version (updated when a
+        # detection is selected so the user can see which file revision
+        # this detection belongs to without opening the Raw YAML tab).
         tk.Label(parent, text="File", font=Theme.FONT_SM, fg=Theme.ACCENT,
                  bg=Theme.BG_CARD).grid(row=4, column=0, **pad)
+        _file_row = tk.Frame(parent, bg=Theme.BG_CARD)
+        _file_row.grid(row=4, column=1, padx=12, pady=(6, 0), sticky="w")
         self._f_file = tk.StringVar()
-        self._f_file_combo = ttk.Combobox(parent, textvariable=self._f_file,
+        self._f_file_combo = ttk.Combobox(_file_row, textvariable=self._f_file,
                                           width=24, state="readonly")
-        self._f_file_combo.grid(row=4, column=1, padx=12, pady=(6, 0), sticky="w")
+        self._f_file_combo.pack(side="left")
+        self._f_file_version = tk.StringVar(value="")
+        tk.Label(_file_row, textvariable=self._f_file_version,
+                 font=Theme.FONT_SM, fg=Theme.FG_DIM,
+                 bg=Theme.BG_CARD).pack(side="left", padx=(8, 0))
 
         # Description
         tk.Label(parent, text="Description", font=Theme.FONT_SM, fg=Theme.ACCENT,
@@ -990,7 +998,14 @@ class DetectionEditorPanel(tk.Frame):
                          "MEDIUM": Theme.MEDIUM, "LOW": Theme.LOW}
             self._det_listbox.itemconfig(i, fg=color_map.get(sev, Theme.FG))
 
-        self._list_count_var.set(f"{len(self._filtered)} of {len(self._all_flat)} detections")
+        # Surface the manifest version alongside the count so the user
+        # can tell at a glance which detection catalog is loaded. Falls
+        # back gracefully when the loaders import was unavailable.
+        _ver = _DETECTIONS_VERSION if _DETECTIONS_VERSION else "?"
+        self._list_count_var.set(
+            f"{len(self._filtered)} of {len(self._all_flat)} detections "
+            f"  ·  manifest v{_ver}"
+        )
 
     # ══════════════════════════════════════════════════════════════════════
     #  Form Interaction
@@ -1006,6 +1021,22 @@ class DetectionEditorPanel(tk.Frame):
         self._selected_idx = idx
         self._populate_form(fname, det)
 
+    @staticmethod
+    def _extract_dsl_patterns(det):
+        """Return the patterns from ``detect.match.any_of`` if present.
+
+        All 187 current detections are DSL-only — the legacy top-level
+        ``patterns:`` field was fully migrated. This helper reads the
+        canonical location.
+        """
+        try:
+            any_of = det.get("detect", {}).get("match", {}).get("any_of", [])
+            if isinstance(any_of, list):
+                return [str(p) for p in any_of]
+        except Exception:
+            pass
+        return []
+
     def _populate_form(self, fname, det):
         self._f_id.set(det.get("id", ""))
         self._f_name.set(det.get("name", ""))
@@ -1013,32 +1044,82 @@ class DetectionEditorPanel(tk.Frame):
         self._f_min_count.set(str(det.get("min_count", 1)))
         self._f_category.set(det.get("category", ""))
         self._f_file.set(fname)
+        # Per-file version next to the File combobox. Falls back to "" when
+        # the manifest has no entry for this file (e.g. a new detection
+        # in a not-yet-tracked YAML).
+        try:
+            _ver = _load_yaml_version(fname)
+        except Exception:
+            _ver = ""
+        self._f_file_version.set(f"v{_ver}" if _ver and _ver != "unknown" else "")
 
         self._f_desc.delete("1.0", "end")
         self._f_desc.insert("1.0", det.get("description", ""))
 
         self._f_patterns.delete("1.0", "end")
-        self._f_patterns.insert("1.0", "\n".join(det.get("patterns", [])))
+        self._f_patterns.insert("1.0", "\n".join(self._extract_dsl_patterns(det)))
 
         self._f_fixes.delete("1.0", "end")
-        self._f_fixes.insert("1.0", "\n".join(det.get("fixes", [])))
+        self._f_fixes.insert("1.0", "\n".join(det.get("fixes", []) or []))
 
-        self._form_status.set("")
+        # Surface a hint when this detection has burst/correlate logic
+        # the simple textarea can't fully represent.
+        detect_block = det.get("detect", {}) or {}
+        non_match_ops = [k for k in detect_block.keys() if k != "match"]
+        if non_match_ops:
+            self._form_status.set(
+                f"ℹ This detection uses {', '.join(non_match_ops)} — "
+                "non-`match` DSL operators are preserved on save but not "
+                "shown here. Edit the YAML directly for those."
+            )
+        else:
+            self._form_status.set("")
         self._pattern_status.set("")
 
     def _collect_form(self) -> dict:
-        """Collect form fields into a detection dict."""
+        """Merge form fields onto the original detection so DSL blocks
+        (``detect.match.sources``, ``detect.match.threshold``, ``enrich``,
+        ``log_sources``, ``platforms``, ``wide_context`` etc.) survive a
+        round-trip through the editor. Patterns from the textarea are
+        written back to ``detect.match.any_of`` — the canonical location
+        — never to the legacy top-level ``patterns:`` field (which is no
+        longer used by any detection).
+        """
+        import copy
         patterns = [p for p in self._f_patterns.get("1.0", "end").strip().split("\n") if p.strip()]
         fixes = [f for f in self._f_fixes.get("1.0", "end").strip().split("\n") if f.strip()]
-        det = {
-            "id": self._f_id.get().strip(),
-            "name": self._f_name.get().strip(),
-            "severity": self._f_severity.get(),
-            "category": self._f_category.get().strip(),
-            "description": self._f_desc.get("1.0", "end").strip(),
-            "patterns": patterns,
-            "fixes": fixes,
-        }
+
+        # Start from a deep copy of the original detection so unmanaged
+        # keys (enrich:, log_sources:, platforms:, wide_context:, etc.)
+        # are preserved verbatim. Fall back to an empty dict for "+ New".
+        if (self._selected_idx is not None
+                and self._selected_idx < len(self._filtered)):
+            _, _, original = self._filtered[self._selected_idx]
+            det = copy.deepcopy(original)
+        else:
+            det = {}
+
+        # Editor-managed top-level fields
+        det["id"] = self._f_id.get().strip()
+        det["name"] = self._f_name.get().strip()
+        det["severity"] = self._f_severity.get()
+        det["category"] = self._f_category.get().strip()
+        det["description"] = self._f_desc.get("1.0", "end").strip()
+        det["fixes"] = fixes
+
+        # Patterns → detect.match.any_of (creating the path if missing).
+        # Preserve threshold, sources, etc. that already live alongside.
+        if patterns:
+            det.setdefault("detect", {})
+            det["detect"].setdefault("match", {})
+            det["detect"]["match"]["any_of"] = patterns
+        elif "detect" in det and "match" in det["detect"]:
+            # User cleared the textarea — drop just the any_of list.
+            det["detect"]["match"].pop("any_of", None)
+
+        # Drop the legacy patterns: field if it ever ended up there.
+        det.pop("patterns", None)
+
         # Only include min_count if > 1 (keeps YAML clean)
         try:
             mc = int(self._f_min_count.get().strip())
@@ -1046,6 +1127,8 @@ class DetectionEditorPanel(tk.Frame):
             mc = 1
         if mc > 1:
             det["min_count"] = mc
+        else:
+            det.pop("min_count", None)
         return det
 
     def _validate_patterns(self):
@@ -1087,17 +1170,22 @@ class DetectionEditorPanel(tk.Frame):
         if not det["name"]:
             self._form_status.set("✗ Name is required")
             return
-        if not det["patterns"]:
-            self._form_status.set("✗ At least one pattern required")
+        # Patterns now live under detect.match.any_of (DSL-native);
+        # accept either that or any other DSL operator (burst, correlate,
+        # unresolved) so detections that don't use match: can still save.
+        any_of = det.get("detect", {}).get("match", {}).get("any_of", [])
+        other_dsl = [k for k in det.get("detect", {}).keys() if k != "match"]
+        if not any_of and not other_dsl:
+            self._form_status.set("✗ At least one pattern (or DSL operator) required")
             return
 
-        # Validate regex
+        # Validate regex on whatever's in detect.match.any_of
         import re
-        for i, pat in enumerate(det["patterns"]):
+        for i, pat in enumerate(any_of):
             try:
                 re.compile(pat)
             except re.error as e:
-                self._form_status.set(f"✗ Pattern {i+1} invalid")
+                self._form_status.set(f"✗ Pattern {i+1} invalid: {e}")
                 return
 
         fname = self._f_file.get()
@@ -1977,16 +2065,28 @@ class SiftApp(tk.Tk):
 
         r1 = tk.Frame(card, bg=Theme.BG_CARD); r1.pack(fill="x")
         _label(r1, "Time window:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        # Value + unit, anchored on the most-recent log event in offline mode.
+        # `hours_var` keeps its name for backward compat and stores the raw
+        # value the user typed; `unit_var` controls how it's converted to
+        # hours when we build the CLI args.
         self.hours_var = tk.StringVar(value="48")
         ttk.Combobox(r1, textvariable=self.hours_var, width=10,
-                     values=["No limit", "6", "12", "24", "48", "72", "168", "720"],
-                     state="readonly").grid(row=0, column=1, sticky="w")
-        _label_sm(r1, "hours").grid(row=0, column=2, sticky="w", padx=(4, 20))
+                     values=["No limit", "30", "60", "120", "300", "1", "2", "5", "10",
+                             "6", "12", "24", "48", "72", "168", "720"],
+                     state="normal").grid(row=0, column=1, sticky="w")
+        self.time_unit_var = tk.StringVar(value="hours")
+        ttk.Combobox(r1, textvariable=self.time_unit_var, width=8,
+                     values=["seconds", "minutes", "hours", "days"],
+                     state="readonly").grid(row=0, column=2, sticky="w", padx=(4, 20))
         _label(r1, "Target OS:").grid(row=0, column=3, sticky="w", padx=(0, 6))
         self.os_var = tk.StringVar(value="auto")
         ttk.Combobox(r1, textvariable=self.os_var, width=10,
                      values=["auto", "macos", "windows", "linux"],
                      state="readonly").grid(row=0, column=4, sticky="w")
+        # Hint clarifies the "from latest event" semantics for offline bundles.
+        _label_sm(card,
+                  "Window is counted back from the latest event in the logs "
+                  "(use 'No limit' to disable).").pack(anchor="w", pady=(2, 0))
 
         # Date/time range (overrides hours when both filled in)
         r1b = tk.Frame(card, bg=Theme.BG_CARD); r1b.pack(fill="x", pady=(4, 0))
@@ -2223,8 +2323,15 @@ class SiftApp(tk.Tk):
     # is dropped from the top once we exceed the cap. The analyzer's
     # full output is always preserved on disk in the *_debug.log file
     # if the user passes --debug-log, so this is purely a UI cap.
-    _LOG_LINE_CAP = 5000
-    _LOG_TRIM_BATCH = 1000  # delete this many at a time when over the cap
+    #
+    # NOTE: macOS Tcl/Tk's Text widget leaks C-side btree memory on
+    # every insert+delete cycle — the freed nodes go to internal pools
+    # and are NEVER returned to the OS. Bounded Python queue + line
+    # cap can't fix this; the only mitigation is to send LESS through
+    # the widget. Hence the per-tag worker-level filter below
+    # (`_GUI_SUPPRESS_RE`) and these tighter caps.
+    _LOG_LINE_CAP = 2000
+    _LOG_TRIM_BATCH = 500   # smaller deletes = smaller btree mutations
 
     def _gui_log(self, text: str, tag: str = "info"):
         self.log_text.configure(state="normal")
@@ -2325,8 +2432,29 @@ class SiftApp(tk.Tk):
             # Still pass --hours as a fallback (analyzer ignores it when --from-date is set)
             cmd.extend(["--hours", "8760"])
         else:
-            h = self.hours_var.get()
-            cmd.extend(["--hours", "8760" if h == "No limit" else h])
+            h_raw = self.hours_var.get().strip()
+            unit = self.time_unit_var.get()
+            if h_raw == "No limit" or h_raw == "":
+                cmd.extend(["--hours", "8760"])
+            else:
+                # Convert value+unit → fractional hours. The CLI accepts
+                # floats; the collector applies the window relative to the
+                # latest event in the bundle.
+                try:
+                    n = float(h_raw)
+                except ValueError:
+                    n = 48.0
+                if unit == "seconds":
+                    hours = n / 3600.0
+                elif unit == "minutes":
+                    hours = n / 60.0
+                elif unit == "days":
+                    hours = n * 24.0
+                else:
+                    hours = n
+                # Format compactly: integer if whole, else 6-decimal float.
+                hours_str = str(int(hours)) if hours == int(hours) else f"{hours:.6f}"
+                cmd.extend(["--hours", hours_str])
 
         ml = self.maxlines_var.get()
         if ml != "No limit":
@@ -2605,17 +2733,37 @@ class SiftApp(tk.Tk):
             # verbose log lines turned into a 21 GB Tk after() queue
             # because each closure pinned a string in memory.
             #
-            # Per-tick DEBUG filter: if verbose mode is on the analyzer
-            # writes one [DEBUG] line per pattern hit per file, which is
-            # tens of thousands of lines on a real run. The full
-            # transcript is already in *_debug.log (the analyzer
-            # always writes that). Routing DEBUG to file-only keeps
-            # the GUI Text widget responsive without losing data.
-            _debug_re = re.compile(r"\[DEBUG\]")
+            # Worker-level filter: drop high-volume diagnostic lines
+            # BEFORE they hit the bounded queue. The full transcript is
+            # always preserved on disk in *_debug.log; this filter only
+            # trims what reaches the live Text widget.
+            #
+            # What gets dropped:
+            #   [DEBUG]      — verbose-mode pattern-hit trace (tens of
+            #                  thousands of lines on a real run)
+            #   [dsl] / [detector]
+            #                — per-detection result lines from the scan
+            #                  phase. Even one per detection × 200
+            #                  detections = enough Tk btree churn to
+            #                  trigger the macOS C-side leak.
+            #   [GUI]        — diagnostic noise from the GUI itself
+            #
+            # Also: when the queue is >50% full we drop EVERYTHING for
+            # the rest of this tick to give the Text widget a chance to
+            # drain instead of accumulating churn.
+            _suppress_re = re.compile(r"\[(?:DEBUG|dsl|detector|GUI)\]")
+            _queue_max = self._log_queue.maxsize or 10000
+            _high_water = _queue_max // 2
             for line in self.proc.stdout:
                 line = line.rstrip("\n\r")
-                if _debug_re.search(line):
-                    # Skip — DEBUG lives in the on-disk debug log only.
+                if _suppress_re.search(line):
+                    # Skip — these live in the on-disk debug log only.
+                    continue
+                # Backpressure: if the queue is more than half full,
+                # the Tk drain is falling behind. Drop further lines
+                # until it catches up.
+                if self._log_queue.qsize() > _high_water:
+                    self._log_dropped += 1
                     continue
                 tag = self._colorize(line)
                 try:
