@@ -1,0 +1,428 @@
+[ARCHITECTURE.md](https://github.com/user-attachments/files/27289428/ARCHITECTURE.md)
+# Sift — Architecture
+
+*Last refreshed: 2026-04-29 — reflects build5 / manifest v2.5.*
+
+Sift is a log-bundle diagnostics engine. You hand it a folder of
+device logs and trace artifacts; it produces a single self-contained
+HTML report that explains what's broken, why, and what state the
+device was in. This document explains how it's built — the pipeline,
+the layers, the file boundaries, and where to plug in new behavior.
+
+If you're new to Sift, skim §1 (mental model) and §3 (one bundle's
+life through the system). If you're extending it, jump to §6
+(extension points). If you're debugging, jump to §7
+(observability and diagnostics).
+
+---
+
+## 1. Mental model
+
+Sift takes a **diagnostic bundle** (a folder of `.log`, `.log.zip`,
+`.evtx`, `.csv`, `.txt`, `.pcap`, `.etl`, `.cab`, `.snapshot`,
+`.diag`, `.logarchive` files) and produces a **forensic HTML report**
+answering three questions:
+
+1. *What's broken?* — flagged via **findings**.
+2. *Why?* — surfaced as **investigations** with cause-effect chains.
+3. *What state was the device in?* — captured in **timelines** and
+   the **network-state snapshot**.
+
+The pipeline is six phases. Each phase is a pure transformation from
+a clearly-typed input to a clearly-typed output:
+
+```
+[ bundle folder ]   ─╮                                                  ┌──────────┐
+                     │                                                  │   HTML   │
+   .log / .log.zip   │ phase 1     phase 2     phase 3     phase 4      │  report  │
+   .evtx (binary)    ┼──> Collect ──> Detect ──> Enrich ──> Correlate ──┼─> Render │
+   .csv (Get-WinEvt) │   (lines+    (DSL       (counters,    (cause-    │          │
+   .txt (DART/PSBlk) │   trace      engine)    stats,        effect     │  +sidecar│
+   .pcap / .etl      │   events)               aggregates)   graph)     │   .js    │
+                     │                                                  │  files   │
+                     ╯                                                  └──────────┘
+```
+
+Each phase has a clean input/output contract. The phase boundaries
+are where you reach for the diagnostic tooling (§7) when something
+goes wrong.
+
+---
+
+## 2. Layers
+
+### 2.1 Parser layer — `trace_parsers.py`, `client_os_parsers.py`, `loaders.py`
+
+The parser layer turns raw bytes into structured events. Sift
+recognizes:
+
+| Format | Parser | Output |
+|---|---|---|
+| `.log` / `.log.zip` / `.snapshot` / `.diag` | `LogCollector` | `(source_path, line)` tuples |
+| `.evtx` (binary Windows event log) | `parse_evtx` (python-evtx; chunk-aware string fallback) | `TraceEvent` objects |
+| `.csv` exported by `Get-WinEvent` | `parse_winevent_csv` | `TraceEvent` |
+| `.txt` Cisco DART export | `parse_evtx_text_export` | `TraceEvent` |
+| `.txt` PowerShell `Name : Value` snapshot | `parse_psblock_text` | `TraceEvent` |
+| `.txt` (other) | falls through to log-line scanner | line tuples |
+| `.pcap` / `.pcapng` / `.cap` | `parse_pcap` (tshark with binary fallback) | `TraceEvent` |
+| `.etl` (Windows ETW) | `parse_etl` | `TraceEvent` |
+| `.cab` (DART archives) | `parse_cab` (extracts and recurses) | mixed |
+| client OS formats | `client_os_parsers` (`parse_plist`, `parse_har`, `parse_ips_or_crash`, `parse_reg`, `parse_wer`, `parse_sysdiagnose`, `parse_dmp`, `parse_nettrace`, `parse_tracev3`) | `TraceEvent` |
+
+**Two universal contracts every parser branch must satisfy:**
+
+1. **Structured + unified output stay in sync.** If a parser branch produces structured fields (`dns_queries`, `tcp_connections`, `tls_handshakes`, non-zero `duration_sec`, populated `trace_start`), it must also populate the unified `result.events` list and `result.provider_counts` dict. The report's "Events" and "Providers" cards read from those unified fields. Parsers that bypass them (the tshark and python-evtx branches did, before 2026-04-29) silently produce reports that show analysis succeeded but events=0.
+
+2. **Empty input must not synthesize fake output.** A 0-byte file or a parse that produced no records must return a clean empty TraceAnalysis. Bridges and summary builders must guard with "if any data, then bridge".
+
+The contract is enforced at runtime via `assert_unified_output_present`
+in `tests/test_trace_parsers.py` — every parser test ends with that
+assertion.
+
+**Content-sniffing dispatcher** (`_parse_txt_dispatch`): `.txt` files
+can be DART exports, PowerShell snapshots, or unrelated text. The
+dispatcher reads the first 8 KB and routes accordingly.
+
+### 2.2 Collection layer — `collectors.py`, `decoders.py`
+
+`LogCollector` walks the bundle folder, applies file-type sniffing
+plus decompression, and produces `(source_path, line)` tuples in
+`self.lines`. Knows about:
+
+- Compressed log archives (`.log.zip`, `_log.zip`) — streamed via `io.TextIOWrapper`, no whole-archive materialization.
+- macOS `.logarchive` bundles.
+- SQLite databases (decoded with column-to-text formatting).
+- Common syslog rotation patterns.
+- Time-window filtering (`--hours N`, `--time-start`, `--time-end`).
+
+**Dedupe.** Two layers prevent the same content from being processed
+twice:
+
+1. *Realpath dedupe* — catches symlinks pointing at the same file.
+2. *Content-key dedupe* — `(basename, size, int(mtime))` catches sibling-directory copies (`X/` and `X copy/`) that realpath can't see, because they're physically distinct files with identical contents.
+
+The content-key dedupe was added 2026-04-29 after a field bundle
+showed identical `ZSATunnel*.log.zip` archives being parsed twice —
+44 sibling copies were being skipped on a real bundle after the fix.
+
+**Output is a flat list of `(source, line)` tuples regardless of input
+format.** The detection layer doesn't know whether a line came from a
+compressed `.log.zip` or a flat `.txt`.
+
+### 2.3 Detection layer — `analysis.py` + `detection_dsl/`
+
+All 187 current detections use the DSL engine. The legacy regex-
+scanner path was removed once migration was complete; the validator
+now requires every detection to have a `detect:` block.
+
+**The DSL engine** (`detection_dsl/engine.py`) provides four operators
+under `detect:`:
+
+| Operator | Purpose |
+|---|---|
+| `match` | Regex over events with optional source filter, capture extraction, where-predicate. Used by every modern detection. |
+| `burst` | Sliding-window threshold check, with optional `dedupe_within`, `group_by`. |
+| `correlate` | Cartesian join of `left` and `right` matches via `where:` + `within:` (with cardinality guardrail). |
+| `unresolved` | Trigger pattern with no matching recovery pattern within window. |
+
+**Plus six `enrich:` post-processing operators** (counters, extract_first,
+aggregate, state_machine, collect_unique, rate, stats) that turn raw
+matches into the structured "this fired N times across these
+providers, peaking at this minute" panels in the report.
+
+**Where-clause language** (`detection_dsl/expression.py`): a tiny
+pure-expression language. Operators: comparison, logical, arithmetic,
+`in` / `not in`, `matches /regex/`. Literals: int, float, string,
+duration, list. Field references via dotted paths (`left.iface`,
+`right.metric`). Recursive-descent parser, no external deps.
+
+**Schema validator + linter** (`detection_dsl/schema.py` +
+`__main__.py`): 30+ specific error codes (DSL000–DSL104) with
+column-precise locations. Available as
+`python -m zscaler_analyzer.detection_dsl <file>` with `--json`,
+`--quiet`, `--strict` flags.
+
+**Performance envelope.** The scanner extracts a literal-substring
+anchor from each pattern and uses it as a fast `in` check before
+running the full regex. On real Zscaler logs this eliminates 95-99%
+of regex evaluations. Patterns that lead with a strong literal anchor
+(`isUdpEchoServerUpImpl: Connection failed`) are 5–10× faster than
+patterns without one.
+
+### 2.4 Finding shape — `findings.py::Finding`
+
+```
+Finding
+├── id, name, severity, category, description, fixes  (from detection YAML)
+├── matched_lines: List[(source_path, line)]
+├── _source_lines: Dict[source, List[line]]    # for evidence_window context
+├── timeline: IssueTimeline                     # parsed timestamps
+├── evidence: Dict                              # YAML evidence block
+├── verification: Dict                          # YAML verification commands
+├── _dsl_enrich_data: Dict                      # DSL engine output (counters, stats, ...)
+└── methods:
+    ├── evidence_window()                       # cluster-aware time-windowed lines
+    ├── evidence_html()                         # related findings + cross-source snippets
+    ├── verification_html()                     # platform-specific cmd panels
+    └── *_summary_html()                        # legacy Python extractor outputs
+```
+
+`evidence_window(window_seconds=N, max_lines=M)` is the canonical way
+to pull surrounding context for a finding's matches; the report uses
+it both for inline evidence panels and the lazy-loaded "Browse
+evidence" side panel.
+
+### 2.5 Correlation layer — `analysis.py::RootCauseCorrelator`
+
+Given a list of `Finding` objects, builds a directed graph where
+edges are loaded from `detections/cause_effects.yaml` (e.g.
+`[ZIA-009, ZIA-003]` means ZIA-009 plausibly causes ZIA-003). The
+correlator:
+
+1. Marks findings whose **all** incoming edges have firing causes as **secondary** (effect of something else).
+2. Marks findings with no firing causes as **root_cause** candidates.
+3. CRITICAL-severity findings are always promoted to root-cause status regardless of edges.
+
+Output is two sets: `root_causes` and `secondary_ids`, both passed to
+the renderer for the **Investigations** section. The graph is acyclic
+— the validator rejects cycles.
+
+### 2.6 Renderer layer — `timeline_report.py`, `network_state_summary.py`, `reporters_trace.py`, `master_timeline.py`
+
+The unified report generator (`generate_unified_report`) assembles:
+
+| Section | Source | What it shows |
+|---|---|---|
+| Header + meta | `sysinfo` | Hostname, OS, ZCC version, capture window |
+| Top stats | `Statistics` | Highest-severity finding count + total |
+| Investigations | `RootCauseCorrelator` + custom extractors | Narrative cards: cause → effect chain, evidence, fixes |
+| Network state snapshot | `network_state_summary.collect_network_state` | Per-interface cards, routing table preview, WLAN profiles, state-change timeline, WFP block summary |
+| Findings list | `Finding` objects, severity-sorted | One card per finding: severity badge, hits, time range, fixes, evidence panels, DSL enrichment |
+| State timeline | `ConnectivityTimeline` | SVG horizontal bars per Sift component |
+| Master event timeline | `master_timeline.render_master_timeline` | Chronological merge of trace events + finding-matched lines + state changes (capped at 2000 rows with smart sampling) |
+| Forensic event timeline | `reporters_trace._build_event_timeline_html` | Searchable / filterable / categorized table of every parsed trace event (capped at 3000 rows per trace file) |
+| Trace analyses | `reporters_trace._build_trace_analysis_html` | Per-trace summaries with provider/event-id breakdowns |
+| Tier-3 evidence browser | `evidence_window` payloads | Side-pane that opens when a finding's "Browse evidence" button is clicked: time-windowed log lines, cluster-aware |
+
+**Sidecar offload.** Heavy embedded blocks — the per-trace forensic
+event tables and the raw-log-samples JSON payload — move to sibling
+`.js` files alongside the HTML. The main report holds a placeholder
+"Load …" button per heavy block; clicking the button injects the
+sidecar via `<script>` tag, which populates the placeholder DOM.
+
+This was added 2026-04-29 after a 100 MB report was traced to three
+single tables (40 MB + 13 MB + 13 MB) of trace events. Same bundle now
+produces a 5-10 MB main report plus 5-15 sidecar `.js` files.
+Threshold is 256 KB — anything below stays inline.
+
+`<script>`-tag injection (not `fetch()`) is used so the loader works
+on `file://` URLs in every browser; `fetch()` is blocked from
+`file://` in Chrome by default.
+
+---
+
+## 3. One bundle's life through the system
+
+```
+1. CLI parses --analyze-dir /path/to/bundle           (cli.py)
+   └── --target-os macos, --output report.html
+
+2. LogCollector walks the folder                       (collectors.py)
+   ├── 28 .log files          → 350,000 (source, line) tuples
+   ├── 3 .evtx files          → trace events
+   ├── 5 .csv (Get-WinEvent)  → trace events (auto-detected via header)
+   └── 12 .txt PowerShell     → trace events (psblock parser)
+
+3. Enterprise auto-detection                           (enterprise_config.py)
+   ├── auto_detect_cloud_instance      → "zscalerthree"
+   ├── auto_detect_pac_urls            → 4 PAC URLs
+   ├── auto_extract_pac_content        → bypass / always-proxy / proxy targets
+   ├── auto_extract_forwarding_profiles → 73 profile snapshots
+   └── populates EnterpriseConfig singleton
+
+4. ISSUE_DEFINITIONS loaded from detections/*.yaml     (loaders.py)
+   ├── 187 detections (all DSL)
+   └── log_sources auto-expanded via categories.yaml
+
+5. IssueDetector.detect()                              (analysis.py)
+   ├── DSL engine scans 187 detections
+   │   - literal-anchor prefilter eliminates 95-99% of regex evaluations
+   │   - matches go through enrich: counters, aggregates, state_machine
+   ├── trace findings bridged from deep_analysis.py
+   └── output: Finding objects with hits + matched_lines + enrich data
+
+6. RootCauseCorrelator                                  (analysis.py)
+   ├── 280+ cause-effect edges loaded
+   ├── findings classified into root_causes + secondary_ids
+   └── CRITICAL findings promoted to root-cause regardless of edges
+
+7. generate_unified_report                              (timeline_report.py)
+   ├── connectivity-timeline built from Sift state-change events
+   ├── trace-analysis HTML built from per-trace TraceAnalysis objects
+   ├── network-state snapshot built from PowerShell + EVTX-CSV traces
+   ├── master-timeline interleaved (capped at 2000 rows)
+   ├── findings rendered with severity / category / cause-effect badges
+   ├── evidence-windows pre-computed for CRITICAL/HIGH findings
+   └── _offload_to_sidecars() moves heavy blocks to .js sidecars
+
+8. Output                                               (filesystem)
+   └── report_<bundle>.html + report_<bundle>_te_*.js + _events.js + _raws.js
+```
+
+A typical bundle takes 1–10 minutes depending on size. The diagnostic
+tracing (§7) gives you a phase-by-phase breakdown of where the time
+went.
+
+---
+
+## 4. Configuration
+
+Sift is product-agnostic. All product-specific knowledge lives in two
+files:
+
+### `product.yaml`
+
+The single source of truth for product settings. Loaded once at
+startup and cached via `product_config.py`. Defines:
+
+- `analyzer_name`, `product_name`, `app_id` — branding, surfaced in UI strings
+- Log file patterns (per-OS lists of glob-style paths)
+- Process names (used by RSS-watchdog and storm thresholds)
+- Categories used for log_sources auto-expansion
+- Storm thresholds (per-detection minimum-count overrides)
+- Traffic identification keywords
+- `skip_substrings` — substrings that exclude lines from detection scanning (forwarding-profile JSON dumps, "Printing sanitized config:", etc.)
+- `limits` — `max_lines_per_source` for the per-source-line-index deque cap
+
+### `categories.yaml`
+
+Maps detection categories to their canonical log-source patterns. A
+detection with `category: Network` automatically pulls in Zscaler
+logs + PowerShell snapshots + EVTX-CSV + Cisco DART without each rule
+re-listing them. Categories also drive UI grouping in the report.
+
+### `enterprise_config.py` (runtime auto-detection)
+
+For settings that vary per-deployment (cloud instance, VPN domains,
+AD domain, PAC URLs, forwarding profiles), Sift auto-detects from log
+content rather than requiring config. The auto-detection helpers are
+fully tested in `tests/test_enterprise_config.py`.
+
+---
+
+## 5. Process model
+
+```
+┌───────────────────────────────┐         ┌───────────────────────────────┐
+│  GUI process (sift_gui.py)    │  ────►  │  Analyzer subprocess          │
+│  - Tk main loop               │  spawn  │  (sift_gui --cli or python -m │
+│  - bounded log queue          │         │   zscaler_analyzer)           │
+│  - drains analyzer stdout     │  stdout │  - log collection             │
+│  - renders log to Text widget │  ◄────  │  - detection                  │
+│  - shows progress + buttons   │         │  - report rendering           │
+└───────────────────────────────┘         └───────────────────────────────┘
+           │                                          │
+           │                                          │
+           ▼ (if "Memory/perf trace" enabled)         ▼ (always when enabled)
+┌───────────────────────────────┐         ┌───────────────────────────────┐
+│  GUI diagnostic.py tracer     │         │  Analyzer diagnostic.py tracer│
+│  - phase_log.txt              │         │  - phase_log.txt              │
+│  - rss_timeline.csv           │         │  - rss_timeline.csv           │
+│  - tracemalloc_top.txt        │         │  - tracemalloc_top.txt        │
+│  - source_stats.csv (n/a)     │         │  - source_stats.csv           │
+│  - rss_timeline.html          │         │  - rss_timeline.html          │
+└───────────────────────────────┘         └───────────────────────────────┘
+   <output>_diagnostic_gui/                    <output>_diagnostic/
+```
+
+The GUI and the analyzer are separate processes. The GUI invokes the
+analyzer via `subprocess.Popen` and streams its stdout into a bounded
+queue (`maxsize=10000`) which the Tk main loop drains every 80 ms onto
+the Text widget. The bounded queue caps memory pressure under verbose
+stdout flood; the Text widget is also capped at 5000 lines.
+
+When the user toggles the "Memory/perf trace" checkbox, *both*
+processes get instrumented — the analyzer via the existing
+`--diagnostic` flag, the GUI via the same `diagnostic.py` module
+loaded into the GUI process. Output goes to two sibling folders next
+to the report.
+
+---
+
+## 6. Extension points
+
+Adding behavior without touching Python:
+
+| What you want to add | Where |
+|---|---|
+| A new detection rule | `detections/<file>.yaml`. See `detections/AUTHORING_GUIDE.md`. |
+| A cause-effect edge | `detections/cause_effects.yaml`. |
+| A new product (retarget Sift) | New `product.yaml`. Optionally new detection YAMLs. The engine is product-agnostic. |
+| A category-to-log-source mapping | `detections/categories.yaml`. |
+| A trace-event enrichment (provider+EventID → human description) | `detections/trace_events.yaml`. |
+| A trace-derived finding (pcap/ETL/WFP) | `detections/trace_detections.yaml`. |
+| A bypass sequence | `detections/bypass_sequences.yaml`. |
+| Custom platform-specific fix recommendation ordering | `--target-os` flag picks an OS; fixes are filtered/ordered. No code change needed. |
+
+Adding behavior that *does* require Python:
+
+| What you want to add | Where |
+|---|---|
+| A new file format parser | `trace_parsers.py` or `client_os_parsers.py`. Add a `parse_<ext>` function returning a TraceAnalysis. Wire into `_EXT_PARSERS`. End each branch with the unified-output bridge. |
+| A new DSL operator | `detection_dsl/engine.py`. Schema-validate in `detection_dsl/schema.py`. |
+| A new `enrich:` operator | Same module. |
+| A new finding extractor (custom Python) | Register in `extractor_registry.py`. Output goes into the finding card via `*_summary_html` methods. |
+| A new report section | `timeline_report.py::generate_unified_report` orchestrates section ordering. |
+
+Whatever you add should pass the three quality gates: DSL validator,
+pattern lint, and behavioral tests. See
+`detections/AUTHORING_GUIDE.md` § "Quality gates".
+
+---
+
+## 7. Observability and diagnostics
+
+When something goes wrong (slow run, memory event, "Not Responding"
+freeze), Sift's `--diagnostic <prefix>` flag turns on the tracing
+infrastructure. It writes four artifacts plus a self-contained HTML
+chart:
+
+| Artifact | What it tells you |
+|---|---|
+| `phase_log.txt` | Phase boundaries with RSS at each one. The last entry tells you where the analyzer is stuck if it freezes. |
+| `tracemalloc_top.txt` | Top-10 Python allocators per phase + periodic snapshots every 15 s + extra snapshots whenever RSS climbs ≥100 MB since the last one. Look for low-block-count + high-MB allocations (e.g. "5 blocks / 96 MB" — that's one giant string, almost always a regex compile, JSON load, or `"\n".join(huge_list)`). |
+| `rss_timeline.csv` | RSS sampled every second. Plot to see linear growth (per-line accumulation) vs step jumps (single big alloc). |
+| `source_stats.csv` | Per-source line / byte counts. Sort by line_count to see which files dominate. Spot two sibling directories with the same files (e.g. `X/` and `X copy/`) — that's a content-dedupe miss. |
+| `rss_timeline.html` | Self-contained chart of the RSS timeline with phase boundaries marked. |
+| `summary.txt` | Peak RSS, peak phase, runtime, verdict guidance. |
+
+The GUI exposes the same flag via the "Memory/perf trace" checkbox
+(see §5 — instruments both processes).
+
+The periodic and RSS-jump tracemalloc snapshots were added 2026-04-29
+after a Steve Nahra investigation showed the GUI's tracer was only
+capturing snapshots at named phase boundaries. Between phases the RSS
+climbed from 236 MB to 7.9 GB — invisible to tracemalloc. The
+periodic snapshots fill the gap.
+
+---
+
+## 8. What changed (recent)
+
+- **2026-04-29**: Sidecar offload for HTML reports (handles 100 MB → 5 MB main reports). GUI memory tracing wired through the existing diagnostic checkbox. Periodic + RSS-jump tracemalloc snapshots added to `diagnostic.py`. ZIA-009 + ZIA-010 detections shipped (echo-timeout-storm + aggressive forwarding-profile-config). VPN-004 patched (six over-broad patterns removed). Parser bridges for tshark and python-evtx code paths fixed the "0 events" bug class. `tools/audit_detection_patterns.py` lint added. `tests/test_trace_parsers.py` added with universal `assert_unified_output_present` contract. Detection Editor rewritten DSL-native (was reading the obsolete legacy `patterns:` field).
+
+- **2026-04-28**: PAC scanner runaway guard (`_MAX_PAC_BODY_LINES=50000` + multi-line end heuristic). Content-key dedupe in collectors. Streaming zip decompression. CSC-011/012/013 detections added (DPD failure, tunnel-termination storm, generalized reconnect storm). 6 macOS-specific detections added (MAC-040..045). Multiple false-positive sweeps documented in `AUDIT_DETECTIONS.md`.
+
+- **Pre-2026-04-28**: Migration to DSL engine completed (legacy `patterns:` field retired). Detection Editor introduced. Network-state snapshot (NET-030..039). `categories.yaml` introduced.
+
+---
+
+## See also
+
+- `HANDOFF.md` — current state, recent additions, open items, closed case files.
+- `detections/AUTHORING_GUIDE.md` — how to write a new detection.
+- `detections/README.md` — per-file detection map and DSL schema reference.
+- `DSL_DESIGN.md` — full grammar of the DSL.
+- `QUICK_START_TESTS.md` — running the test suite.
+- `AUDIT_DETECTIONS.md` — detection-quality changelog.
+- `CLAUDE.md` — behavioral guidelines for LLM-assisted work in this repo.
