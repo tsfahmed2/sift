@@ -114,6 +114,20 @@
   - Re-push the client certificate via MDM (Jamf/Intune) if it has expired.
   - 'Ensure the Zscaler root CA is trusted: macOS System keychain / Windows Trusted Root store / Linux ca-certificates (`update-ca-certificates`)'
   - Check TLS inspection policy — ensure Zscaler's CA cert is in the system trust store.
+  enrich:
+    aggregate:
+      # Cert errors usually carry a numeric error code (X509, OpenSSL,
+      # Windows CryptoAPI). Aggregating shows whether 154 hits are 154
+      # different errors (broad cert-store rot) or 1 error happening
+      # 154 times (one bad cert).
+      error_codes:
+        match:
+          pattern: '(?:cert|certificate|x509|TLS)[^\n]*?(?:error|code|status)[^0-9]*?(0x[0-9a-fA-F]+|-?\d{3,5})'
+          extract:
+            code: 1
+        group_by: [code]
+        as: count
+        top: 10
 - id: AUTH-004
   name: Clock Skew / Token Time Validation Failure
   severity: HIGH

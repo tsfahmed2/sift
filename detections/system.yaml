@@ -59,7 +59,9 @@
     match:
       any_of:
       - systemd-resolved.*stub
-      - 127\.0\.0\.53.*dns
+      # `127.0.0.53` is the systemd-resolved stub; needs a 4+ char letter
+      # context to qualify for the literal-anchor prefilter.
+      - 127\.0\.0\.53.*(?:nameserver|DNSStubListener|resolved)
       - NetworkManager.*dns.*override
       - resolvconf.*overwritten
       - /etc/resolv\.conf.*changed
@@ -720,3 +722,192 @@
   - If during an upgrade or planned maintenance window, this is expected behavior.
   - If unexpected, check MDM/SCCM task sequences and system event logs for what triggered the stop.
   - SIGTERM (15) = clean shutdown request; SIGKILL (9) = forced kill; SIGSEGV (11) = crash.
+- id: SYS-019
+  name: Clean System Shutdown Detected
+  severity: LOW
+  category: System
+  platforms: [macos, windows, linux]
+  description: >
+    The OS issued a clean shutdown (or restart) notification and ZCC's service stopped in response.
+    Disconnect events (DISC-001), tunnel teardowns (TUNNEL-001), and sleep/wake findings (SLEEP-001)
+    that appear at the end of this log session are expected side effects of the shutdown sequence —
+    not independent connectivity failures. This detection exists solely to distinguish planned
+    shutdown-caused disconnects from real connectivity problems.
+
+    SHUTDOWN vs SLEEP distinction: A shutdown permanently terminates the session — ZCC does not
+    reconnect within the same log capture. A sleep event (SLEEP-001) is followed by a system wake
+    and ZCC reconnect, typically within seconds to minutes. If SLEEP-001 also fired, check whether
+    a wake/reconnect follows. If only SYS-019 fires with no subsequent reconnect, the machine was
+    turned off.
+  wide_context: false
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - system\.log
+  - unified_log.*\.txt
+  detect:
+    match:
+      any_of:
+      # macOS IOKit shutdown notification — distinct from systemWillSleep
+      - systemWillShutdown
+      - willShutdown
+      - 'com\.apple\.system\.login\.shutdown'
+      # macOS ZCC-specific shutdown log lines
+      - 'ZSA.*shutdown notification'
+      - 'Received.*shutdown.*notification'
+      - 'system.*going.*down.*(?:halt|reboot|shutdown)'
+      # Windows OS shutdown markers
+      - 'Windows is shutting down'
+      - 'System shutdown has been initiated'
+      - 'The system is shutting down'
+      # Windows ZCC service shutdown via SCM
+      - 'ZscalerService.*SERVICE_CONTROL_SHUTDOWN'
+      - 'Received SERVICE_CONTROL_SHUTDOWN'
+      - 'SERVICE_CONTROL_STOP.*shutdown'
+      # Windows Event Log via EVTX (User32 Event ID 1074 = initiated shutdown)
+      - 'EventID.*1074.*(?:shutdown|restart)'
+      - 'User32.*1074'
+      # Linux ZCC clean stop
+      - 'zdaemon.*received.*SIGTERM.*shutdown'
+      - 'Received SIGTERM.*clean shutdown'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - ZscalerDaemon.*\.log
+      - zdaemon.*\.log
+      - system\.log
+      - unified_log.*\.txt
+      - .*\.evtx
+      - event.*\.log
+  fixes:
+  - This is informational — no action required. Clean shutdowns are expected.
+  - If DISC-001 or TUNNEL-001 appear alongside this finding, they are secondary effects of the
+    shutdown and should not be treated as connectivity problems.
+  - If SLEEP-001 also fired but no wake/reconnect follows in the log, the "sleep" event was
+    actually the prelude to a shutdown (some systems issue sleep then shutdown notifications
+    sequentially). SYS-019 takes precedence in that case.
+
+- id: SYS-020
+  name: System Clock Step or NTP Correction
+  severity: MEDIUM
+  category: System
+  platforms:
+  - macos
+  - windows
+  - linux
+  description: 'The OS time service applied a clock step or NTP correction larger than ~30 seconds. Effects: (1) JWT, OAuth, and certificate validation can fail until the clock settles — explains "phantom" auth failures whose root cause is clock skew, not credentials; (2) log timestamps across files diverge from the correction point — correlation by timestamp becomes unreliable until both halves of the capture are re-anchored.
+
+    macOS logs steps through the `timed` subsystem and `system.log`; Windows logs them as EventID 37 from `W32Time`; Linux logs them through `chronyd` / `systemd-timesyncd`.
+
+    '
+  log_sources:
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  - .*\.evtx
+  - .*time.*\.log
+  detect:
+    match:
+      any_of:
+      - 'timed.*(?:step|stepped|adjusted).*\d+\.\d+\s*(?:seconds|s)'
+      - timed.*clock corrected
+      - 'IOPMrootDomain.*time of day.*set'
+      - 'W32Time.*EventID:?\s*37\b'
+      - 'W32Time.*time service.*(?:correct|set|step)'
+      - chronyd.*System clock was stepped
+      - 'systemd-timesyncd.*adjust.*[+-]\d'
+      sources:
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+      - .*\.evtx
+      - .*time.*\.log
+  fixes:
+  - 'IF AUTH-001 / AUTH-002 / certificate-validation failures fired near this event: the failures are almost certainly clock-skew driven, not credential / cert issues. The user typically does not need to do anything — the next request after the correction will succeed.'
+  - 'IF FREQUENT (>1/day): the local clock drift is excessive. Check the NTP / time-sync configuration — the device may be pointing at an unreachable server or have its time service disabled.'
+  - 'LOG CORRELATION: timestamps before vs after a step are not directly comparable. When investigating an incident that spans a clock step, anchor each half to events around the step (sleep/wake, reboot) rather than absolute time.'
+
+- id: SYS-021
+  name: MDM Configuration Profile Pushed Mid-Session
+  severity: MEDIUM
+  category: System
+  platforms:
+  - macos
+  - windows
+  description: 'The MDM client (`mdmclient` on macOS, Intune / Configuration Manager on Windows) installed or updated a configuration profile during the active session. If the profile carries proxy / PAC / forwarding-profile / certificate-trust settings, ZCC behavior may change immediately — including a PAC reload (BYP-008) or a trusted-network re-evaluation (NET-046). This is the most common cause of "bypass behavior changed mid-call" reports where neither the user nor the network changed anything.
+
+    Timeline anchor: surfaces the moment a policy push occurred. Pair with BYP-008 (PAC reload), NET-046 (TND switch), and any DISC-001 / TUNNEL-002 events in the same window.
+
+    '
+  log_sources:
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  - .*\.evtx
+  - mdmclient.*\.log
+  detect:
+    match:
+      any_of:
+      - 'mdmclient.*(?:profile-install|InstallProfile|profile installed|profile updated)'
+      - 'mdmclient.*command.*(?:InstallProfile|RemoveProfile)'
+      - profiles -I.*\.mobileconfig
+      - 'Intune.*policy.*(?:applied|received|installed)'
+      - 'IntuneManagementExtension.*Policy.*(?:applied|received)'
+      - DeviceManagement-Enterprise-Diagnostics-Provider
+      - ConfigMgr.*policy.*(?:received|applied)
+      sources:
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+      - .*\.evtx
+      - mdmclient.*\.log
+  fixes:
+  - Informational — MDM check-ins are expected at the configured interval (typically every 8 h on macOS, every 8–24 h on Windows / Intune) and on explicit policy publishes.
+  - 'IF A NEW PAC OR PROXY SETTING WAS PUSHED MID-CALL: this is the most likely cause of any subsequent BYP-008 (PAC reload) or change in routing behavior. Coordinate with the MDM admin to schedule policy publishes outside business hours.'
+  - 'IF FREQUENT (>3/day): the MDM may be in a check-in loop. Check the device''s enrollment health from the MDM console.'
+
+- id: TRAY-001
+  name: ZCC Tray UI Not Available at Service Startup
+  severity: MEDIUM
+  category: Bad UX
+  platforms:
+  - macos
+  - windows
+  description: 'ZSAService logs `TMS:: Could not find tray PID to monitor for, Try again after a second` repeatedly during the seconds after startup or login. The service daemon is up but the tray UI process is not yet running, so the daemon retries every ~1s until the tray finally appears. For 5–15 s after every login, the user sees no Zscaler menubar / system-tray icon, can''t interact with ZCC, and (depending on workflow) may not see the prompt to authenticate.
+
+    This is a startup race between launchd / Login Items and the tray binary. It resolves itself but the gap is user-visible at every login or wake-from-shutdown. Threshold of 3+ retries inside 30 s separates the normal one-shot from a sustained race.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSAService.*\.log
+  - ZscalerService.*\.log
+  - com\.zscaler\.UPMServiceController.*\.log
+  - ZSATrayManager.*\.log
+  - ZSATrayHelper.*\.log
+  detect:
+    burst:
+      match:
+        any_of:
+        # macOS — daemon retries finding the user-session tray PID
+        - 'TMS:: Could not find tray PID to monitor for'
+        # Windows — TrayManager can't get a token to impersonate the
+        # logged-on user (session is not user-mappable yet). Same UX
+        # class: tray UI not visible at startup.
+        - 'WTSQueryUserToken failed; error:\s*0x[0-9A-Fa-f]+'
+        - 'impersonateLoggedOnUser\(\) failed'
+        sources:
+        - ZSAService.*\.log
+        - ZscalerService.*\.log
+        - com\.zscaler\.UPMServiceController.*\.log
+        - ZSATrayManager.*\.log
+        - ZSATrayHelper.*\.log
+      threshold: 3
+      window: 30s
+  fixes:
+  - 'IF FIRING ONLY AT BOOT/LOGIN: this is the prelogin/login race. ZSAService starts via launchd before the user-session tray has been launched. Check that the Zscaler tray Login Item is enabled (System Settings → General → Login Items) and that the Zscaler app is in the Allowed list for the user session.'
+  - 'IF FIRING MID-SESSION (away from boot/login): the tray was crashed or force-quit. Check Console.app / Crash Reports for `Zscaler` (the tray binary) around the start of the burst window.'
+  - 'macOS RECOVERY: re-launch the tray with `open -a /Applications/Zscaler/Zscaler.app` (or whatever path matches the install). If this resolves it, the tray binary was simply not running.'
+  - 'USER IMPACT: while the daemon-tray bridge is broken the user has no menubar icon, no status, no manual sign-in button. Background tunneling continues, but the user perceives "Zscaler is not running".'

@@ -1,0 +1,610 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# har.yaml — Browser HAR (HTTP Archive) detections
+#
+# These detections fire on [HAR] lines emitted by _decode_har_file() in
+# collectors.py when the user drops a browser DevTools capture into Sift.
+#
+# Pattern targets:
+#   [HAR] FILE …           — file header (summary stats)
+#   [HAR] SUMMARY …        — status bucket + timing aggregate
+#   [HAR] DOMAIN_ERRORS …  — domains with error responses
+#   [HAR] SLOW_REQ …       — individual slow requests
+#   [HAR] SLOW_DIGEST …    — slow-request count banner
+#   [HAR] PAGE …           — page-level load timing
+#   Per-entry lines        — one per HTTP transaction with all tags
+#
+# log_sources for all detections: ".*\\.har" so the engine only fires on
+# lines originating from HAR files.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── TLS / SSL errors ──────────────────────────────────────────────────────────
+
+- id: HAR-001
+  name: "TLS SNI Mismatch — ZIA SSL Inspection (Browser)"
+  severity: HIGH
+  category: ZIA
+  description: >-
+    The browser received ERR_SSL_UNRECOGNIZED_NAME_ALERT, indicating that the
+    TLS server (typically a Zscaler Intermediate CA during SSL inspection) sent
+    a "handshake failure" because the SNI hostname in the ClientHello did not
+    match any certificate it serves. This most commonly means the ZIA SSL
+    inspection policy intercepts the destination but the ZIA tenant is missing
+    or has a misconfigured SSL certificate bypass rule for that segment. On ZPA
+    traffic, it can also mean the App Connector segment has no matching TLS cert
+    or the ZIA SSL inspection is interfering with ZPA DTLS/TLS.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_SSL_UNRECOGNIZED_NAME_ALERT"
+        - "\\[HAR\\].*TLS SNI mismatch.*ZIA SSL inspection"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "In ZIA Admin Portal → Policy → SSL Inspection, add a Do Not Inspect rule for the failing destination domain."
+    - "Verify the ZIA Intermediate CA root certificate is deployed to the browser's trust store via MDM or GPO."
+    - "For ZPA traffic: ensure the App Connector segment does not have ZIA SSL inspection enabled; add a bypass rule."
+    - "Check the TLS certificate on the ZIA cloud for the affected tenant — it must include the SNI hostname as a SAN."
+
+- id: HAR-002
+  name: "TLS Certificate Authority Invalid — ZIA Root CA Not Trusted (Browser)"
+  severity: HIGH
+  category: ZIA
+  description: >-
+    The browser received ERR_CERT_AUTHORITY_INVALID, meaning the intercepting
+    certificate authority (almost always Zscaler's SSL Inspection Intermediate
+    CA) is not in the browser's trusted root store. All HTTPS sites will appear
+    broken until the root CA is deployed. This is especially common on new
+    devices, after OS reimages, or when the root CA rollout has not completed.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_CERT_AUTHORITY_INVALID"
+        - "\\[HAR\\].*untrusted cert.*ZIA root CA not installed"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Deploy the ZIA root CA certificate to the machine's trust store via MDM (Jamf/Intune) or GPO."
+    - "In Chrome: Settings → Privacy and Security → Security → Manage Certificates — import the ZIA root CA."
+    - "Verify the certificate is in the System keychain (macOS) / Trusted Root Certification Authorities (Windows)."
+    - "Check if the Zscaler Client Connector is running — ZCC auto-installs the root CA during initial provisioning."
+
+- id: HAR-003
+  name: "SSL Protocol Error — TLS Version / Cipher Mismatch (Browser)"
+  severity: MEDIUM
+  category: ZIA
+  description: >-
+    ERR_SSL_PROTOCOL_ERROR indicates the browser and server could not agree on
+    a TLS version or cipher suite. This can happen when ZIA SSL inspection
+    presents a certificate using a TLS configuration the browser rejects
+    (e.g., TLS 1.0/1.1 forced by an old SSL policy), or when the browser's
+    minimum TLS version is higher than what the origin server supports.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_SSL_PROTOCOL_ERROR"
+        - "\\[HAR\\].*SSL protocol error.*TLS version"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "In ZIA Admin Portal, review the SSL Inspection profile — ensure TLS 1.2+ is enforced."
+    - "If the origin server is legacy (TLS 1.0 only), add a Do Not Inspect rule so ZIA does not re-encrypt."
+    - "Check if ERR_CERT_AUTHORITY_INVALID also appears — the two often co-occur on new devices."
+
+# ── Proxy / tunnel errors ─────────────────────────────────────────────────────
+
+- id: HAR-004
+  name: "Proxy CONNECT Tunnel Failure (Browser)"
+  severity: HIGH
+  category: Network
+  description: >-
+    ERR_TUNNEL_CONNECTION_FAILED means the browser's CONNECT request to the
+    configured HTTP proxy was accepted but the proxy could not establish a TCP
+    connection to the upstream destination. When Zscaler is the proxy this
+    typically means the ZEN cannot reach the destination (blocked by ZIA policy,
+    firewall, or destination is down), or the CONNECT request was blocked before
+    the upstream connection was attempted.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_TUNNEL_CONNECTION_FAILED"
+        - "\\[HAR\\].*proxy CONNECT tunnel failure"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "In ZIA Admin Portal → Reporting → Transaction Logs, find the blocked URL and check the policy action and reason."
+    - "Check for a ZIA URL filtering or firewall rule blocking the destination."
+    - "Verify the ZEN can route to the destination — check ZEN health dashboards."
+    - "If destination is a ZPA private app, confirm the App Connector is healthy and the ZPA policy allows the user."
+
+- id: HAR-005
+  name: "Proxy Unreachable — ZIA Gateway Down (Browser)"
+  severity: CRITICAL
+  category: Network
+  description: >-
+    ERR_PROXY_CONNECTION_FAILED means the browser could not even reach the
+    configured proxy endpoint. When Zscaler is the proxy, this means ZCC tunnel
+    is down or the browser's proxy auto-config (PAC) is pointing to an
+    unreachable ZEN. This will cause complete internet outage from the browser.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_PROXY_CONNECTION_FAILED"
+        - "\\[HAR\\].*proxy unreachable.*ZIA gateway down"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Check ZCC status icon — it should show a green checkmark. If red/yellow, check the ZCC logs."
+    - "Run the ZCC diagnostic tool or collect ZSATunnel logs — look for SERVER_DOWN_ERROR."
+    - "Verify the PAC file resolves correctly: does the PAC URL return a valid document?"
+    - "Test direct connectivity to the ZEN: `curl -v https://gateway.<cloud>.zscaler.net`."
+
+# ── Chrome Private Network Access / ZPA ──────────────────────────────────────
+
+- id: HAR-006
+  name: "Chrome Private Network Access Block — ZPA RFC-6598 Address (Browser)"
+  severity: HIGH
+  category: ZPA
+  description: >-
+    ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS fires when Chrome blocks a
+    request from a public/secure context to a private IP address without an
+    explicit Access-Control-Allow-Private-Network response header. ZPA App
+    Connectors are assigned addresses in the 100.64.0.0/10 RFC-6598 shared
+    address space, which Chrome classifies as "private network." Any JavaScript
+    or iframe that calls a ZPA-hosted API will be blocked unless the App
+    Connector (or the ZPA access proxy) returns
+    "Access-Control-Allow-Private-Network: true" in its preflight response.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS"
+        - "\\[HAR\\].*Chrome private-network block.*ZPA.*RFC-6598"
+        - "\\[HAR\\].*ZPA_CONNECTOR_IP:100\\.6[4-9]\\."
+        - "\\[HAR\\].*ZPA_CONNECTOR_IP:100\\.[7-9]"
+        - "\\[HAR\\].*server_ip:100\\.6[4-9]\\."
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "On the application server behind the App Connector: add `Access-Control-Allow-Private-Network: true` to CORS preflight responses."
+    - "In ZPA: if the App Connector fronts the service, configure the application's HTTP response headers to include the ACAPN header."
+    - "For internal tools: add a ZPA browser access policy so the app is served via a ZPA-issued hostname rather than the 100.64/10 IP directly."
+    - "Chrome policy: `PrivateNetworkAccessSendPreflights` enterprise policy can be set to `false` as a temporary workaround while the header is added."
+    - "Reference: https://developer.chrome.com/blog/private-network-access-preflight"
+
+- id: HAR-007
+  name: "Response Blocked by CORP/COEP/COOP Policy (Browser)"
+  severity: MEDIUM
+  category: Network
+  description: >-
+    ERR_BLOCKED_BY_RESPONSE means the browser blocked a subresource load because
+    the response headers on the embedding page and/or the subresource violated
+    Cross-Origin-Resource-Policy, Cross-Origin-Embedder-Policy, or
+    Cross-Origin-Opener-Policy isolation rules. In ZPA deployments this commonly
+    happens when a ZPA-proxied app adds COEP headers but one of its CDN or API
+    subresources does not set CORP correctly.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_BLOCKED_BY_RESPONSE"
+        - "\\[HAR\\].*response blocked by CORP.*COEP.*COOP"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Identify the blocked subresource URL and origin. Check whether it sets `Cross-Origin-Resource-Policy: cross-origin`."
+    - "If the embedding page uses COEP, all subresources must opt-in via CORP or COEP. Work with the application team."
+    - "Temporarily disable COEP on the embedding page if the subresource cannot be changed."
+
+# ── DNS / name resolution ─────────────────────────────────────────────────────
+
+- id: HAR-008
+  name: "DNS Resolution Failure (Browser)"
+  severity: HIGH
+  category: DNS
+  description: >-
+    ERR_NAME_NOT_RESOLVED indicates the browser could not resolve the destination
+    hostname. In a Zscaler environment this can mean: the ZCC tunnel is down and
+    split-DNS is not routing corporate lookups correctly; a ZPA private app
+    hostname is not resolving because ZPA DNS forwarding is broken; or ZIA DNS
+    filtering is blocking the lookup (NXDOMAIN response) without a proper
+    policy match.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_NAME_NOT_RESOLVED"
+        - "\\[HAR\\].*DNS resolution failed"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Check ZCC tunnel status — DNS-over-tunnel is only active when ZCC is connected."
+    - "For ZPA private apps: verify the ZPA DNS policy is forwarding the private domain to the correct resolver."
+    - "In ZIA Admin → DNS Control: check if the domain is being blocked with NXDOMAIN."
+    - "Test from terminal: `nslookup <failing-hostname>` and `nslookup <failing-hostname> 8.8.8.8` to isolate ZIA DNS vs upstream."
+
+# ── Network connectivity ──────────────────────────────────────────────────────
+
+- id: HAR-009
+  name: "Connection Reset Mid-Session — Possible SSL Inspection Interference (Browser)"
+  severity: HIGH
+  category: ZIA
+  description: >-
+    ERR_CONNECTION_RESET on an established connection (not during handshake)
+    often indicates that an SSL inspection middlebox (such as ZIA) terminated
+    the connection after the TLS handshake completed — for example when the
+    ZIA policy changes, the ZEN session expires, or a ZIA traffic steering rule
+    reclassifies the flow mid-session. It also occurs when a NIC driver resets
+    the tunnel socket, or a firewall sends TCP RST.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_CONNECTION_RESET"
+        - "\\[HAR\\].*connection reset.*SSL inspection"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Check ZSATunnel logs for TUNNEL_STATE changes or SERVER_DOWN_ERROR events that coincide with the HAR timestamps."
+    - "Look for ZIA session expiry or policy re-evaluation events in the ZIA transaction logs."
+    - "If resets correlate with network change events, check for ZCC reconnect storms (see ZCC diagnostic detections)."
+
+- id: HAR-010
+  name: "Network Changed Mid-Request — Browser Connectivity Interruption"
+  severity: MEDIUM
+  category: Network
+  description: >-
+    ERR_NETWORK_CHANGED means the browser's network interface changed (IP
+    address reassigned, adapter flap, VPN connect/disconnect, or WiFi roam)
+    while a request was in-flight. Bursts of this error typically indicate ZCC
+    tunnel instability or repeated interface flaps that interrupt active browser
+    sessions.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*ERR_NETWORK_CHANGED"
+        - "\\[HAR\\].*network changed mid-request"
+      sources:
+        - ".*\\.har"
+      threshold: 3
+  fixes:
+    - "Check ZCC logs for TUNNEL_STATE or TRUSTED_VPN transitions that coincide with the HAR timestamps."
+    - "Look for WiFi roaming events or DHCP lease renewals in the system logs."
+    - "If the user is on VPN + ZCC, check for Cisco DPD failures (CSC-011) triggering reconnects."
+
+# ── Latency ───────────────────────────────────────────────────────────────────
+
+- id: HAR-011
+  name: "Critical Latency — Browser Request ≥30s"
+  severity: CRITICAL
+  category: Network
+  description: >-
+    One or more browser HTTP requests took 30 seconds or longer to complete.
+    This is almost always user-visible. Common causes in Zscaler environments:
+    a ZIA cloud policy routing the request to a distant ZEN; a ZPA App Connector
+    that is CPU/memory saturated causing application-layer latency; or an on-
+    premise server that is underpowered. The SLOW_DIGEST section lists all
+    affected requests sorted by duration.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*\\[CRITICAL_LATENCY\\]"
+        - "\\[HAR\\] SLOW_REQ \\[CRITICAL_LATENCY\\]"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Identify the affected URL from the SLOW_DIGEST or SLOW_REQ lines and check whether it routes through ZIA or ZPA."
+    - "For ZIA: check the ZEN used for the user's traffic in ZIA Admin → Insights → Location. If far away, update the Location or ZCC configuration."
+    - "For ZPA: check App Connector CPU/memory in ZPA Admin → Connectors. Saturated connectors add significant latency."
+    - "Check server-side TTFB (time to first byte) vs browser wait_ms to isolate network vs application latency."
+
+- id: HAR-012
+  name: "Very Slow Browser Requests — ≥15s"
+  severity: HIGH
+  category: Network
+  description: >-
+    Multiple browser HTTP requests took 15 seconds or longer. While below the
+    CRITICAL_LATENCY threshold, requests of this duration cause noticeable UI
+    degradation and session timeouts. Common causes are the same as HAR-011.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*\\[VERY_SLOW\\]"
+        - "\\[HAR\\] SLOW_REQ \\[VERY_SLOW\\]"
+      sources:
+        - ".*\\.har"
+      threshold: 2
+  fixes:
+    - "Review the SLOW_DIGEST section for the full list of affected requests."
+    - "Cross-reference HAR timestamps with ZSATunnel and ZSAService logs for tunnel state changes."
+    - "Check whether the slow requests share a common domain — may indicate a specific App Connector or ZEN is saturated."
+
+- id: HAR-013
+  name: "Slow Page Load — Browser onLoad ≥10s"
+  severity: HIGH
+  category: Network
+  description: >-
+    A page recorded an onLoad event time of 10 seconds or more. This is the
+    browser's total time from navigation start to the load event firing,
+    including all blocking resources. In Zscaler environments this can be
+    caused by SSL inspection overhead, slow ZPA app connectors, or a large
+    number of blocked/failed subresource requests inflating the load time.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\] PAGE.*onLoad=(?:[1-9]\\d{4,}|[1-9]\\d{3}[0-9])ms"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Identify the slowest individual resources from the per-entry SLOW lines."
+    - "Check for large numbers of CORS preflight failures, which can block page rendering."
+    - "Review whether SSL inspection is adding consistent per-request overhead (look at connect_ms + ssl_ms in timing: tags)."
+
+# ── Authentication flow ───────────────────────────────────────────────────────
+
+- id: HAR-014
+  name: "MSAL Silent Token Renewal Failure (Browser)"
+  severity: HIGH
+  category: Authentication
+  description: >-
+    The browser HAR contains MSAL silent token renewal activity (blank.html
+    iframe or monitorIframeForHash) alongside Application Insights telemetry
+    events indicating token renewal errors or iframe timeouts. This pattern
+    indicates that MSAL's silent SSO is failing — typically because the hidden
+    iframe cannot load the AAD /blank endpoint (blocked by ZIA) or because
+    third-party cookie restrictions are preventing session state from being
+    shared. Users experience repeated authentication prompts or "session
+    expired" errors.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*\\[AUTH:MSAL silent-renew iframe"
+        - "\\[HAR\\].*\\[AUTH:MSAL iframe hash monitor\\]"
+        - "\\[HAR\\].*\\[AI_TELEMETRY:.*token_renewal_error"
+        - "\\[HAR\\].*\\[AI_TELEMETRY:.*iframe_timeout"
+        - "\\[HAR\\].*\\[AI_TELEMETRY:.*TokenRenewalError"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Check ZIA URL filtering for login.microsoftonline.com and *.msauth.net — these must not be blocked or SSL-inspected without proper bypass."
+    - "Ensure third-party cookies are not blocked by browser policy for AAD/MSAL endpoints."
+    - "Check if the /blank.html iframe request returns a non-200 status in the HAR — that is the proximate failure."
+    - "If using Chrome with third-party cookie deprecation: configure CHIPS (Cookies Having Independent Partitioned State) or switch to MSAL redirect flow."
+    - "In ZIA: add login.microsoftonline.com to the 'Do Not Inspect' SSL list if SSL inspection is interfering."
+
+- id: HAR-015
+  name: "Authentication Endpoint Failures (Browser)"
+  severity: HIGH
+  category: Authentication
+  description: >-
+    One or more requests to authentication endpoints (AAD, Okta, Ping, Duo,
+    ADFS, OIDC) received HTTP 4xx/5xx responses or network errors. Failed auth
+    endpoint requests prevent users from logging in or refreshing tokens,
+    resulting in access denials to all SSO-protected applications.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*FAILED.*\\[AUTH:"
+        - "\\[HAR\\].*\\[AUTH:.*\\] => [45][0-9][0-9]"
+        - "\\[HAR\\].*\\[AUTH:.*\\].*\\[NET_ERR:"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Identify the failing auth endpoint from the AUTH: tag and check ZIA transaction logs for policy blocks."
+    - "For Okta: verify *.okta.com is in the ZIA SSL bypass list if SSL inspection is enabled."
+    - "For AAD: verify login.microsoftonline.com, *.msftauth.net, and *.msauth.net are accessible."
+    - "Check for ZIA Firewall rules that may be blocking outbound HTTPS to the IdP endpoints."
+    - "Verify the IdP is not returning 429 (rate limited) — this can happen after ZCC reconnect storms cause auth floods."
+
+# ── CORS / Private Network Access ────────────────────────────────────────────
+
+- id: HAR-016
+  name: "CORS Preflight Missing Access-Control-Allow-Private-Network Header"
+  severity: MEDIUM
+  category: ZPA
+  description: >-
+    The HAR contains CORS OPTIONS preflight requests to ZPA-hosted (100.64/10)
+    or other private-network origins, but the preflight responses do not include
+    the `Access-Control-Allow-Private-Network: true` header. Chrome Stable 98+
+    blocks the actual request after a failed preflight, causing the browser-
+    side app to report CORS errors even though the server is reachable.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*\\[CORS_PREFLIGHT\\]"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Inspect the CORS_PREFLIGHT lines to see whether `allow-private-network=true` is present in the tag."
+    - "If missing: configure the application server (or ZPA App Connector load balancer) to return `Access-Control-Allow-Private-Network: true` on OPTIONS requests."
+    - "For NGINX: add `add_header Access-Control-Allow-Private-Network true;` to the OPTIONS handler."
+    - "For Express.js: use the `cors` package with `allowedHeaders: ['Access-Control-Allow-Private-Network']` and a custom `preflightContinue` handler."
+
+# ── Application Insights telemetry ───────────────────────────────────────────
+
+- id: HAR-017
+  name: "Application Insights Exception / Error Telemetry Detected (Browser)"
+  severity: MEDIUM
+  category: Authentication
+  description: >-
+    The browser HAR contains Application Insights telemetry POSTs reporting
+    exception or error events. These are client-side errors surfaced by the web
+    application's own monitoring — often indicating authentication failures,
+    network errors, or unhandled JavaScript exceptions that correlate with the
+    connectivity issues seen in other HAR entries. The AI_TELEMETRY tags show
+    the specific event names and error types.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*\\[AI_TELEMETRY:.*Exception"
+        - "\\[HAR\\].*\\[AI_TELEMETRY:.*Error"
+        - "\\[HAR\\].*\\[AI_TELEMETRY:.*error="
+        - "\\[HAR\\].*\\[AI_TELEMETRY:.*exception"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Review the AI_TELEMETRY tag content for specific error types — these are the application's own error codes."
+    - "Cross-reference with failed requests in the same HAR — the telemetry error often names the root cause (e.g., 'iframe_timeout' → check MSAL renewal)."
+    - "Share the AI_TELEMETRY details with the application development team — they have the source code context to diagnose."
+
+# ── Server errors ─────────────────────────────────────────────────────────────
+
+- id: HAR-018
+  name: "HTTP 5xx Server Errors (Browser)"
+  severity: HIGH
+  category: Network
+  description: >-
+    One or more browser requests received HTTP 5xx responses. In a ZPA
+    environment, 502/503/504 responses from ZPA-proxied applications often
+    indicate App Connector overload, App Connector health check failures, or
+    the backend service being down. 5xx from ZIA-inspected internet sites
+    indicate the origin server is unavailable.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*=> 50[0-9] "
+        - "\\[HAR\\].*=> 5[1-9][0-9] "
+      sources:
+        - ".*\\.har"
+      threshold: 2
+  fixes:
+    - "For ZPA-hosted apps: check App Connector health in ZPA Admin → Connectors."
+    - "For internet sites: verify ZIA is not injecting synthetic errors — check ZIA transaction logs for the specific request."
+    - "Check if 502/504 errors occur during ZCC reconnects — tunnels in transition can produce brief 5xx windows."
+
+# ── Security header warnings ─────────────────────────────────────────────────
+
+- id: HAR-019
+  name: "Missing HSTS on HTTPS Application (Browser)"
+  severity: LOW
+  category: ZIA
+  description: >-
+    HTTPS responses from application servers do not include a Strict-Transport-
+    Security header. While not a Zscaler-specific issue, the absence of HSTS
+    means browsers can be downgraded to HTTP by a MITM or a misconfigured ZIA
+    policy. ZIA SSL inspection strips HSTS by default — check that the ZIA SSL
+    policy is configured to preserve HSTS headers for internal apps.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*=> 200.*\\[application"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Verify ZIA SSL Inspection policy is set to preserve HSTS headers for internal applications (ZIA Admin → Policy → SSL Inspection → Edit profile → Preserve HSTS)."
+    - "Ensure the application server adds `Strict-Transport-Security: max-age=31536000; includeSubDomains` to all HTTPS responses."
+  enrich:
+    note: "Review [SEC-HEADERS:…] tags on 200 responses — absence of HSTS= indicates the header is missing or stripped."
+
+# ── Empty / zero-entry HAR ────────────────────────────────────────────────────
+
+- id: HAR-020
+  name: "Empty HAR — No Entries Captured"
+  severity: LOW
+  category: Network
+  description: >-
+    The HAR file contains no HTTP entries. This most commonly happens when the
+    browser DevTools Network tab was opened AFTER the page load completed (so no
+    requests were recorded), or when the HAR was exported before any navigation
+    occurred. An empty HAR is not useful for diagnosis — a new capture is needed
+    with the Network tab open before the reproduction steps are performed.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*EMPTY_HAR"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "Open Chrome/Edge DevTools (F12) → Network tab BEFORE reproducing the issue."
+    - "Ensure 'Preserve log' is checked so entries are not cleared on navigation."
+    - "Reproduce the issue, then right-click in the Network tab → Save all as HAR with content."
+    - "Re-upload the new HAR to Sift for analysis."
+
+# ── Connection failures (general) ────────────────────────────────────────────
+
+- id: HAR-021
+  name: "High Failed-Request Rate (Browser)"
+  severity: HIGH
+  category: Network
+  description: >-
+    Multiple browser requests received status 0 (network-level failure) or
+    explicit net-error codes. A cluster of FAILED entries in the HAR indicates
+    a systemic connectivity issue rather than a single-request problem — typical
+    of ZCC tunnel down, proxy unreachable, or a firewall change blocking ZIA
+    enforcement nodes.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*FAILED (?:GET|POST|PUT|DELETE|PATCH|HEAD)"
+      sources:
+        - ".*\\.har"
+      threshold: 3
+  fixes:
+    - "Check the specific NET_ERR: tags on each failed request — if they all share the same error code, that code is the root cause."
+    - "Run the ZCC diagnostic tool and look at ZSATunnel logs from the same time window."
+    - "Check corporate firewall logs for dropped connections to Zscaler enforcement IPs."
+    - "Cross-reference with the DOMAIN_ERRORS summary — if failures span many domains, the issue is likely the tunnel, not a specific destination."
+
+# ── WebSocket ─────────────────────────────────────────────────────────────────
+
+- id: HAR-022
+  name: "WebSocket Upgrade in ZPA / ZIA Session (Browser)"
+  severity: LOW
+  category: Network
+  description: >-
+    The browser HAR includes WebSocket upgrade requests (HTTP 101). WebSockets
+    require persistent tunnel support. ZIA SSL inspection must have the
+    WebSocket destination in a Do Not Inspect rule (WebSockets are not HTTP and
+    cannot be decrypted the same way). ZPA supports WebSockets natively but the
+    App Connector and ZEN must have sufficient resources to hold long-lived
+    connections. This detection is informational — investigate further if users
+    report WebSocket disconnections or real-time feature failures.
+  log_sources:
+    - ".*\\.har"
+  detect:
+    match:
+      any_of:
+        - "\\[HAR\\].*\\[WEBSOCKET_UPGRADE\\]"
+      sources:
+        - ".*\\.har"
+  fixes:
+    - "In ZIA: add the WebSocket destination to the SSL Inspection bypass list — WebSocket traffic cannot be inspected."
+    - "For ZPA: verify the App Connector resource limits allow persistent connections."
+    - "Check if WebSocket upgrade requests receive a 101 response or are being downgraded to HTTP by a proxy."
