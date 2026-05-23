@@ -960,7 +960,7 @@
 
     Distinct from ZIA-011 (DTLS latency spike): ZIA-011 measures keepalive round-trip; ZIA-013 measures whether the echo probe can connect at all. They can occur together (path is both slow *and* dropping packets) or separately (echo broken with healthy keepalive = control path issue specific to echo server, e.g. firewall rule).
 
-    Confirmed across both Aravinth bundles (357 failures over 24 h in bundle 2, 155 over 1.5 h in bundle 4).
+    Confirmed across multiple field bundles (357 failures over 24 h in one capture, 155 over 1.5 h in another).
 
     '
   wide_context: true
@@ -992,7 +992,7 @@
   - windows
   description: 'ZCC''s Private Health Monitor logged `WAR ZPHM Bad health using ping` repeatedly. ZPHM uses ICMP/echo probes to verify the path to ZPA brokers and SMEs. Sustained "bad health" results in broker re-rotation, SME failover, and ultimately a SERVER_DOWN_ERROR if no path passes.
 
-    Detection: burst of 5+ in 5 min. Observed across both Aravinth bundles — typically clusters during the worst latency / SERVER_DOWN windows.
+    Detection: burst of 5+ in 5 min. Observed across multiple field bundles — typically clusters during the worst latency / SERVER_DOWN windows.
 
     '
   wide_context: true
@@ -1024,7 +1024,7 @@
 
     Direct user-visible effect: packets that should go through Z-Tunnel get dropped at the kernel level. The user sees random connection failures, timeouts, "DNS not responding" — without any clear indication ZCC is the cause. Sustained (1000+ events) means a substantial fraction of traffic is being silently dropped.
 
-    Observed in Alyssa Wright''s Windows 11 bundle: 3,152 events across 23 hours.
+    Observed in a Windows 11 field bundle: 3,152 events across 23 hours.
 
     '
   wide_context: true
@@ -1057,7 +1057,7 @@
   - windows
   description: 'ZCC logged `Changing ZIA state from: SERVER_DOWN_ERROR to SERVER_DOWN_ERROR` 50 or more times in a 30-minute window. The state machine is re-entering the same broken state without progress — this is *wedged*, distinct from ZIA-003 (rapid flapping between ON and SERVER_DOWN_ERROR).
 
-    User-visible effect: ZIA is broken but ZCC doesn''t recover on its own. The longer the wedge persists, the more critical it is. Observed in Alyssa''s Windows bundle: 847 same-to-same transitions over 11 hours overnight (02:18 → 13:24) — half a work day of broken ZIA.
+    User-visible effect: ZIA is broken but ZCC doesn''t recover on its own. The longer the wedge persists, the more critical it is. Observed in a Windows field bundle: 847 same-to-same transitions over 11 hours overnight (02:18 → 13:24) — half a work day of broken ZIA.
 
     Sift today flags this under ZIA-003 ("flapping") which is misleading — the user thinks ZCC was recovering between flaps when it never actually recovered.
 
@@ -1095,7 +1095,7 @@
 
     Common offenders: a local web server (Apache `httpd`, nginx, Caddy) bound to `0.0.0.0:80`, a Docker container with port 80 mapped to the host, a developer Node/React/Python dev server on 80, or another security agent installing its own listener on 80. Whatever it is, it accepted the connection ZCC was expecting to make to itself.
 
-    Confirmed in Dale Newfeld''s bundle: 165 conflict events on 2026-04-29 → 168 ZFHM Bad Health events → 11k+ "Dropping packet with result code: -4". Real cascading impact: ZIA is healthy on the wire but ZCC flags it as down.
+    Confirmed in a field bundle: 165 conflict events on 2026-04-29 → 168 ZFHM Bad Health events → 11k+ "Dropping packet with result code: -4". Real cascading impact: ZIA is healthy on the wire but ZCC flags it as down.
 
     '
   wide_context: true

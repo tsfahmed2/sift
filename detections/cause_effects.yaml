@@ -341,7 +341,7 @@
   [SYS-021, BYP-008],
   # ZPA tunnel state change preceding ZIA changes — broker-side disconnect cascading
   [ZPA-012, ZPA-001],
-  # ── 2026-05-20 Tyler's wake cascade — NET-048 ZCC UDP proxy bind failures ──
+  # ── 2026-05-20 User-D wake cascade — NET-048 ZCC UDP proxy bind failures ──
   # Sleep/wake and TND flips both cause transient interface unavailability, which
   # in turn makes ZCC's UDP-proxy bind attempts fail with "Can't assign requested
   # address." The bind failures then propagate to DNS-006 (gateway FQDN unresolvable)

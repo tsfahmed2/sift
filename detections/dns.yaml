@@ -184,7 +184,7 @@
     \ unresolved ZCC cannot reach Zscaler at all: no PAC, no SME selection, no ZPA brokering. Distinct from DNS-001 (generic DNS failure) because the affected hosts are part of Zscaler's\
     \ own control plane \u2014 without them ZCC has no fallback.\nSurface patterns include `ERR Resolved host: <fqdn> -> 1` (return code 1 = name not found), `ERR Error resolving <fqdn>`,\
     \ `ERR DNS resolution failed for host: <fqdn>`, and `Exception: Host not found: <fqdn>`. The latter shows up in ZSDownload errors during PAC fetch and in TWLP flow errors on Windows.\n\
-    Confirmed across multiple bundles (Aravinth May 1 + May 4 captures, bundle 3 wedged-auth case, Alyssa Windows wedge).\n"
+    Confirmed across multiple bundles (multiple field captures, bundle 3 wedged-auth case, a Windows field bundle).\n"
   wide_context: true
   extract_domains: true
   log_sources:

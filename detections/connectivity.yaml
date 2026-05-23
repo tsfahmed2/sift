@@ -1045,7 +1045,7 @@
     oscillate (ISP routing instability, CGNAT NAT-timeout flapping, Wi-Fi layer intermittency)
     rather than a genuine interface switch.
 
-    In the Rohit/Zoom case the pattern was: 8 callbacks in ~2 minutes all reporting kStatus=0
+    In one field case the pattern was: 8 callbacks in ~2 minutes all reporting kStatus=0
     (available) and kInterfaceType=0 (Wi-Fi), with Wi-Fi signal confirmed at 98–100% and zero
     packet retransmissions. The instability was at the ISP upstream path, not at the local Wi-Fi
     layer. Each callback causes ZCC to re-evaluate the network and re-check SME reachability,
@@ -1354,7 +1354,7 @@
       - msftconnecttest\.com.*(?:fail|redirect)
       - WlanNotifyCaptivePortal
       - 'NetworkProfile.*captive\s*portal'
-      # Windows ZCC ZCPM (Captive Portal Manager) — confirmed in Alyssa's bundle
+      # Windows ZCC ZCPM (Captive Portal Manager) — confirmed in a field bundle
       - 'ZCPM.*captive portal detected'
       - 'ZCPM.*Reporting captive portal detected state'
       - 'ZCPM sending captive detected notification'
@@ -1404,7 +1404,7 @@
       # via `detectCurrentNetworkType return:` lines. Steady-state polling
       # emits oldState[X], newState[X] (same) — we deliberately don't match
       # those. Only the asymmetric pairs (ON->OFF, OFF->ON) are real switches.
-      # Verified against Tyler-Zscaler-1779298820 bundle 2026-05-20 wake cascade
+      # Verified against User-D-Zscaler-<bundleid> bundle 2026-05-20 wake cascade
       # where this phrasing was the only TND-transition signal logged.
       - 'detectCurrentNetworkType return: oldState\[ON_TRUSTED\], newState\[OFF_TRUSTED\]'
       - 'detectCurrentNetworkType return: oldState\[OFF_TRUSTED\], newState\[ON_TRUSTED\]'

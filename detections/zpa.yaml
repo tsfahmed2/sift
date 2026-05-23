@@ -189,7 +189,7 @@
   - 'KERBEROS/AD: _kerberos._tcp/._kkdcp/._http.your.corp.domain (SRV records) — AD authentication discovery. Add *.your.corp.domain to bypass.'
   - 'OBSERVEIT/PROOFPOINT: *.observeit.net + CNAME targets (oitroot-op1-ingest-blue-*.elb.amazonaws.com) — DLP agent telemetry. Add as ZPA app segment or ZIA bypass.'
   - 'MICROSOFT/OFFICE365: login.microsoftonline.com, graph.microsoft.com, *.officeapps.live.com, *.events.data.microsoft.com, i.manage.microsoft.com — add wildcard app segments or move to ZIA bypass.'
-  - 'AZURE INFRASTRUCTURE: *.cloudapp.azure.com (onedscolprd*, pexsucpna*, gateway-prod-gw*, in1/in2-gw2-*), *.applicationinsights.azure.com, *.azurewebsites.net — add *.cloudapp.azure.com wildcard.'
+  - 'AZURE INFRASTRUCTURE: *.cloudapp.azure.com (onedscolprd*, <your-internal-app>*, gateway-prod-gw*, in1/in2-gw2-*), *.applicationinsights.azure.com, *.azurewebsites.net — add *.cloudapp.azure.com wildcard.'
   - 'Verify: grep -c ''ZPN_ERR_APPLICATION_INVALID'' ZSATunnel_*.log — should be 0 after fixes.'
 - id: ZPA-005
   name: ZPA Posture Provider Telemetry Failure
@@ -479,16 +479,16 @@
       - '"name":"outlook\.office\.com".*?ZPN_ERR_APPLICATION_INVALID'
       - '"name":"[^"]*\.sharepoint\.com".*?ZPN_ERR_APPLICATION_INVALID'
       # Kerberos SRV records — breaks AD-integrated SSO entirely. Confirmed
-      # in Aravinth's two bundles (geico.corp.net and microsoftonline Kerberos).
+      # in field bundles (customer.corp.net and microsoftonline Kerberos).
       - '"name":"_kerberos\._\S+".*?ZPN_ERR_APPLICATION_INVALID'
       # Corporate VPN gateway FQDNs — if these are blocked by ZPA strict,
-      # the user can't even start AnyConnect. Confirmed in Aravinth's
-      # bundles with sslvpn.xcgtm.geico.com.
+      # the user can't even start AnyConnect. Confirmed in field testing —
+      # bundles with sslvpn.vpn.customer.com.
       - '"name":"sslvpn\.\S+".*?ZPN_ERR_APPLICATION_INVALID'
       - '"name":"\S*\.gtm\.\S+".*?ZPN_ERR_APPLICATION_INVALID'
       # Internal Azure / AWS load-balancer FQDNs commonly used as private
-      # gateway endpoints. Pexsuc PNA in Aravinth's profile.
-      - '"name":"pexsuc\S*\.cloudapp\.azure\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      # gateway endpoints. Internal Azure app / PNA FQDNs observed in field bundles (*.cloudapp.azure.com).
+      - '"name":"\S+\.cloudapp\.azure\.com".*?ZPN_ERR_APPLICATION_INVALID'
       - '"name":"\S*-gw\d+-\S*\.cloudapp\.azure\.com".*?ZPN_ERR_APPLICATION_INVALID'
       sources:
       - ZSATunnel.*\.log
@@ -515,7 +515,7 @@
 
     Surface patterns: `ERR Resolved host: broker*.prod.zpath.net -> 1` (return code 1 = NXDOMAIN/notfound) and `ERR Error resolving any.broker.*.prod.zpath.net`.
 
-    Observed across both Aravinth captures (May 1, May 4). Causes ZPA to flap between SERVER_DOWN_ERROR and CONNECTING repeatedly with `getZpnProxyState:SERVER_AUTH_ERROR` / `getZpnAuthState:AUTHENTICATION_REQUIRED` downstream.
+    Observed across multiple field captures. Causes ZPA to flap between SERVER_DOWN_ERROR and CONNECTING repeatedly with `getZpnProxyState:SERVER_AUTH_ERROR` / `getZpnAuthState:AUTHENTICATION_REQUIRED` downstream.
 
     '
   wide_context: true
@@ -552,7 +552,7 @@
   - windows
   description: 'ZCC''s ZPA-component cert loader logged `One or more root certs expired for ZPA`. ZCC continues to operate because other roots in the trust store may still be valid, but the trust chain is partially compromised — depending on which root expired, this may eventually break ZPA TLS handshakes when the broker rotates to a connector that signs with the affected chain.
 
-    Logged at DBG level, so easy to miss without explicit detection. Confirmed in Aravinth''s May 1 bundle (multiple instances). Worth a HIGH severity because it''s silent until it isn''t: the moment a connector hands back a cert chained to the expired root, ZPA auth fails entirely.
+    Logged at DBG level, so easy to miss without explicit detection. Confirmed in field bundles (multiple instances). Worth a HIGH severity because it''s silent until it isn''t: the moment a connector hands back a cert chained to the expired root, ZPA auth fails entirely.
 
     '
   log_sources:

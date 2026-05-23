@@ -785,7 +785,7 @@
 
     Requires both bundles to be collected together. Fires when ≥ 3 AnyConnect reconnect/DPD events occur within ≥ 1 ZCC TRUSTED_VPN status entry, all within a 60-second window.
 
-    Confirmed in the GEIPF4KRCF0/U88BWW paired-bundle case (2026-04-28): 35 AnyConnect DPD failures + 45 reconnect events + 43 tunnel terminations over 3 hours, while ZCC stayed in TRUSTED_VPN for 1,850 of 1,867 status entries.
+    Confirmed in the BUNDLE-EXAMPLE-1/BUNDLE-EXAMPLE-2 paired-bundle case (2026-04-28): 35 AnyConnect DPD failures + 45 reconnect events + 43 tunnel terminations over 3 hours, while ZCC stayed in TRUSTED_VPN for 1,850 of 1,867 status entries.
 
     '
   wide_context: true

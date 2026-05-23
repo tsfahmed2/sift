@@ -114,7 +114,7 @@
       - dns_servers\.txt
       - .*DnsClientServer.*
   fixes:
-  - 'Add a public-DNS fallback on the physical interface so a brief VPN drop doesn''t blackhole DNS: `Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ServerAddresses ("10.250.46.35","1.1.1.1")` (corporate
+  - 'Add a public-DNS fallback on the physical interface so a brief VPN drop doesn''t blackhole DNS: `Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ServerAddresses ("<corporate-dns-ip>","1.1.1.1")` (corporate
     first, then backup).'
   - Confirm split-DNS configuration in the AnyConnect profile — `*.corp.net` should resolve via VPN DNS, everything else via the physical interface.
   - 'Verify NRPT rules: `Get-DnsClientNrptPolicy` should show explicit domains routed to the VPN resolvers, not a catch-all.'
@@ -400,7 +400,7 @@
       • ZIA wedges into SERVER_DOWN_ERROR and stays there (see ZIA-017).
       • TWLP flow registration fails for Zscaler infra hosts.
 
-    Confirmed in Alyssa Wright''s Windows 11 bundle: 1,435 events over 23 hours, corresponding to an 11-hour ZIA outage. Burst threshold of 10 in 5 min ensures sustained issue, not transient adapter blip during a network change.
+    Confirmed in a Windows 11 field bundle: 1,435 events over 23 hours, corresponding to an 11-hour ZIA outage. Burst threshold of 10 in 5 min ensures sustained issue, not transient adapter blip during a network change.
 
     '
   wide_context: true
@@ -453,7 +453,7 @@
 
     Root-cause family: transient network state during transition. Each event
     represents one bind attempt; clusters of N events approximate the
-    duration of the transient. Confirmed correlation in Tyler's 2026-05-20
+    duration of the transient. Confirmed correlation in a 2026-05-20 field bundle
     bundle:
 
       time window     events   nearby event

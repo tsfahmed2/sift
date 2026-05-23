@@ -1,6 +1,6 @@
 # Detection Authoring Guide
 
-*Last refreshed: 2026-04-29 — reflects build5 / manifest v2.5 / 187 detections.*
+*Last refreshed: 2026-05-13 — reflects manifest v2.9 / 221 detections / 344 cause-effect pairs.*
 
 This guide is for the person who has just opened a Sift report, spotted a
 real-world failure pattern not yet covered, and wants to add it. It walks
@@ -39,7 +39,7 @@ that from happening.
 
 Sift originally had two parallel detection paths — a legacy regex
 scanner driven by a top-level `patterns:` field, and a newer DSL engine
-driven by a `detect:` block. **The migration is complete.** All 187
+driven by a `detect:` block. **The migration is complete.** All 221
 current detections use only the DSL. Never reintroduce top-level
 `patterns:` in a new YAML — the engine's CLI validator now requires a
 `detect:` block on every detection.
@@ -52,10 +52,67 @@ almost always use the first.
 | `match` | One or more regex patterns; finding fires when ≥1 line matches (or ≥`threshold` lines if specified). | VPN-004, CSC-006, most current detections |
 | `burst` | Same as match but with built-in time-window semantics for storm detections. | (rarely used today; storms are usually `match` + `threshold`) |
 | `correlate` | Finding fires only when pattern A is followed by pattern B within window N. Used to express cause+effect within a single detection. | (advanced; few examples in the current set) |
-| `unresolved` | Finding fires when *no* matching "recovery" line follows a "trigger" line. Useful for hung states. | (advanced) |
+| `unresolved` | Finding fires when *no* matching "recovery" line follows a "trigger" line. Useful for hung states. | MAC-030, see worked example below |
 
 You'll mostly write `detect.match.any_of: [...]`. The operator-specific
 fields are documented in `DSL_DESIGN.md` if you need them.
+
+### `unresolved` worked example
+
+Use `unresolved` when you want to detect a *hung state*: a trigger event
+occurred but the expected resolution event never appeared. This is
+different from `match` + `threshold` (which counts occurrences) — `unresolved`
+fires exactly once, when the resolution window closes without recovery.
+
+```yaml
+- id: MAC-030
+  name: ZIA Tunnel Left in Unresolved State After Reconnect Attempt
+  severity: HIGH
+  category: Disconnect
+  platforms: [macos]
+  description: |
+    The ZIA tunnel initiated a reconnect but never logged a successful
+    CONNECTED outcome within the observation window. This indicates the
+    reconnect loop stalled — possibly due to a dead interface, DNS
+    resolution failure, or a certificate rejection that wasn't retried.
+  log_sources:
+    - ZSATunnel.*\.log
+  detect:
+    unresolved:
+      trigger:
+        any_of:
+          - 'ZIA state changed.*To:RECONNECTING'
+      recovery:
+        any_of:
+          - 'ZIA state changed.*To:CONNECTED'
+      window_seconds: 120          # if CONNECTED not seen within 2 min → finding
+      sources:
+        - ZSATunnel.*\.log
+  fixes:
+    - 'IMMEDIATE: Check whether ZSATunnel.log shows a final "To:CONNECTED"
+      entry after the trigger. If it does not, the tunnel stalled.'
+    - 'WORKAROUND: Restart Zscaler Client Connector (ZCC tray → Logout and
+      back in, or: sudo launchctl kickstart -k system/com.zscaler.tunnel).'
+    - 'INVESTIGATE: Check DNS resolution to the ZIA cloud: dig +short
+      <cloud>.zscaler.net. If that fails, DNS is the upstream blocker.'
+    - 'VERIFY: A healthy reconnect shows "To:RECONNECTING" followed within
+      30s by "To:CONNECTED" in ZSATunnel.log.'
+```
+
+Key fields for `unresolved`:
+
+| Field | Required | What it does |
+|---|---|---|
+| `trigger.any_of` | yes | Patterns that mark the "start" of a state that should be resolved. |
+| `recovery.any_of` | yes | Patterns that mark successful resolution. If any recovery line appears *after* the trigger, the finding is suppressed. |
+| `window_seconds` | yes | How many seconds to wait after the last trigger before declaring the state unresolved. |
+| `sources` | recommended | Scope the operator to the relevant log files — otherwise it searches the full event stream. |
+
+One subtlety: if the trigger fires multiple times, the operator resets
+the window on each new trigger. The finding fires once per *gap* — a
+trigger sequence with no recovery that spans more than `window_seconds`.
+
+Full grammar reference: `DSL_DESIGN.md § unresolved`.
 
 ---
 
@@ -128,6 +185,7 @@ authentication.yaml      AUTH-* EAP-* ENROLL-*
 cisco_secure_client.yaml CSC-*
 connectivity.yaml        DISC-* NET-* SLEEP-* TUNNEL-* CONN-*
 dns.yaml                 DNS-*
+har.yaml                 HAR-*  (browser HTTP archive; HAR-001..022 in v2.9)
 macos.yaml               MAC-*
 network_state.yaml       NET-* (NET-030 to NET-039 specifically)
 system.yaml              SYS-* LNX-*
@@ -543,6 +601,7 @@ your new edge is wrong) and fix.
 
 ## What changed (recent)
 
+- **2026-05-13 (v2.9)**: 22 HAR-specific detections added (`har.yaml`, HAR-001..022) covering TLS/SSL errors, proxy failures, Chrome Private Network Access blocks, CORS preflight issues, MSAL token renewal failure, App Insights telemetry, DNS failures, high latency, HTTP 5xx bursts, and more. `_decode_har_file()` in `collectors.py` and `parse_har()` in `client_os_parsers.py` substantially expanded — now emit timing breakdowns, IP classification (RFC-6598/private/public), TLS details, auth flow labeling, CORS/WebSocket flags, security response headers, cache status, and App Insights body parsing. Cause-effect graph extended by ~60 edges: all 22 HAR detections wired into the graph, plus 39 previously orphaned DSL-alias detections (CSC-009-DSL, MAC-040..043, MDM-001-DSL, NCSI-001-DSL, NET-011-DSL, NET-031-DSL, PAC-001-DSL, STORM-001-DSL, VPN-004-DSL, WIN-005-DSL, WIN-005-RAPID-DSL, ZIA-003-DSL). GUI "Trace file only" mode now surfaces `.har`, `.plist`, `.ips`, `.crash`, `.reg`, `.wer`, `.nettrace` in the file browser. Timeline.yaml generic 401/403 pattern tightened to require product context, preventing false matches against unrelated web traffic.
 - **2026-04-29**: VPN-004 patched to remove six over-broad patterns; ZIA-009 + ZIA-010 added; `tools/audit_detection_patterns.py` lint added; this guide rewritten.
 - **2026-04-28**: 6 macOS-specific signals added (MAC-040..045 — ZDP not installed, DDIL empty config, keychain miss, TMS retry storm, ZNotificationManager suppression, ZDX log-fetch failures).
 - **Pre-2026-04-28**: Migration to DSL completed (no detections retain top-level `patterns:`).
@@ -551,7 +610,7 @@ your new edge is wrong) and fix.
 
 ## See also
 
-- `DSL_DESIGN.md` — full grammar of the `detect:` block, including `burst`, `correlate`, and `unresolved` operators.
+- `DSL_DESIGN.md` — full grammar of the `detect:` block, including `burst`, `correlate`, and `unresolved` operators. The `unresolved` operator also has a worked example inline in [this guide](#unresolved-worked-example).
 - `ARCHITECTURE.md` — how detections fit into the larger pipeline (collection → indexing → detection → correlation → report).
 - `cause_effects.yaml` — the live graph; useful as reference when authoring new edges.
 - `tools/audit_detection_patterns.py` — the static lint described above.
