@@ -2731,6 +2731,7 @@ class SiftApp(tk.Tk):
         zia_cfg = existing.get("zia", {}) or {}
         zpa_cfg = existing.get("zpa", {}) or {}
         zdx_cfg = existing.get("zdx", {}) or {}
+        env_cfg = existing.get("env", {}) or {}
 
         dlg = tk.Toplevel(self)
         dlg.title("Zscaler API Credentials")
@@ -2775,7 +2776,7 @@ class SiftApp(tk.Tk):
             "Created in the Zscaler One portal → Administration → API Clients. "
             "A single client_id + secret (Zscaler may call it the API key) covers "
             "ZIA + ZPA + ZDX through api.zsapi.net. If your tenant uses a vanity "
-            "domain (e.g. `geico` → geico.zslogin.net), enter just the prefix.",
+            "domain (e.g. `acme` → acme.zslogin.net), enter just the prefix.",
         )
         oneapi_vanity_var,  _ = _row(dlg, "Vanity domain (optional)", oneapi_cfg.get("vanity_domain", ""))
         oneapi_cid_var,     _ = _row(dlg, "Client ID", oneapi_cfg.get("client_id", ""))
@@ -2813,6 +2814,46 @@ class SiftApp(tk.Tk):
         )
         zdx_cid_var,      _ = _row(dlg, "Client ID", zdx_cfg.get("client_id", ""))
         zdx_sec_var,      _ = _row(dlg, "Client secret", zdx_cfg.get("client_secret", ""), show="*")
+
+        # ── Environment ────────────────────────────────────────────────
+        _section(
+            "Environment — personalise remediation advice",
+            "Optional. When set, Sift replaces placeholders like "
+            "<corporate-dns-ip> and <your-vpn-gateway> in fix recommendations "
+            "with your actual values so the report is copy-paste ready.",
+        )
+
+        # Placeholder hint helper: shows dim hint text when the field is empty
+        # and clears it on focus so the user types into a clean field.
+        def _hint_row(parent, label, current, hint, width=42):
+            var, ent = _row(parent, label, current, width=width)
+            def _focus_in(_e):
+                if var.get() == hint:
+                    var.set("")
+                    ent.configure(foreground=Theme.FG)
+            def _focus_out(_e):
+                if not var.get().strip():
+                    var.set(hint)
+                    ent.configure(foreground=Theme.FG_DIM)
+            if not current:
+                var.set(hint)
+                ent.configure(foreground=Theme.FG_DIM)
+            ent.bind("<FocusIn>",  _focus_in)
+            ent.bind("<FocusOut>", _focus_out)
+            return var, ent
+
+        env_domain_var, _ = _hint_row(dlg, "Corporate domain",
+                                      env_cfg.get("corp_domain",  ""),
+                                      "e.g. corp.example.com")
+        env_dns_var,    _ = _hint_row(dlg, "Corporate DNS IP",
+                                      env_cfg.get("corp_dns_ip",  ""),
+                                      "e.g. 10.1.2.3")
+        env_vpn_var,    _ = _hint_row(dlg, "VPN gateway FQDN",
+                                      env_cfg.get("vpn_gateway",  ""),
+                                      "e.g. sslvpn.vpn.example.com")
+        env_app_var,    _ = _hint_row(dlg, "Internal app name",
+                                      env_cfg.get("internal_app", ""),
+                                      "e.g. myapp  (Azure PNA prefix)")
 
         # ── Status line ────────────────────────────────────────────────
         # Scrollable Text widget instead of a fixed-height Label so long
@@ -2855,6 +2896,17 @@ class SiftApp(tk.Tk):
         footer = tk.Frame(dlg, bg=Theme.BG_CARD)
         footer.pack(fill="x", padx=12, pady=(4, 12))
 
+        # Hint text constants — strip before saving so we never persist placeholder text.
+        _ENV_HINTS = {
+            "corp_domain":  "e.g. corp.example.com",
+            "corp_dns_ip":  "e.g. 10.1.2.3",
+            "vpn_gateway":  "e.g. sslvpn.vpn.example.com",
+            "internal_app": "e.g. myapp  (Azure PNA prefix)",
+        }
+        def _env_val(var, key):
+            v = var.get().strip()
+            return "" if v == _ENV_HINTS.get(key, "") else v
+
         def _gather() -> dict:
             return {
                 # OneAPI takes priority at fetch time when populated. Saving
@@ -2880,6 +2932,14 @@ class SiftApp(tk.Tk):
                 "zdx": {
                     "client_id":     zdx_cid_var.get().strip(),
                     "client_secret": zdx_sec_var.get(),
+                },
+                # Environment — empty string when not filled so 'env' key
+                # exists and the first-run prompt won't re-fire.
+                "env": {
+                    "corp_domain":  _env_val(env_domain_var, "corp_domain"),
+                    "corp_dns_ip":  _env_val(env_dns_var,    "corp_dns_ip"),
+                    "vpn_gateway":  _env_val(env_vpn_var,    "vpn_gateway"),
+                    "internal_app": _env_val(env_app_var,    "internal_app"),
                 },
             }
 
@@ -3008,6 +3068,38 @@ class SiftApp(tk.Tk):
             dlg.geometry(f"+{max(px, 0)}+{max(py, 0)}")
         except Exception:
             pass
+
+    # ── First-run environment prompt ────────────────────────────────────
+    def _check_first_run(self):
+        """Called once after the window appears. If the config has no 'env'
+        block yet, offer to open the credentials dialog so the user can fill
+        in their environment values (corporate domain, DNS IP, VPN gateway).
+        Skipping writes env:{} so the prompt won't re-appear next launch."""
+        try:
+            from zscaler_analyzer import zia_client as _zia
+        except Exception:
+            return
+        cfg = _zia.load_config()
+        if "env" in cfg:
+            return
+        from tkinter import messagebox
+        answer = messagebox.askyesno(
+            "Set up your environment?",
+            "Sift can personalise remediation steps in reports with your\n"
+            "environment's specific values — corporate domain, DNS server,\n"
+            "and VPN gateway — so fix commands are copy-paste ready.\n\n"
+            "Would you like to set these up now?\n"
+            "(You can always update them later via Configure → API Credentials.)",
+            parent=self,
+        )
+        if answer:
+            self._open_credentials_dialog()
+        else:
+            cfg["env"] = {}
+            try:
+                _zia.save_config(cfg)
+            except Exception:
+                pass
 
     def _build_cmd(self, log_dir: str, output_path: str) -> List[str]:
         """Build the CLI command to run the analyzer."""
@@ -3590,6 +3682,11 @@ def main():
         _gui_diag_finish()
         app.destroy()
     app.protocol("WM_DELETE_WINDOW", _on_close)
+
+    # Deferred first-run environment prompt — fires once the window is
+    # visible and the event loop is running. 700 ms gives the GUI time to
+    # finish layout before showing the dialog.
+    app.after(700, app._check_first_run)
 
     _gui_phase("mainloop_start")
     try:
