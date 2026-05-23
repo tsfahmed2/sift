@@ -1204,4 +1204,63 @@ def run_setup_wizard(config_file: Optional[Path] = None) -> None:
     if not zdx_client_id:
         zdx_client_id = zdx_cfg.get("client_id", "")
 
-    zdx_client_secret = getpass.getpass(f"  Client secret (leave blank
+    zdx_client_secret = getpass.getpass(f"  Client secret (leave blank to keep existing): ")
+    if not zdx_client_secret:
+        zdx_client_secret = zdx_cfg.get("client_secret", "")
+
+    # ── Environment ────────────────────────────────────────────────────────────
+    print("\n── Environment — personalise remediation advice (optional) ──────────")
+    print("  These values replace placeholders like <corporate-dns-ip> in fix")
+    print("  recommendations so report output is copy-paste ready.")
+    print("  Press Enter to skip any field.\n")
+    env_cfg = existing.get("env", {}) or {}
+
+    def _env_input(prompt, key, example):
+        current = env_cfg.get(key, "")
+        shown   = current if current else f"e.g. {example}"
+        val     = input(f"  {prompt} [{shown}]: ").strip()
+        return val if val else current
+
+    corp_domain  = _env_input("Corporate domain ",  "corp_domain",  "corp.example.com")
+    corp_dns_ip  = _env_input("Corporate DNS IP  ",  "corp_dns_ip",  "10.1.2.3")
+    vpn_gateway  = _env_input("VPN gateway FQDN  ",  "vpn_gateway",  "sslvpn.vpn.example.com")
+    internal_app = _env_input("Internal app name ",  "internal_app", "myapp (Azure PNA prefix)")
+
+    # ── Write ──────────────────────────────────────────────────────────────────
+    cfg = {
+        "zia": {
+            "cloud":    cloud,
+            "username": username,
+            "api_key":  api_key,
+            "password": password,
+        },
+        "zpa": {
+            "cloud":         zpa_cloud,
+            "client_id":     client_id,
+            "client_secret": client_secret,
+        },
+        "zdx": {
+            "client_id":     zdx_client_id,
+            "client_secret": zdx_client_secret,
+        },
+        "env": {
+            "corp_domain":  corp_domain,
+            "corp_dns_ip":  corp_dns_ip,
+            "vpn_gateway":  vpn_gateway,
+            "internal_app": internal_app,
+        },
+    }
+
+    save_config(cfg, p)
+    print(f"\nConfig saved to {p}")
+
+    # ── Test ───────────────────────────────────────────────────────────────────
+    test = input("\nTest ZIA connection now? [y/N]: ").strip().lower()
+    if test == "y":
+        print("  Connecting...", end=" ", flush=True)
+        zia = ZIAClient.from_config(cfg)
+        if zia and zia.login():
+            print("OK")
+            zia.logout()
+        else:
+            print("FAILED — check credentials and try again")
