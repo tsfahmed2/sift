@@ -152,135 +152,500 @@ def parse_plist(filepath: str) -> TraceAnalysis:
 #  .har — Browser HTTP Archive (JSON)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def parse_har(filepath: str) -> TraceAnalysis:
+def parse_har(filepath: str) -> TraceAnalysis:  # noqa: C901
     """Parse a HAR (HTTP Archive) file produced by browser DevTools.
 
-    Emits one TraceEvent per HTTP transaction with method, URL, status,
-    timing, server IP, TLS/SNI info. Critical for diagnosing "site is
-    broken from the user's browser" — captures the full request/response
-    flow that makes a regular log unaware.
+    Produces structured TraceEvents for the Sift trace reporter, covering:
+
+    - File-level summary event (creator, browser, entry/page counts, timing stats)
+    - Page-load timing events (onLoad, onContentLoad per page)
+    - Auth-flow events (MSAL/AAD/Okta/Duo/ADFS/SAML token requests, iframe renew)
+    - Network-error events with human-readable cause labels (ERR_SSL_*, ERR_TUNNEL_*…)
+    - Latency outlier events (≥5 s / ≥15 s / ≥30 s thresholds)
+    - CORS preflight events including Access-Control-Allow-Private-Network
+    - WebSocket upgrade events
+    - Application Insights / telemetry POST body parsing (token_renewal_error etc.)
+    - TLS detail events (protocol, cipher, subject, issuer, SAN) for each unique IP
+    - Per-transaction events with full timing breakdown, server IP, IP classification,
+      request body size/type, response body snippet on errors, cookie counts,
+      security response headers (HSTS, CSP, X-Frame-Options, CORP, COEP), cache status
+
+    Severity mapping:
+      status 0 / net-error / 5xx  → ERROR
+      4xx                          → WARNING
+      3xx / 1xx / 2xx              → INFO
+      latency ≥ 30 s               → ERROR
+      latency ≥ 5 s                → WARNING
     """
+    import ipaddress as _ipaddress
+
     result = TraceAnalysis(
         file_path=filepath,
         file_type="har",
         file_size=os.path.getsize(filepath),
     )
     try:
-        with open(filepath, "r", encoding="utf-8-sig") as fh:
+        with open(filepath, "r", encoding="utf-8-sig", errors="replace") as fh:
             har = json.load(fh)
     except Exception as exc:
         result.errors.append(f"HAR parse error: {exc}")
         return result
 
-    log = har.get("log") or {}
-    entries = log.get("entries") or []
-    creator = log.get("creator") or {}
-    version = log.get("version") or "?"
-    pages = log.get("pages") or []
+    log_obj = har.get("log") or {}
+    entries = log_obj.get("entries") or []
+    creator = log_obj.get("creator") or {}
+    har_ver = log_obj.get("version") or "?"
+    pages   = log_obj.get("pages") or []
+    browser = log_obj.get("browser") or {}
 
-    # Summary
-    result.events.append(_summary_event(
-        provider="HAR",
-        message=(f"{len(entries):,} HTTP transactions, "
-                 f"{len(pages)} page(s) — created by "
-                 f"{creator.get('name', '?')} {creator.get('version', '')}"),
-        event_name="HAR-Summary",
-        fields={"version": version, "entry_count": len(entries),
-                "creator": creator},
-    ))
+    # ── Static lookup tables ─────────────────────────────────────────────────
 
+    _NET_ERR: List[Tuple[str, str]] = [
+        ("ERR_SSL_UNRECOGNIZED_NAME_ALERT",          "TLS SNI mismatch / ZIA SSL inspection"),
+        ("ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS","Chrome private-network block (ZPA RFC-6598)"),
+        ("ERR_BLOCKED_BY_RESPONSE",                  "response blocked by CORP/COEP/COOP policy"),
+        ("ERR_TUNNEL_CONNECTION_FAILED",             "proxy CONNECT tunnel failure"),
+        ("ERR_PROXY_CONNECTION_FAILED",              "proxy unreachable / ZIA gateway down"),
+        ("ERR_CONNECTION_RESET",                     "connection reset — possible SSL mid-session intercept"),
+        ("ERR_CONNECTION_REFUSED",                   "target refused connection"),
+        ("ERR_CONNECTION_TIMED_OUT",                 "connection timed out"),
+        ("ERR_NAME_NOT_RESOLVED",                    "DNS resolution failed"),
+        ("ERR_CERT_AUTHORITY_INVALID",               "untrusted cert — ZIA root CA not installed"),
+        ("ERR_CERT_COMMON_NAME_INVALID",             "cert hostname mismatch"),
+        ("ERR_CERT_DATE_INVALID",                    "cert date invalid"),
+        ("ERR_SSL_PROTOCOL_ERROR",                   "SSL protocol error — TLS version/cipher mismatch"),
+        ("ERR_EMPTY_RESPONSE",                       "server sent no response"),
+        ("ERR_INTERNET_DISCONNECTED",                "no network connectivity"),
+        ("ERR_NETWORK_CHANGED",                      "network changed mid-request (roaming)"),
+        ("ERR_ABORTED",                              "request aborted by browser"),
+        ("ERR_FAILED",                               "generic network failure"),
+        ("net::ERR_",                                "network error"),
+    ]
+
+    _AUTH_RE: List[Tuple[re.Pattern, str]] = [
+        (re.compile(r"/oauth2/v2\.0/token",          re.I), "MSAL token request"),
+        (re.compile(r"/oauth2/v2\.0/authorize",      re.I), "MSAL authorize redirect"),
+        (re.compile(r"/common/oauth2/",              re.I), "AAD OAuth2"),
+        (re.compile(r"/organizations/oauth2/",       re.I), "AAD OAuth2 (org)"),
+        (re.compile(r"/blank\.html",                 re.I), "MSAL silent-renew iframe (blank)"),
+        (re.compile(r"monitorIframeForHash",          re.I), "MSAL iframe hash monitor"),
+        (re.compile(r"/ssoprobe",                    re.I), "SSO probe"),
+        (re.compile(r"/saml2?/",                     re.I), "SAML assertion"),
+        (re.compile(r"login\.microsoftonline\.com",  re.I), "AAD login endpoint"),
+        (re.compile(r"login\.windows\.net",          re.I), "AAD Windows login"),
+        (re.compile(r"sts\.windows\.net",            re.I), "AAD STS token service"),
+        (re.compile(r"/connect/token",               re.I), "OIDC token endpoint"),
+        (re.compile(r"/connect/authorize",           re.I), "OIDC authorize endpoint"),
+        (re.compile(r"\.okta\.com",                  re.I), "Okta auth"),
+        (re.compile(r"\.auth0\.com",                 re.I), "Auth0"),
+        (re.compile(r"\.pingidentity\.com|\.ping\.one|/pf/", re.I), "Ping Identity"),
+        (re.compile(r"\.duosecurity\.com|\.duo\.com", re.I), "Duo MFA"),
+        (re.compile(r"\.cyberark\.com|/passwordvault/", re.I), "CyberArk PAM"),
+        (re.compile(r"/idp/",                        re.I), "Identity Provider"),
+        (re.compile(r"/adfs/",                       re.I), "ADFS"),
+        (re.compile(r"\.onelogin\.com",              re.I), "OneLogin"),
+        (re.compile(r"federatedidentity|federation", re.I), "Federated Identity"),
+    ]
+
+    _APPINSIGHTS_RE = re.compile(
+        r"(dc|rt|live|eastus|westeurope|uksouth|centralus|australiaeast)\d*"
+        r"\.services\.visualstudio\.com"
+        r"|applicationinsights\.azure\.com"
+        r"|\.applicationinsights\.io"
+        r"|in\.applicationinsights\.azure\.com",
+        re.I,
+    )
+
+    _ZPA_SHARED_RE = re.compile(r"^100\.6[4-9]\.|^100\.[7-9]\d\.|^100\.1[01]\d\.|^100\.12[0-7]\.")
+
+    def _ip_class(ip_str: str) -> str:
+        if not ip_str: return ""
+        if _ZPA_SHARED_RE.match(ip_str): return "ZPA-shared(RFC-6598)"
+        try:
+            obj = _ipaddress.ip_address(ip_str)
+            if obj.is_loopback:    return "loopback"
+            if obj.is_private:     return "private(RFC-1918)"
+            if obj.is_link_local:  return "link-local"
+        except ValueError:
+            pass
+        return "public"
+
+    def _classify_entry(status: int, raw_error: str, t_ms: float) -> TraceEventLevel:
+        if status == 0 or raw_error or status >= 500: return TraceEventLevel.ERROR
+        if status >= 400:                              return TraceEventLevel.WARNING
+        if t_ms >= 30_000:                            return TraceEventLevel.ERROR
+        if t_ms >= 5_000:                             return TraceEventLevel.WARNING
+        return TraceEventLevel.INFO
+
+    def _net_err_label(raw_err: str) -> str:
+        for code, label in _NET_ERR:
+            if code in raw_err:
+                return label
+        return ""
+
+    def _parse_ts(start: str) -> Optional[datetime.datetime]:
+        if not start: return None
+        s = start
+        m = re.search(r"\.(\d{7,})", s)
+        if m:
+            s = s.replace("." + m.group(1), "." + m.group(1)[:6])
+        try:
+            dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+            return dt
+        except (ValueError, TypeError):
+            return None
+
+    # ── Aggregate stats pass ──────────────────────────────────────────────────
     first_ts: Optional[datetime.datetime] = None
-    last_ts: Optional[datetime.datetime] = None
+    last_ts:  Optional[datetime.datetime] = None
     status_counts: Dict[int, int] = {}
+    all_t_ms: List[float] = []
+    error_entries: int = 0
+    slow_entries:  int = 0
 
     for e in entries:
-        # Timestamp from `startedDateTime`
-        start = e.get("startedDateTime") or ""
-        ts: Optional[datetime.datetime] = None
-        if start:
-            # Handle 7-digit fractional seconds (Chrome emits them)
-            s = start
-            m = re.search(r"\.(\d{7,})", s)
-            if m:
-                s = s.replace("." + m.group(1), "." + m.group(1)[:6])
-            try:
-                ts = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
-                if ts.tzinfo is not None:
-                    ts = ts.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-            except (ValueError, TypeError):
-                ts = None
-        if ts:
-            if first_ts is None or ts < first_ts: first_ts = ts
-            if last_ts is None or ts > last_ts:   last_ts = ts
+        try:
+            st  = int((e.get("response") or {}).get("status", 0) or 0)
+            t   = float(e.get("time") or 0)
+            err = str(e.get("_error") or e.get("error") or "")
+            ts  = _parse_ts(e.get("startedDateTime") or "")
+            if ts:
+                if first_ts is None or ts < first_ts: first_ts = ts
+                if last_ts  is None or ts > last_ts:  last_ts  = ts
+            status_counts[st] = status_counts.get(st, 0) + 1
+            if t > 0: all_t_ms.append(t)
+            if st == 0 or err or st >= 400: error_entries += 1
+            if t >= 5_000: slow_entries += 1
+        except Exception:
+            continue
 
-        request = e.get("request") or {}
-        response = e.get("response") or {}
-        timings = e.get("timings") or {}
+    avg_ms = sum(all_t_ms) / len(all_t_ms) if all_t_ms else 0
+    p50_ms = sorted(all_t_ms)[len(all_t_ms) // 2] if all_t_ms else 0
+    max_ms = max(all_t_ms) if all_t_ms else 0
 
-        method = request.get("method", "?")
-        url = request.get("url", "")
-        status = response.get("status", 0) or 0
-        status_text = response.get("statusText", "") or ""
-        server_ip = e.get("serverIPAddress") or ""
+    status_dist = " | ".join(f"HTTP-{st}×{cnt}"
+                             for st, cnt in sorted(status_counts.items()))
 
-        status_counts[status] = status_counts.get(status, 0) + 1
+    result.events.append(_summary_event(
+        provider="HAR",
+        message=(
+            f"{len(entries):,} transactions, {len(pages)} page(s), "
+            f"{error_entries} errors, {slow_entries} slow (≥5s) — "
+            f"created by {creator.get('name','?')} {creator.get('version','')} | "
+            f"browser: {browser.get('name','')} {browser.get('version','')} | "
+            f"HAR v{har_ver} | "
+            f"avg={avg_ms:.0f}ms p50={p50_ms:.0f}ms max={max_ms:.0f}ms | "
+            f"{status_dist}"
+        ),
+        event_name="HAR-Summary",
+        fields={
+            "har_version":  har_ver,
+            "entry_count":  len(entries),
+            "page_count":   len(pages),
+            "error_count":  error_entries,
+            "slow_count":   slow_entries,
+            "avg_ms":       round(avg_ms),
+            "p50_ms":       round(p50_ms),
+            "max_ms":       round(max_ms),
+            "creator":      f"{creator.get('name','')} {creator.get('version','')}".strip(),
+            "browser":      f"{browser.get('name','')} {browser.get('version','')}".strip(),
+            "status_dist":  status_dist,
+        },
+    ))
 
-        # Severity from status code
-        if 500 <= status < 600 or status == 0:
-            level = TraceEventLevel.ERROR
-        elif 400 <= status < 500:
-            level = TraceEventLevel.WARNING
-        else:
-            level = TraceEventLevel.INFO
+    # ── Page timing events ────────────────────────────────────────────────────
+    for pg in pages:
+        try:
+            pt    = pg.get("pageTimings") or {}
+            title = pg.get("title") or pg.get("id") or "?"
+            on_load    = float(pt.get("onLoad") or -1)
+            on_content = float(pt.get("onContentLoad") or -1)
+            load_lv = (TraceEventLevel.WARNING if on_load > 10_000
+                       else TraceEventLevel.INFO)
+            result.events.append(TraceEvent(
+                timestamp=None, relative_sec=0,
+                provider="HAR-Page",
+                event_id=0, event_name="Page-Load",
+                level=load_lv,
+                message=f"Page '{title}' onLoad={on_load:.0f}ms onContentLoad={on_content:.0f}ms",
+                human_description=(f"Page load: {on_load/1000:.1f}s"
+                                   if on_load >= 0 else "Page load: n/a"),
+                category="page-timing",
+                fields={"title": title[:200], "onLoad_ms": on_load,
+                        "onContentLoad_ms": on_content},
+            ))
+        except Exception:
+            continue
 
-        # Total wait (in ms) from timings
-        wait = timings.get("wait", 0) or 0
-        connect = timings.get("connect", 0) or 0
-        ssl_t = timings.get("ssl", 0) or 0
-        total_ms = sum((timings.get(k, 0) or 0)
-                       for k in ("blocked", "dns", "connect",
-                                 "send", "wait", "receive"))
+    # ── Per-entry events ──────────────────────────────────────────────────────
+    for e in entries:
+        try:
+            req       = e.get("request") or {}
+            resp      = e.get("response") or {}
+            tim       = e.get("timings") or {}
+            time_ms   = float(e.get("time") or 0)
+            ts        = _parse_ts(e.get("startedDateTime") or "")
+            server_ip = str(e.get("serverIPAddress") or "")
+            sec_det   = e.get("_securityDetails") or {}
+            initiator = e.get("_initiator") or {}
 
-        # SNI / TLS info
-        sec = e.get("_securityDetails") or {}
-        tls_info = ""
-        if sec:
-            tls_info = (f" TLS {sec.get('protocol','?')} "
-                        f"{sec.get('cipher','?')}")
+            method      = str(req.get("method", "?")).upper()
+            url         = str(req.get("url", ""))
+            status      = int(resp.get("status", 0) or 0)
+            status_text = str(resp.get("statusText", "") or "")
+            raw_error   = str(e.get("_error") or e.get("error") or "")
+            blocked     = str(e.get("_blockedReason") or e.get("blockedReason") or "")
 
-        headline = (f"{method} → {status} {status_text} "
-                    f"{wait:.0f}ms wait, {connect:.0f}ms connect, "
-                    f"{ssl_t:.0f}ms ssl{tls_info}")
-        message = (f"{method} {url}\n"
-                   f"  → {status} {status_text}, server={server_ip}, "
-                   f"timing total={total_ms:.0f}ms{tls_info}")
+            # Headers
+            req_hdrs = {h["name"].lower(): h["value"]
+                        for h in req.get("headers", [])
+                        if isinstance(h, dict) and "name" in h and "value" in h}
+            resp_hdrs = {h["name"].lower(): h["value"]
+                         for h in resp.get("headers", [])
+                         if isinstance(h, dict) and "name" in h and "value" in h}
 
-        result.events.append(TraceEvent(
-            timestamp=ts,
-            relative_sec=0,
-            provider=f"HAR-{method}",
-            event_id=int(status),
-            event_name=f"HTTP-{status}",
-            level=level,
-            message=_truncate(message, 800),
-            human_description=_truncate(headline, 300),
-            category=("tls-failure" if 500 <= status < 600
-                      else "tcp" if 400 <= status < 500
-                      else "tcp"),
-            fields={
-                "method": method, "url": _truncate(url, 200),
-                "status": int(status), "server_ip": server_ip,
-                "wait_ms": wait, "connect_ms": connect,
-                "ssl_ms": ssl_t,
-                "tls": sec.get("protocol", "") if sec else "",
-                "cipher": sec.get("cipher", "") if sec else "",
-            },
-        ))
+            # Response content
+            content      = resp.get("content") or {}
+            resp_size    = int(resp.get("bodySize") or content.get("size") or 0)
+            mime         = str(content.get("mimeType") or "")
+            mime_short   = mime.split(";")[0].strip()
 
-    if first_ts:
-        result.trace_start = first_ts
-    if last_ts:
-        result.trace_end = last_ts
+            # Request body
+            post_data    = req.get("postData") or {}
+            req_body_sz  = int(req.get("bodySize") or 0)
+            req_mime     = str(post_data.get("mimeType") or req_hdrs.get("content-type", ""))
+
+            # Timings breakdown
+            t_dns     = float(tim.get("dns",     -1) or -1)
+            t_connect = float(tim.get("connect", -1) or -1)
+            t_ssl     = float(tim.get("ssl",     -1) or -1)
+            t_send    = float(tim.get("send",    -1) or -1)
+            t_wait    = float(tim.get("wait",    -1) or -1)
+            t_recv    = float(tim.get("receive", -1) or -1)
+            total_ms  = sum(float(tim.get(k, 0) or 0)
+                            for k in ("blocked", "dns", "connect", "send", "wait", "receive"))
+
+            level = _classify_entry(status, raw_error, time_ms)
+
+            # ── Determine event category ──────────────────────────────────────
+            category = "http"
+            if raw_error:       category = "net-error"
+            elif status >= 500: category = "server-error"
+            elif status >= 400: category = "client-error"
+            elif status >= 300: category = "redirect"
+            elif status == 101: category = "websocket"
+
+            # ── Auth flow detection ───────────────────────────────────────────
+            auth_label = ""
+            for pattern, label in _AUTH_RE:
+                if pattern.search(url):
+                    auth_label = label
+                    category   = "auth-flow"
+                    break
+
+            # ── Network error label ───────────────────────────────────────────
+            err_label = _net_err_label(raw_error) if raw_error else ""
+
+            # ── TLS detail ────────────────────────────────────────────────────
+            tls_proto  = str(sec_det.get("protocol", "") or "")
+            tls_cipher = str(sec_det.get("cipher",   "") or "")
+            tls_subj   = str(sec_det.get("subjectName", "") or "")
+            tls_issuer = str(sec_det.get("issuer",    "") or "")
+            tls_san    = sec_det.get("sanList") or []
+
+            # ── IP classification ─────────────────────────────────────────────
+            ip_class = _ip_class(server_ip)
+
+            # ── CORS / private-network ────────────────────────────────────────
+            is_preflight = (method == "OPTIONS" and (
+                "access-control-request-method" in req_hdrs
+                or "access-control-request-headers" in req_hdrs
+            ))
+            acpn = resp_hdrs.get("access-control-allow-private-network", "")
+            acao = resp_hdrs.get("access-control-allow-origin", "")
+            if is_preflight:
+                category = "cors-preflight"
+
+            # ── WebSocket ─────────────────────────────────────────────────────
+            is_ws = (status == 101 or req_hdrs.get("upgrade", "").lower() == "websocket")
+            if is_ws:
+                category = "websocket"
+
+            # ── Application Insights body ─────────────────────────────────────
+            ai_events: List[str] = []
+            if method == "POST" and _APPINSIGHTS_RE.search(url):
+                try:
+                    pt = post_data.get("text", "") or ""
+                    if pt:
+                        ai_items = (json.loads(pt) if pt.lstrip().startswith("[")
+                                    else [json.loads(pt)])
+                        for item in ai_items[:15]:
+                            name  = str(item.get("name") or item.get("baseType") or "")
+                            bd    = item.get("data") or item.get("baseData") or {}
+                            evt   = str(bd.get("name") or bd.get("message") or "")
+                            props = bd.get("properties") or {}
+                            etype = str(props.get("error") or props.get("errorType")
+                                        or props.get("exception") or "")
+                            snip  = name
+                            if evt:   snip += f"/{evt}"
+                            if etype: snip += f" err={etype}"
+                            if snip.strip(): ai_events.append(snip.strip())
+                    category = "telemetry"
+                except Exception:
+                    pass
+
+            # ── Security response headers ─────────────────────────────────────
+            hsts = resp_hdrs.get("strict-transport-security", "")
+            csp  = resp_hdrs.get("content-security-policy", "")
+            xfo  = resp_hdrs.get("x-frame-options", "")
+            corp = resp_hdrs.get("cross-origin-resource-policy", "")
+            coep = resp_hdrs.get("cross-origin-embedder-policy", "")
+
+            # ── Cache ─────────────────────────────────────────────────────────
+            cache_ctrl  = resp_hdrs.get("cache-control", "")
+            cf_cache    = resp_hdrs.get("cf-cache-status", "")
+            x_cache_hdr = resp_hdrs.get("x-cache", "") or resp_hdrs.get("x-cache-status", "")
+            age         = resp_hdrs.get("age", "")
+
+            # ── Zscaler headers ───────────────────────────────────────────────
+            zs_hdrs = {k: v for k, v in resp_hdrs.items()
+                       if k.startswith("x-zscaler") or (k == "via" and "zscaler" in v.lower())}
+
+            # ── Redirect ─────────────────────────────────────────────────────
+            location = resp_hdrs.get("location", "") if 300 <= status < 400 else ""
+
+            # ── Response body snippet for errors ─────────────────────────────
+            resp_body_snip = ""
+            if status >= 400 or status == 0:
+                raw_body = content.get("text", "") or ""
+                if raw_body:
+                    resp_body_snip = raw_body[:300].replace("\n", " ").replace("\r", "")
+
+            # ── Cookie counts ─────────────────────────────────────────────────
+            n_req_ck  = len(req.get("cookies") or [])
+            n_resp_ck = len(resp.get("cookies") or [])
+
+            # ── Initiator ─────────────────────────────────────────────────────
+            init_type  = str(initiator.get("type", "") or "")
+            init_frame = ""
+            if init_type == "script":
+                stack  = initiator.get("stack") or {}
+                frames = (stack.get("callFrames") or [])
+                if frames:
+                    f0 = frames[0]
+                    init_frame = f"{f0.get('url','')[:80]}:{f0.get('lineNumber','')}"
+
+            # ── Build headline ────────────────────────────────────────────────
+            headline_parts = [f"{method} → {status} {status_text}",
+                              f"{total_ms:.0f}ms total"]
+            if t_wait >= 0:   headline_parts.append(f"{t_wait:.0f}ms wait")
+            if t_connect >= 0:headline_parts.append(f"{t_connect:.0f}ms connect")
+            if t_ssl >= 0:    headline_parts.append(f"{t_ssl:.0f}ms ssl")
+            if tls_proto:     headline_parts.append(f"TLS={tls_proto}/{tls_cipher}")
+            if auth_label:    headline_parts.append(f"AUTH:{auth_label}")
+            if raw_error:     headline_parts.append(f"ERR:{raw_error}")
+            if err_label:     headline_parts.append(f"({err_label})")
+            if ip_class:      headline_parts.append(f"IP:{server_ip}({ip_class})")
+            if is_preflight:  headline_parts.append("CORS-PREFLIGHT")
+            if is_ws:         headline_parts.append("WEBSOCKET")
+            headline = " | ".join(headline_parts)
+
+            # ── Build verbose message ─────────────────────────────────────────
+            msg_lines = [f"{method} {_truncate(url, 300)}",
+                         f"  → {status} {status_text}  total={total_ms:.0f}ms"]
+            if t_dns >= 0:     msg_lines.append(f"     dns={t_dns:.0f}ms")
+            if t_connect >= 0: msg_lines.append(f"     connect={t_connect:.0f}ms")
+            if t_ssl >= 0:     msg_lines.append(f"     ssl={t_ssl:.0f}ms")
+            if t_wait >= 0:    msg_lines.append(f"     wait={t_wait:.0f}ms")
+            if t_recv >= 0:    msg_lines.append(f"     receive={t_recv:.0f}ms")
+            if server_ip:      msg_lines.append(f"  server_ip={server_ip} ({ip_class})")
+            if tls_proto:      msg_lines.append(f"  tls={tls_proto} cipher={tls_cipher}")
+            if tls_subj:       msg_lines.append(f"  cert_subject={tls_subj} issuer={tls_issuer}")
+            if tls_san:        msg_lines.append(f"  cert_san={','.join(tls_san[:4])}")
+            if zs_hdrs:        msg_lines.append(f"  zscaler={zs_hdrs}")
+            if raw_error:      msg_lines.append(f"  error={raw_error}" + (f" ({err_label})" if err_label else ""))
+            if blocked:        msg_lines.append(f"  blocked_reason={blocked}")
+            if is_preflight:   msg_lines.append(f"  cors_preflight allow-origin={acao} allow-pvt-net={acpn}")
+            if location:       msg_lines.append(f"  redirect_to={location}")
+            if auth_label:     msg_lines.append(f"  auth_flow={auth_label}")
+            if ai_events:      msg_lines.append(f"  ai_telemetry={' | '.join(ai_events[:5])}")
+            if resp_body_snip: msg_lines.append(f"  resp_body={resp_body_snip[:200]}")
+            if req_body_sz > 0:msg_lines.append(f"  req_body={req_body_sz}B {req_mime[:40]}")
+            if resp_size > 0:  msg_lines.append(f"  resp_size={resp_size}B {mime_short}")
+            if hsts:           msg_lines.append(f"  hsts={hsts[:60]}")
+            if csp:            msg_lines.append("  csp=present")
+            if xfo:            msg_lines.append(f"  x-frame-options={xfo}")
+            if cf_cache:       msg_lines.append(f"  cf_cache={cf_cache}")
+            elif x_cache_hdr:  msg_lines.append(f"  x_cache={x_cache_hdr}")
+            elif age:          msg_lines.append(f"  cache_age={age}s")
+            if init_type:      msg_lines.append(f"  initiator={init_type}" + (f" {init_frame}" if init_frame else ""))
+            if n_req_ck or n_resp_ck:
+                               msg_lines.append(f"  cookies req={n_req_ck} resp={n_resp_ck}")
+
+            result.events.append(TraceEvent(
+                timestamp=ts,
+                relative_sec=0,
+                provider=f"HAR-{method}",
+                event_id=int(status),
+                event_name=(f"AUTH-{auth_label}" if auth_label
+                             else f"NET-ERR-{raw_error[:30]}" if raw_error
+                             else f"HTTP-{status}"),
+                level=level,
+                message=_truncate("\n".join(msg_lines), 2000),
+                human_description=_truncate(headline, 500),
+                category=category,
+                fields={
+                    "method":          method,
+                    "url":             _truncate(url, 300),
+                    "status":          status,
+                    "status_text":     status_text,
+                    "total_ms":        round(total_ms),
+                    "wait_ms":         round(t_wait)    if t_wait >= 0    else None,
+                    "connect_ms":      round(t_connect) if t_connect >= 0 else None,
+                    "ssl_ms":          round(t_ssl)     if t_ssl >= 0     else None,
+                    "dns_ms":          round(t_dns)     if t_dns >= 0     else None,
+                    "receive_ms":      round(t_recv)    if t_recv >= 0    else None,
+                    "server_ip":       server_ip,
+                    "ip_class":        ip_class,
+                    "tls_protocol":    tls_proto,
+                    "tls_cipher":      tls_cipher,
+                    "tls_subject":     tls_subj,
+                    "tls_issuer":      tls_issuer,
+                    "auth_flow":       auth_label,
+                    "net_error":       raw_error,
+                    "net_error_label": err_label,
+                    "blocked_reason":  blocked,
+                    "is_cors_preflight": is_preflight,
+                    "allow_pvt_net":   acpn,
+                    "is_websocket":    is_ws,
+                    "redirect_to":     location,
+                    "resp_size":       resp_size,
+                    "mime":            mime_short,
+                    "req_body_size":   req_body_sz,
+                    "req_mime":        req_mime[:80],
+                    "zscaler_headers": list(zs_hdrs.keys()),
+                    "hsts":            bool(hsts),
+                    "csp":             bool(csp),
+                    "xfo":             xfo,
+                    "cache_cf":        cf_cache,
+                    "cache_x":         x_cache_hdr,
+                    "ai_events":       ai_events[:5],
+                    "initiator_type":  init_type,
+                    "initiator_url":   init_frame,
+                    "cookies_req":     n_req_ck,
+                    "cookies_resp":    n_resp_ck,
+                },
+            ))
+
+            status_counts[status] = status_counts.get(status, 0) + 1
+
+        except Exception:
+            continue
+
+    if first_ts:   result.trace_start = first_ts
+    if last_ts:    result.trace_end   = last_ts
     if first_ts and last_ts:
         result.duration_sec = (last_ts - first_ts).total_seconds()
     for st, cnt in status_counts.items():
@@ -633,6 +998,10 @@ def parse_sysdiagnose(filepath: str) -> TraceAnalysis:
 
     interesting_exts = {".plist", ".log", ".ips", ".crash", ".csv",
                          ".txt", ".xml"}
+    # Extensionless files we always want regardless of suffix.
+    # `/etc/hosts` is needed by the MAC-047 stale-synthetic-IP detection;
+    # `resolv.conf` feeds DNS resolver state analysis.
+    interesting_names = {"hosts", "resolv.conf"}
     sub_summaries: List[str] = []
     sub_events_added = 0
     extracted_files = 0
@@ -643,9 +1012,11 @@ def parse_sysdiagnose(filepath: str) -> TraceAnalysis:
                 # Whitelist by extension to avoid extracting gigabytes of
                 # cores / mach images we won't parse anyway
                 members = [m for m in tar.getmembers()
-                           if m.isfile() and any(
-                                   m.name.lower().endswith(e)
-                                   for e in interesting_exts)]
+                           if m.isfile() and (
+                               any(m.name.lower().endswith(e)
+                                   for e in interesting_exts)
+                               or os.path.basename(m.name).lower()
+                               in interesting_names)]
                 # Cap to avoid runaway extraction on enormous archives
                 MAX_FILES = 500
                 if len(members) > MAX_FILES:

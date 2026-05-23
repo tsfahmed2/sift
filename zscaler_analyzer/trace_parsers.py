@@ -187,6 +187,13 @@ RASMAN_GUID          = _guid_bytes("A5B92092-0E07-4234-9D5A-E3C8FDABE7CA")
 SCHANNEL_GUID        = _guid_bytes("37D2C3CD-C5D4-4587-8531-4696C44244C8")
 WDIAG_GUID           = _guid_bytes("E4FF9B43-B891-4A53-9A2E-2CA4F0B1E7F0")
 
+# Wi-Fi / network providers added 2026-05-20 after observing them in GEICO
+# Win11 24H2 wlan-report-latest.cab. EapHost is the smoking gun for 802.1X
+# auth events that accompany the BE201 reconnect storms (NET-049 / WIN-020).
+EAPHOST_GUID         = _guid_bytes("6EB8DB94-FE96-443F-A366-5FE0CEE7FB1C")
+NDIS_PACKET_CAP_GUID = _guid_bytes("2ED6006E-4729-4609-B423-3EE7BCD678EF")
+NET_CORRELATION_GUID = _guid_bytes("83ED54F0-4D48-4E45-B16E-726FFD1FA4AF")
+
 # Map GUID bytes → friendly provider name
 PROVIDER_NAMES: Dict[bytes, str] = {
     WLAN_AUTOCONFIG_GUID: "WLAN-AutoConfig",
@@ -200,6 +207,9 @@ PROVIDER_NAMES: Dict[bytes, str] = {
     IPSEC_GUID:           "IPsec",
     RASMAN_GUID:          "RasMan",
     SCHANNEL_GUID:        "SChannel",
+    EAPHOST_GUID:         "EapHost",
+    NDIS_PACKET_CAP_GUID: "NDIS-PacketCapture",
+    NET_CORRELATION_GUID: "Networking-Correlation",
 }
 
 # WLAN-AutoConfig well-known event IDs
@@ -295,6 +305,75 @@ def _decode_conn_state_signal(payload: bytes) -> int:
     return -1
 
 
+def _scan_etl_for_known_providers(
+    data: bytes,
+    perf_freq: int = 10_000_000,
+    base_filetime: int = 0,
+) -> List[dict]:
+    """Win11 24H2 fallback: scan the full ETL byte stream for occurrences of
+    known provider GUIDs. For each match, extract the event using the
+    layout we reverse-engineered from real Win11 24H2 Wifi.etl bytes:
+
+        pos-8 ..pos-1  : 8-byte QPC timestamp
+        pos+0 ..pos+15 : provider GUID (16 bytes)
+        pos+16..pos+17 : 2-byte event ID
+        pos+18..pos+19 : version + opcode-class byte
+        pos+20..      : payload
+
+    This bypasses the classic-event-record offset arithmetic (which
+    misaligns on Win11 24H2 variant headers and ends up reading garbage
+    GUIDs from mid-payload). False-positive rate is essentially zero for
+    long provider GUIDs.
+
+    Returns event dicts in the same shape the classic walker emits, so
+    downstream code is layout-agnostic.
+    """
+    events: List[dict] = []
+    seen_positions: set = set()  # dedupe; the classic walker may have already
+                                  # caught some of these events
+    for guid, name in PROVIDER_NAMES.items():
+        pos = 0
+        while True:
+            pos = data.find(guid, pos)
+            if pos < 0:
+                break
+            # Need 8 bytes before and at least 4 bytes after for header+id
+            if pos < 8 or pos + 20 > len(data):
+                pos += 16
+                continue
+            if pos in seen_positions:
+                pos += 16
+                continue
+            seen_positions.add(pos)
+            try:
+                qpc = struct.unpack_from("<Q", data, pos - 8)[0]
+                ev_id = struct.unpack_from("<H", data, pos + 16)[0]
+                ev_version_opcode = struct.unpack_from("<H", data, pos + 18)[0]
+                # Heuristic sanity: discard matches where the QPC is wildly
+                # out of band (e.g. > 2^60). Real QPCs in a single trace
+                # cluster within a few hours' worth of ticks.
+                if qpc > (1 << 60):
+                    pos += 16
+                    continue
+                # Payload: grab the next 64 bytes after the event header for
+                # detection-pattern matching downstream.
+                payload = data[pos + 20: min(pos + 84, len(data))]
+                events.append({
+                    "qpc": qpc,
+                    "provider": name,
+                    "id": ev_id,
+                    "level": (ev_version_opcode >> 8) & 0xFF or 4,
+                    "opcode": ev_version_opcode & 0xFF,
+                    "payload": payload,
+                })
+            except struct.error:
+                pass
+            pos += 16
+    # Sort by QPC so caller can derive duration from min/max
+    events.sort(key=lambda e: e["qpc"])
+    return events
+
+
 def _decode_roam_rssi(payload: bytes) -> int:
     """Extract RSSI (signed dBm) from a ROAM_DECISION (20025) event payload.
     The RSSI is a signed 32-bit int at the last 4 bytes of the payload."""
@@ -386,6 +465,14 @@ def parse_etl(filepath: str) -> TraceAnalysis:
     all_raw_events: List[dict] = []
     provider_counts: Dict[str, int] = Counter()
     all_driver_qpcs: List[int] = []  # for driver telemetry timing
+    # Track compressed-header events. Win11 24H2 enables
+    # EVENT_HEADER_FLAG_HEADER_COMPRESSED (0x4000) by default on most
+    # providers — the GUID is a reference to a cached table, not literal,
+    # so the classic offset+24..+40 read produces garbage. Counting these
+    # gives us a credible "ETL is mostly compressed and we can't decode
+    # it" message instead of silently returning nothing useful.
+    compressed_event_count = 0
+    classic_event_count = 0
 
     for buf_idx in range(num_buffers):
         buf_start = buf_idx * BUF_SIZE
@@ -405,6 +492,18 @@ def parse_etl(filepath: str) -> TraceAnalysis:
             ev_size = struct.unpack_from("<H", buf, offset)[0]
             if ev_size < 50 or ev_size > b_size:
                 break
+
+            # EVENT_HEADER.Flags at offset+2. EVENT_HEADER_FLAG_HEADER_COMPRESSED
+            # is 0x4000. When set, the GUID at offset+24 is a reference into
+            # a per-trace cached table (not a literal GUID) and the classic
+            # offset+24..+40 read produces nonsense.
+            ev_flags = struct.unpack_from("<H", buf, offset + 2)[0]
+            if ev_flags & 0x4000:
+                compressed_event_count += 1
+                offset += ev_size
+                offset = (offset + 7) & ~7
+                continue
+            classic_event_count += 1
 
             ev_ts = struct.unpack_from("<Q", buf, offset + 16)[0]
             provider = bytes(buf[offset + 24: offset + 40])
@@ -439,8 +538,57 @@ def parse_etl(filepath: str) -> TraceAnalysis:
 
     result.provider_counts = dict(provider_counts)
 
+    # Surface the compressed/classic ratio so the user knows whether the
+    # parser's silence means "no relevant events" or "the parser can't read
+    # this trace because Win11 24H2 compressed all the headers."
+    total_events = compressed_event_count + classic_event_count
+    if total_events > 0:
+        result.provider_counts["__ETL-Events-Total"] = total_events
+        result.provider_counts["__ETL-Events-Classic"] = classic_event_count
+        result.provider_counts["__ETL-Events-Compressed-Header"] = compressed_event_count
+
+    # ── Hybrid scan-for-known-providers fallback ───────────────────────────
+    # On Win11 24H2 ETL traces, the classic walker misaligns and ends up
+    # reading garbage from mid-payload — Sift used to report 6 WLAN-AutoConfig
+    # events when the file actually contains 3,272 of them. Confirmed by
+    # byte-scanning for known provider GUIDs at any alignment.
+    #
+    # We always run the scan and merge with the classic walker's results,
+    # deduping by (provider, qpc) so we don't double-count when both paths
+    # see the same event.
+    scan_events = _scan_etl_for_known_providers(alldata, perf_freq)
+    if scan_events:
+        seen = {(e["provider"], e["qpc"]) for e in all_raw_events}
+        added = 0
+        for ev in scan_events:
+            key = (ev["provider"], ev["qpc"])
+            if key in seen:
+                continue
+            seen.add(key)
+            all_raw_events.append(ev)
+            provider_counts[ev["provider"]] = provider_counts.get(ev["provider"], 0) + 1
+            added += 1
+        if added:
+            result.provider_counts = dict(provider_counts)
+            result.provider_counts["__Scan-Recovered-Events"] = added
+
     if not all_raw_events:
-        result.errors.append("No recognized network/WiFi events found in ETL file")
+        # If most events have compressed headers, say so explicitly. This is
+        # the Win11 24H2 default and is not a Sift bug — it requires
+        # manifest-aware decoding that classic ETL parsers don't do.
+        if compressed_event_count > 10 and compressed_event_count >= classic_event_count * 4:
+            result.errors.append(
+                f"ETL contains {compressed_event_count:,} compressed-header "
+                f"events (EVENT_HEADER_FLAG_HEADER_COMPRESSED 0x4000) and only "
+                f"{classic_event_count:,} classic events. Win11 24H2 enables "
+                f"this format by default. The classic-format extractor in "
+                f"parse_etl cannot decode compressed headers; use 'netsh "
+                f"trace convert input=<file>.etl output=<file>.txt dump=TXT' "
+                f"on a Windows host to convert, or fall back to System.evtx "
+                f"(same WLAN-AutoConfig events live there)."
+            )
+        else:
+            result.errors.append("No recognized network/WiFi events found in ETL file")
         # Still report driver telemetry count
         if all_driver_qpcs:
             result.provider_counts["WLAN-Driver-Telemetry"] = len(all_driver_qpcs)
@@ -2381,18 +2529,29 @@ def _extract_cab_native(filepath: str, outdir: str) -> bool:
                 if comp_type == 0:  # No compression
                     raw_bytes += blk_data
                 elif comp_type == 1:  # MSZIP
-                    # MSZIP blocks start with 'CK' signature
+                    # Each CFDATA block is independently deflate-compressed,
+                    # but blocks 2..N use the previous block's last 32KB of
+                    # *uncompressed* output as the sliding-window dictionary.
+                    # Calling zlib.decompress() without zdict only works for
+                    # block 1 — subsequent blocks decode to garbage (or raise
+                    # zlib.error), which was silently dropping ~85% of file
+                    # content from multi-block MSZIP cabinets (e.g.
+                    # wlan-report-latest.cab).
                     if blk_data[:2] == b"CK":
                         try:
                             import zlib
-                            raw_bytes += zlib.decompress(blk_data[2:], -15)
+                            zdict = raw_bytes[-32768:] if raw_bytes else b""
+                            d = zlib.decompressobj(-zlib.MAX_WBITS, zdict=zdict)
+                            raw_bytes += d.decompress(blk_data[2:]) + d.flush()
                         except zlib.error:
-                            raw_bytes += blk_data[2:]
-                    else:
-                        raw_bytes += blk_data
+                            # malformed block — skip, don't pollute subsequent
+                            # block offsets with raw deflate bytes
+                            pass
+                    # else: non-'CK' MSZIP block is invalid; skip
                 else:
-                    # LZX or other — can't decompress, save raw
-                    raw_bytes += blk_data
+                    # LZX or Quantum — would need an external decoder.
+                    # Don't append raw bytes; that corrupts file offsets.
+                    pass
 
                 blk_off += 8 + comp_sz
 

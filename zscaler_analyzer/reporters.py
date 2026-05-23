@@ -46,6 +46,9 @@ from .reporters_svg import (
 # Import trace analysis builder
 from .reporters_trace import _build_trace_analysis_html
 
+# Import traffic routing summary builder
+from .reporters_bypass_intel import build_traffic_routing_html as _build_traffic_routing_html
+
 try:
     from .template_renderer import render_html_report as render_report_template
     TEMPLATE_RENDERER_AVAILABLE = True
@@ -1304,6 +1307,7 @@ def generate_html_report(
                 'log_files_html': log_files_html,
                 'interactive_timeline_html': interactive_timeline_html,
                 'global_timeline_html': global_timeline_html,
+                'bypass_intel_html': _build_traffic_routing_html(collector),
                 'trace_analysis_html': _build_trace_analysis_html(trace_analyses, deep_results),
             }
             html = render_report_template(template_context)
@@ -1626,6 +1630,8 @@ def generate_html_report(
     {interactive_timeline_html}
 
     {global_timeline_html}
+
+    {_build_traffic_routing_html(collector)}
 
     {_build_trace_analysis_html(trace_analyses, deep_results)}
 

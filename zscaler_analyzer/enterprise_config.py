@@ -418,10 +418,12 @@ def auto_detect_pac_urls(log_lines: List[str], max_scan: int = 200000) -> List[s
 # PAC bodies don't grow without bound — even minified PAC files top out at
 # a few thousand lines. If we've collected more than this many lines while
 # in_pac mode is True, the brace-depth heuristic has latched on to log
-# noise and we should bail out. Empirically observed: a Steve Nahra bundle
-# produced a 96 MB / 5-block allocation here when latch-on caught the rest
-# of a 768k-line corpus.
-_MAX_PAC_BODY_LINES = 50000
+# noise and we should DISCARD the body. Empirically observed: a Steve
+# Nahra bundle produced a 96 MB / 5-block allocation here when latch-on
+# caught the rest of a 768k-line corpus. A second pass with the cap at
+# 50,000 still produced a 91 MB / 1-block allocation — confirming that
+# even capped runaway accumulation is too much. Keep this tight.
+_MAX_PAC_BODY_LINES = 5000
 
 # How many CONSECUTIVE timestamped log lines we need to see while in_pac
 # mode is active before we conclude the PAC block has ended (independent
@@ -463,10 +465,18 @@ def auto_extract_pac_content(log_lines: List[str], max_scan: int = 500000) -> di
     consecutive_log_lines = 0
     scan_lines = log_lines if max_scan == 0 else log_lines[:max_scan]
 
-    def _close_current_pac():
-        """Emit current_pac as a body (if substantive) and reset state."""
+    def _close_current_pac(emit: bool = True):
+        """Reset PAC accumulation state.
+
+        ``emit=True`` (the normal path): join current_pac into a string
+        and append to pac_bodies. ``emit=False`` (the runaway-cap path):
+        DROP current_pac without joining. The 91 MB / 1-block allocation
+        observed in tracemalloc came from joining a list that had
+        latched onto log noise — that body would never have parsed as
+        PAC anyway, so building the string was pure waste.
+        """
         nonlocal in_pac, current_pac, brace_depth, consecutive_log_lines
-        if current_pac and len(current_pac) > 2:
+        if emit and current_pac and len(current_pac) > 2:
             pac_bodies.append("\n".join(current_pac))
         in_pac = False
         current_pac = []
@@ -486,8 +496,10 @@ def auto_extract_pac_content(log_lines: List[str], max_scan: int = 500000) -> di
                 continue
         else:
             # Runaway guard: brace heuristic latched on to log noise.
+            # Discard the body — it's not real PAC content. Joining it
+            # would produce a multi-MB string that no caller can parse.
             if len(current_pac) >= _MAX_PAC_BODY_LINES:
-                _close_current_pac()
+                _close_current_pac(emit=False)
                 continue
 
             # Check if this line is a timestamp-prefixed log line (new log entry)
