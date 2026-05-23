@@ -236,3 +236,312 @@
   fixes:
   - Confirm with the network team whether Zscaler is supposed to use VPN or direct egress. If direct (split-tunnel), this is expected — close as informational.
   - If the VPN should carry Zscaler traffic, check the AnyConnect profile's split-tunnel exclude list — Zscaler IP ranges may be excluded when they should be included.
+
+- id: NET-042
+  name: Network Interface Switch — Wi-Fi ↔ Ethernet
+  severity: LOW
+  category: Network
+  platforms:
+  - macos
+  - windows
+  description: 'The active physical network interface changed between Wi-Fi and Ethernet (e.g., docking station plug/unplug, cable insertion). ZCC sees this as a NETWORK_CHANGE event and tears down Z-Tunnel 2.0 briefly while it re-evaluates the trusted-network state and re-establishes the tunnel on the new interface. Expected when users physically move between docked and undocked positions — becomes a problem only when correlated with sustained ZIA outages or TUNNEL-002 reconnect failures.
+
+    Timeline anchor: explains brief tunnel re-establishment loops that otherwise appear unmotivated. macOS surfaces this via `nwpathd` and `kernel` link-state lines; Windows via the `Microsoft-Windows-NetworkProfile/Operational` event log (EventID 10000/10001).
+
+    '
+  log_sources:
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  - .*\.evtx
+  - NetworkProfile.*\.log
+  detect:
+    match:
+      any_of:
+      - nwpathd.*path.*satisfied.*interface.*en\d+\[(?:wifi|ethernet)\]
+      - 'kernel.*en\d+: Link (?:Up|Down)'
+      - 'Microsoft-Windows-NetworkProfile.*EventID:?\s*1000[01]'
+      - NetworkProfile.*Operational.*1000[01]
+      sources:
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+      - .*\.evtx
+      - NetworkProfile.*\.log
+  fixes:
+  - Informational — interface switches are expected behavior when docking/undocking.
+  - 'CORRELATE: if DISC-001 / TUNNEL-002 fires within 60 s of this event, the disconnect is interface-switch-caused and ZCC will normally reconnect automatically. No action required unless the reconnect fails.'
+  - 'IF FREQUENT (>5/hour): user may have a flaky cable or docking station — investigate the physical connection.'
+
+- id: NET-043
+  name: Wi-Fi SSID Change or BSS Roam
+  severity: LOW
+  category: Network
+  platforms:
+  - macos
+  - windows
+  description: 'The Wi-Fi adapter associated with a different access point or SSID. Distinct from NET-042 (interface switch) — same adapter, different AP. ZCC re-evaluates the trusted-network state on every roam, which can briefly tear down and re-establish Z-Tunnel 2.0. macOS logs this through `com.apple.wifi` / `wifid` subsystems with BSSID changes; Windows logs through `WLAN-AutoConfig` (EventID 8001 connected, 8003 disconnected).
+
+    Roams are normal in office environments with multiple APs and should resolve in seconds. Repeated roams within a short window indicate Wi-Fi signal instability and explain elevated retransmits or DTLS RTT spikes (see ZIA-011).
+
+    '
+  log_sources:
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  - .*\.evtx
+  - WLAN.*\.log
+  detect:
+    match:
+      any_of:
+      - wifid.*WiFiAssociate(?:Start|End)
+      - 'com\.apple\.wifi.*BSSID:?\s*[0-9a-fA-F:]{17}'
+      - airportd.*joined.*BSSID
+      - Disconnected from network
+      - 'WLAN-AutoConfig.*EventID:?\s*800[13]'
+      - 'WLAN-AutoConfig.*(?:connected|disconnected)\b'
+      sources:
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+      - .*\.evtx
+      - WLAN.*\.log
+  fixes:
+  - Informational — Wi-Fi roams are normal in multi-AP environments.
+  - 'IF FREQUENT (>10/hour) IN SAME SSID: signal strength likely marginal on one or more APs. Check the user''s seating area for coverage gaps.'
+  - 'IF SSID CHANGES UNEXPECTEDLY: user may be auto-joining personal hotspots or guest networks. Review the Wi-Fi auto-join preference list.'
+  - 'CORRELATE: each roam triggers a ZCC trusted-network re-evaluation (NET-046). If trusted-network state flips on every roam, the trusted-network rule is too narrow.'
+
+- id: NET-044
+  name: DNS Resolver Configuration Change
+  severity: LOW
+  category: Network
+  platforms:
+  - macos
+  - windows
+  description: 'The system DNS resolver list changed (e.g., DHCP renewal handed out new servers, a VPN client pushed corporate DNS, or a manual override was applied). ZCC''s service-discovery FQDNs may fail to resolve until ZCC re-evaluates the resolver, briefly impacting tunnel establishment. macOS surfaces this through `configd` / `mDNSResponder` notification lines; Windows surfaces it through `Microsoft-Windows-DNS-Client/Operational` EventID 4 (resolver added/removed).
+
+    Timeline anchor: explains transient DNS-resolution failures around the change time. Pair with DNS-001 to confirm impact.
+
+    '
+  log_sources:
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  - .*\.evtx
+  - dns_client.*\.log
+  detect:
+    match:
+      any_of:
+      - configd.*(?:DNS|nameserver).*(?:changed|updated|added|removed)
+      - mDNSResponder.*Resolver.*(?:Add|Remove|Change)
+      - scutil.*--dns.*change
+      - 'Microsoft-Windows-DNS-Client.*EventID:?\s*4\b'
+      - DNS-Client/Operational.*resolver.*(?:added|removed)
+      sources:
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+      - .*\.evtx
+      - dns_client.*\.log
+  fixes:
+  - Informational — resolver changes are expected on DHCP renewal, VPN connect/disconnect, and Wi-Fi roams.
+  - 'CORRELATE: if DNS-001 fires within 60 s, the resolver change broke service-discovery resolution. Compare resolvers before vs after via `scutil --dns` (mac) or `Get-DnsClientServerAddress` (Windows).'
+  - 'IF NEW RESOLVERS ARE PUBLIC (8.8.8.8 / 1.1.1.1) ON A TRUSTED NETWORK: a misconfigured profile pushed them — check the active forwarding profile and VPN client DNS push settings.'
+
+- id: NET-045
+  name: Physical Network Interface Administratively Up or Down
+  severity: LOW
+  category: Network
+  platforms:
+  - macos
+  - windows
+  description: 'A physical adapter was administratively enabled or disabled, or the link was attached / detached at the kernel level. Distinct from NET-042 (interface *switch* between two existing adapters) — NET-045 is one adapter going down or coming up entirely. macOS logs `kernel: ifnet_attach`/`ifnet_detach`; Windows logs `Microsoft-Windows-NetworkProfile/Operational` EventID 10001 (connected) / 10002 (disconnected).
+
+    Causes include: VPN client tearing down a virtual adapter, user disabling Wi-Fi via menu bar / quick-settings, system suspend/resume, or hardware-level link loss (unplugged cable).
+
+    '
+  log_sources:
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  - .*\.evtx
+  - NetworkProfile.*\.log
+  detect:
+    match:
+      any_of:
+      - 'kernel.*ifnet_(?:attach|detach).*en\d+'
+      - 'kernel.*en\d+: (?:Link Up|Link Down|administrative state)'
+      - IOEthernetInterface.*(?:attached|detached)
+      - 'Microsoft-Windows-NetworkProfile.*EventID:?\s*1000[12]'
+      - NetworkProfile.*Operational.*(?:NIC connected|NIC disconnected)
+      sources:
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+      - .*\.evtx
+      - NetworkProfile.*\.log
+  fixes:
+  - Informational — adapter up/down events are expected during boot, sleep/wake, and VPN connect/disconnect.
+  - 'IF UNEXPECTED ADAPTER DOWN: check whether the user manually disabled the adapter (Wi-Fi toggle, airplane mode) or whether a driver/hardware issue is causing the link to drop.'
+  - 'CORRELATE: a down event followed by an up event within seconds is a flap. Repeated flaps point to driver or cable problems and warrant escalation.'
+
+- id: NET-047
+  name: Windows ZCC Default Adapter Selection Failed
+  severity: CRITICAL
+  category: Bad UX
+  platforms:
+  - windows
+  description: 'Windows ZCC''s adapter-selection logic logged `No default adapter found even after looking with IPEnabled approach` and/or `No adapter found with default route`, frequently followed by `Default Interface Gateway is: 0.0.0.0`. ZCC cannot determine which physical adapter to use as the default route — usually because a virtual adapter (AnyConnect Virtual Miniport, Hyper-V virtual switch, etc.) is shadowing the real one, or because the active adapter doesn''t have a default route in the Windows routing table at the moment ZCC iterates.
+
+    Downstream effects when this fires sustained:
+      • ZLWFC kernel filter starts dropping packets — no MAC address mapping for next-hop IPs (see ZIA-016).
+      • PAC URL DNS resolution fails — no default gateway means DNS queries can''t leave the box.
+      • ZIA wedges into SERVER_DOWN_ERROR and stays there (see ZIA-017).
+      • TWLP flow registration fails for Zscaler infra hosts.
+
+    Confirmed in Alyssa Wright''s Windows 11 bundle: 1,435 events over 23 hours, corresponding to an 11-hour ZIA outage. Burst threshold of 10 in 5 min ensures sustained issue, not transient adapter blip during a network change.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZSAService.*\.log
+  - ZscalerService.*\.log
+  detect:
+    burst:
+      match:
+        any_of:
+        - 'ERR No default adapter found even after looking with IPEnabled approach'
+        - 'ERR No adapter found with default route'
+        - 'ERR Default Interface Gateway is:\s*0\.0\.0\.0'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+        - ZSAService.*\.log
+        - ZscalerService.*\.log
+      threshold: 10
+      window: 5m
+  fixes:
+  - 'IMMEDIATE TEST: `route print` (cmd) and `Get-NetRoute -DestinationPrefix 0.0.0.0/0` (PowerShell). Confirm there is exactly one viable default route. If there are zero, the device has no path off-LAN — the issue is below ZCC.'
+  - 'IF MULTIPLE DEFAULT ROUTES EXIST (typically physical + AnyConnect virtual): the metric ordering may be ambiguous. Adjust the AnyConnect adapter''s metric so the physical adapter wins the default-route race when both are present.'
+  - 'ANYCONNECT INTERFERENCE: confirmed pattern is AnyConnect''s Virtual Miniport competing with the physical Ethernet. If the user can stay disconnected from AnyConnect while ZCC alone provides connectivity, the wedge often clears.'
+  - 'IMMEDIATE WORKAROUND: `Restart-Service ZSAService` to force ZCC to re-enumerate adapters. The state-machine reset typically clears the wedge for the rest of the session.'
+  - 'WHILE FIRING: user perception is "the internet works for some things and not others", because ZCC is half-up — packets reach the kernel but the kernel filter drops them. Combined with ZIA-016 / ZIA-017 / DNS-006, this is a hard-to-diagnose half-broken state.'
+
+- id: NET-048
+  name: ZCC UDP Proxy Socket Bind Failure (Transient Interface Unavailable)
+  severity: HIGH
+  category: Network
+  platforms:
+  - macos
+  - windows
+  description: |
+    ZCC's tunnel UDP proxy tried to bind an outgoing socket to its current
+    "best interface" IP and the OS refused with "Can't assign requested
+    address". This happens when ZCC has chosen an interface IP that is not
+    currently configured on the local network stack — most commonly during
+    sleep/wake, Trusted-Network-Detection (NET-046) transitions, or any
+    interface reconfiguration event.
+
+    Effect: any UDP flow ZCC's proxy was handling at that moment fails to
+    establish. For DNS proxy sessions, ZCC falls back to forwarding queries
+    to the system's external resolver, briefly bypassing Zscaler DNS
+    inspection. For QUIC / HTTP/3 sessions, the flow drops and the app
+    retries.
+
+    Root-cause family: transient network state during transition. Each event
+    represents one bind attempt; clusters of N events approximate the
+    duration of the transient. Confirmed correlation in Tyler's 2026-05-20
+    bundle:
+
+      time window     events   nearby event
+      ─────────────   ──────   ──────────────────────────────────────────
+      05:35 - 05:35     6      05:34/05:35 TND OFF/OFF transitions
+      11:50 - 12:00   122      11:58:49 sleep notification
+      12:48 - 12:50    35      mid-day adapter change
+      13:35 - 13:36    25      13:35:51 TND OFF→ON transition
+      15:50 - 15:51    12      15:49:35 sleep notification (the wake cascade)
+
+    Total: 204 events across the May 20 capture window. Causally:
+    NET-046 (TND flip) → NET-048 (bind fails) → DNS-006 / external-DNS
+    fallback → ZIA SERVER_DOWN_ERROR.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'bindSocketToBestInterface.*Bind failed.*Can''t assign requested address'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      threshold: 1
+  fixes:
+  - 'EXPECTED if the cluster correlates with a sleep/wake or TND state change — the tunnel/physical interface is briefly unconfigured during the transition and ZCC retries until it''s available again. If clusters fire WITHOUT a nearby NET-046 or SLEEP-001, investigate interface health (Network Extension state, Wi-Fi roam events).'
+  - 'CORRELATE with NET-046 (TND switch) and SLEEP-001 within a 2-minute window. The expected cascade is: network state change → interface reconfig → NET-048 bind failures → DNS-006 gateway FQDN failures → ZIA SERVER_DOWN_ERROR.'
+  - 'CLUSTER SIZE = OUTAGE DURATION (approx): a cluster of 8-15 events typically spans 1-2 seconds; 100+ suggests a longer transient (~15-30 seconds) — often a longer wake or a re-roam between Wi-Fi APs.'
+  - 'IF NET-048 FIRES PERSISTENTLY (not just at transitions): ZCC''s adapter selection is broken at a deeper level. Check `ifconfig` / `ipconfig` for stale interface assignments; check the kernel-level Network Extension state; consider a ZCC service restart.'
+
+- id: NET-049
+  name: System Default Route Lost (Brief Adapter Disconnect)
+  severity: HIGH
+  category: Network
+  platforms:
+  - windows
+  description: |
+    ZCC observed the system default route disappear: "Default Interface Gateway
+    is: 0.0.0.0" with Default Interface IP also 0.0.0.0. The OS briefly had no
+    network path off-LAN.
+
+    Effect during the window (typically 1-3 seconds):
+      • Windows getaddrinfo fails with error 11001 (WSAHOST_NOT_FOUND) for
+        every hostname — gateway.zscalerthree.net, ZPA brokers, Microsoft,
+        SharePoint, etc. fail simultaneously
+      • In-flight TCP connections drop with "Connection reset by peer" /
+        "Both client and server sockets are closed"
+      • ZCC's ZPHM gateway probe fails (DNS-005), ZIA wedges to
+        SERVER_DOWN_ERROR (ZIA-003)
+      • ZPA broker reconnect cascade (ZPA-003)
+
+    Recovery: the OS reacquires DHCP/DNS within 1-3 seconds. But ZCC's
+    recovery dance (ZPHM → SME re-select → PAC reload) takes 20-60 seconds,
+    so a 1-second adapter glitch produces a 20+ second user-visible outage.
+
+    Common cause: the active adapter is Wi-Fi (look for "Name: wireless_*"
+    in the ZCC interface enumeration). Brief Wi-Fi roams between APs, adapter
+    power-management cycling, or 802.1X EAP reauth deauthentications all
+    produce this signature. Less commonly, it's a wired adapter with driver
+    instability or a power-management policy.
+
+    Multiple occurrences per day on the same endpoint = chronic adapter
+    instability, not a Zscaler problem. Investigate via Windows
+    WLAN-AutoConfig event log (Event IDs 8001/8003 connect/disconnect,
+    11000/11001 association start/success, 11005 auth, 12013 failure).
+
+    Confirmed in 2026-05-20 GEICO Windows bundle: 14 events across 11 hours,
+    6 of which directly preceded a ZIA SERVER_DOWN wedge.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'ERR Default Interface Gateway is: 0\.0\.0\.0'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      threshold: 1
+  enrich:
+    collect_unique:
+      pattern: 'InferfaceIndex \d+ : Name: (\S+),'
+      field: active_adapter_name
+      label: Active interface name when the drop occurred (e.g. wireless_* = Wi-Fi)
+  fixes:
+  - 'FIRST: confirm the active adapter is Wi-Fi. Search ZCC logs for the line "[ 0]InferfaceIndex <N> : Name: wireless_*" — if "wireless_*", this is the Wi-Fi case (most common). If the adapter name is an Ethernet driver, it''s a wired-adapter or driver issue (rare; investigate NIC driver and power policy).'
+  - 'CORRELATE WITH WINDOWS WLAN EVENTS: `Get-WinEvent -LogName ''Microsoft-Windows-WLAN-AutoConfig/Operational'' -MaxEvents 200 | Where-Object { $_.TimeCreated -gt (Get-Date).AddHours(-24) }`. Event IDs 8003 (disconnected) immediately preceding 8001 (connected) within seconds = a roam. Cluster of 12013 (auth failure) = AP-side 802.1X timeouts.'
+  - 'IF ROAMS: review Wi-Fi infrastructure roaming optimizations. Confirm 802.11k/v/r are enabled on the AP controllers. Confirm the client driver supports them. Aggressive roam thresholds (RSSI-based) on either side can cause excessive roams.'
+  - 'IF POWER MANAGEMENT: Device Manager → Network adapter → Power Management tab → uncheck "Allow the computer to turn off this device to save power". Push as Group Policy fleet-wide.'
+  - 'IF 802.1X EAP REAUTH: review the RADIUS reauth timer. Many enterprise deployments default to 3600s. Aggressive reauths (e.g. <60s) cause periodic deauthentications visible as this signature.'
+  - 'COUNT EVENTS PER DAY: more than 3 NET-049 events on the same endpoint = chronic instability needing infrastructure investigation. Less than 3 = transient, may not be actionable.'

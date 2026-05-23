@@ -638,6 +638,17 @@
   - 'If UDP 443 is blocked and cannot be unblocked: Z-Tunnel 2.0 will fall back to TLS (TCP 443) — performance will be degraded but functional.'
   - Check router NAT/firewall settings for UDP session timeouts — short UDP timeouts (< 30s) can cause DTLS keepalive failures.
   - 'If on corporate network: ensure Zscaler enforcement node IPs have UDP 443 allowed in the firewall policy.'
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - 'DTLS handshake.*success'
+        - 'Tunnel 2.*Connected'
+        - 'T2State.*UP'
+        - 'zcc_t2_dtls_handshake_success'
+        sources:
+        - ZSATunnel.*\.log
+        - ZSAUpm.*\.log
 - id: MAC-017
   name: ZIA State Flapping (UPM Events)
   severity: HIGH
@@ -727,6 +738,17 @@
   - 'If the PAC URL points to an internal server: ensure it''s accessible from outside the corporate network.'
   - 'If DTLS timeouts are also present: PAC failures may be a symptom — fix the tunnel connectivity first.'
   - 'Check proxy settings: if a local proxy is configured, it may be interfering with PAC file retrieval.'
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - 'PAC.*download.*success'
+        - 'PAC file.*loaded'
+        - 'pac.*fetched.*successfully'
+        - 'zcc_pac_download_success'
+        sources:
+        - ZSATunnel.*\.log
+        - ZSAUpm.*\.log
 - id: MAC-020
   name: ZPA Private Key Load Failure (macOS Keychain)
   severity: HIGH
@@ -818,6 +840,19 @@
   - 'If another application uses the port: change ZSA''s proxy port in the admin portal (Forwarding Profile > Advanced settings).'
   - 'Check macOS firewall: System Settings > Network > Firewall — ensure ZSATunnel is allowed for incoming connections.'
   - 'If persistent: reboot the device to release all port bindings, then start Zscaler.'
+  enrich:
+    aggregate:
+      # Group binding failures by the specific port that failed —
+      # 8000 hits across 1 port (always 9000) means a single squatter;
+      # 8000 hits spread across 9000-9009 means port-range exhaustion.
+      ports:
+        match:
+          pattern: '(?:bind|port|EADDRINUSE|Address already in use)[^\n]*?(900[0-9])'
+          extract:
+            port: 1
+        group_by: [port]
+        as: count
+        top: 10
 - id: MAC-022
   name: ZPA State Flapping (UPM Events)
   severity: HIGH
@@ -862,6 +897,16 @@
   - Check for network instability that may be disrupting the ZPA control channel.
   - 'Review the ZPA broker connectivity: check ZSATunnel logs for broker connection errors.'
   - 'If ZIA state flapping is also present: the root cause is likely network-level, not ZPA-specific.'
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - 'zcc_zpa_state_flap_up'
+        - 'getZpnProxyState.*TUNNEL_FORWARDING'
+        - 'ZpnBrokerConn.*Connected'
+        sources:
+        - ZSATunnel.*\.log
+        - ZSAUpm.*\.log
 - id: MAC-023
   name: Tunnel Establishment Failure Storm (UPM Events)
   severity: CRITICAL
@@ -1546,3 +1591,360 @@
   - 'TCC permission: System Settings → Privacy & Security → Full Disk Access — confirm Zscaler.app is enabled. macOS 14+ is stricter about which apps can read the unified log store.'
   - 'If TCC is correct but the error persists: reinstall the Zscaler client to refresh entitlements.'
   - 'If errors only appear at startup and clear: ignore — these are transient init-order races.'
+- id: MAC-046
+  name: IPv6 DNS Bypass — Physical Interface Leaks Queries Around Zscaler Tunnel
+  severity: HIGH
+  category: DNS
+  platforms:
+  - macos
+  description: |
+    Zscaler's `utun` tunnel interface is IPv4-only (no global IPv6 address).
+    The physical interface (`en0`/Wi-Fi) has a live public global-unicast IPv6
+    address (2000::/3 prefix). macOS prefers IPv6 for outbound connections and
+    DNS queries; DNS queries routed via IPv6 bypass `utun` entirely and reach
+    the ISP's DNS server (Comcast 75.75.75.75, Google 8.8.8.8, etc.) instead of
+    Zscaler's resolver at `100.64.0.1`.
+
+    ZTNA-protected apps intermittently receive their public IP instead of
+    Zscaler's synthetic IP (100.64.x.x). When the client connects to the public
+    IP, TLS fails with `TLSV1_ALERT_UNRECOGNIZED_NAME` (SSL alert 112) because
+    the public endpoint lacks a cert matching the internal hostname.
+
+    Characteristic symptom: works on the 1st attempt then fails consistently;
+    verbose curl shows `Trying 100.64.x.x` on the first run and `Trying
+    <public.ip>` on subsequent runs for the same hostname.
+
+    Distinct from VPN-004 (AnyConnect IPv6 route conflict): that detection fires
+    on route-table installation failure when AnyConnect exposes a link-local IPv6
+    on its tunnel. This detection fires when the *physical* interface has a real
+    public IPv6 and Zscaler's tunnel is IPv4-only, with no AnyConnect dependency.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      # ZCC logs the IPv6 address of the default interface. 'def iface ipv6:2'
+      # matches any global-unicast IPv6 (2000::/3). Distinguishes from safe
+      # cases: fe80:: (link-local) and fc00:: (Zscaler's own tunnel IPv6).
+      - def iface ipv6:2[0-9a-fA-F]
+      - defIface.*ipv6.*:2[0-9a-fA-F]
+      # ZCC logs DNS servers it observes in the system resolver chain. Public
+      # DNS (Google, Comcast, Cloudflare, Quad9) alongside 100.64.0.x confirms
+      # bypass risk on the physical interface.
+      - 'getNSystemDnsServers Adding dns to list: (?:8\.8\.8\.8|8\.8\.4\.4|75\.75\.\d+\.\d+|1\.1\.1\.1|1\.0\.0\.1|9\.9\.9\.9)'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      threshold: 2
+  fixes:
+  - 'IMMEDIATE — Disable IPv6 on the active physical interface: `networksetup -setv6off Wi-Fi`
+    (replace "Wi-Fi" with the interface name from `networksetup -listallnetworkservices` if
+    using ethernet). This forces all DNS queries through IPv4, routing them via Zscaler''s utun.
+    Retest ZTNA-protected endpoints immediately after.'
+  - 'VERIFY: `for i in {1..5}; do curl -s -o /dev/null -w "%{http_code} %{remote_ip}\n"
+    https://<ztna-host>/; done` — all results should show the same 100.64.x.x synthetic IP
+    and a non-000 response code.'
+  - 'LONGER-TERM (per-domain) — Create `/etc/resolver/<domain>` files pointing to Zscaler''s
+    resolver so internal FQDNs always use Zscaler regardless of address family:
+    `echo "nameserver 100.64.0.1" | sudo tee /etc/resolver/<domain>`. Repeat for each
+    internal TLD. Verify with `scutil --dns | grep -A5 "<domain>"`.'
+  - 'ZPA ADMIN FIX — Verify ZTNA DNS interception is not IPv4-only in the App Connector group
+    policy. When ZPA intercepts internal FQDNs on both address families and returns synthetic
+    IPs, the client-side bypass is eliminated regardless of IPv6 state.'
+  - 'FLEET-WIDE (MDM) — Deploy the IPv6 disable via an Intune/MDM script: `networksetup
+    -setv6off Wi-Fi` is idempotent and safe for ZTNA-only users. Zscaler''s tunnel interface
+    retains its own fc00:: internal IPv6 for ZPA private-resource routing — disabling IPv6 on
+    the physical interface does not break ZPA functionality.'
+  - 'CONFIRM ROOT CAUSE: Run `scutil --dns` and verify Zscaler''s 100.64.0.x resolver appears
+    first (lowest order number), not marked `Supplemental`. If it shows `Supplemental`, a
+    competing DNS client (AnyConnect acsockext, MDM-pushed DNS, etc.) is demoting it — see
+    CSC-014 for the AnyConnect-specific variant.'
+- id: MAC-047
+  name: Stale ZTNA Synthetic IP Hardcoded in /etc/hosts
+  severity: HIGH
+  category: DNS
+  platforms:
+  - macos
+  description: |
+    One or more lines in `/etc/hosts` hardcode a Zscaler ZTNA synthetic IP
+    (RFC-6598, 100.64.0.0/10 range) to an internal FQDN. ZTNA synthetic IPs
+    are dynamically assigned by ZPA App Connectors and change when connectors
+    are rotated, scaled, or redeployed. A hardcoded stale IP overrides DNS
+    entirely for that hostname: the client connects to the wrong App Connector
+    (which may no longer exist or now serves a different app), TLS fails with
+    `TLSV1_ALERT_UNRECOGNIZED_NAME`, and responses return 404/503.
+
+    Root cause: developers working around initial ZTNA connectivity issues often
+    discover the current synthetic IP via `dig`, hardcode it in `/etc/hosts` to
+    get unblocked, and forget to remove it. When the IP is subsequently
+    reassigned, the entry silently breaks all connections to that hostname.
+
+    Detection requires a `/etc/hosts` capture in the bundle — included in
+    sysdiagnose archives or as a standalone `hosts` file attached to the bundle.
+  log_sources:
+  - hosts
+  detect:
+    match:
+      any_of:
+      # Active (uncommented) line mapping any RFC-6598 IP to a hostname.
+      # (?m) enables multiline; (?!#) negative lookahead skips comment lines.
+      - (?m)^(?!#)\s*100\.64\.\d+\.\d+\s+\S+
+      sources:
+      - hosts
+  fixes:
+  - 'FIND: `grep -n "100\.64\." /etc/hosts` — any uncommented line mapping 100.64.x.x to
+    an internal FQDN should be removed unless placed by a sanctioned network tool.'
+  - 'REMOVE: Edit `/etc/hosts` with sudo and delete or comment out all 100.64.x.x entries
+    for internal FQDNs. DNS (via Zscaler''s resolver at 100.64.0.1) will return the current
+    synthetic IP dynamically — hardcoding breaks automatic failover when App Connectors
+    are updated.'
+  - 'VERIFY: After removal, `curl -vvv https://<affected-fqdn>/` — TLS should succeed and
+    `dig +short <fqdn>` should return a 100.64.x.x address from Zscaler''s resolver.'
+  - 'PREVENT: Explain to the developer who added the entry why static 100.64.x.x IPs are
+    unreliable. The correct approach for ZTNA connectivity debugging is to inspect
+    `dig <fqdn>` and ZPA app-segment definitions, not to hardcode dynamic IPs.'
+  - 'FLEET-WIDE CHECK: Detect via CrowdStrike RTR: `grep -c "100\.64\." /etc/hosts` —
+    any result > 0 needs review. Deploy cleanup via Intune script if the pattern is fleet-wide.'
+# ── 2026-05-22 (v3.7.22) — Sal Salik / NCheemarla paired-DART audit detections ──
+# Five new macOS detections + two tunnel-conflict UPM detections ported from
+# the source_code_fixed/ v2.3-v2.4 audit chain (project_sal_salik_dart_correlation).
+# IDs MAC-034, MAC-036, MAC-037, MAC-038, MAC-039 use the free slots in the
+# v3.7.21 zip (MAC-035 deliberately skipped — removed in v2.4 precision audit
+# for being a steady-state-polling detection per feedback_detection_precision).
+# MAC-040/MAC-041 were already used in v3.7.21 (ZDP Not Installed / DDIL Empty
+# Configuration) — the source's "Tunnel1 DC Churn Storm" and "Tunnel Conflict
+# Detected" are therefore renumbered to MAC-048 and MAC-049 here.
+- id: MAC-034
+  name: PreloginUI XPC Failure Storm
+  severity: HIGH
+  category: System
+  platforms:
+  - macos
+  description: |
+    ZSAService is failing to forward connection-info to the Zscaler tray's
+    PreloginUI helper over XPC. The tray process is alive but its XPC service
+    is unreachable or returning failure on every poll. Drives downstream proxy
+    health bad (MAC-024) and ZPA flapping (MAC-022) when sustained. Distinct
+    from MAC-004 (ZDX XPC Code=11001), which is a different XPC channel.
+  log_sources:
+  - ZSAService.*\.log
+  - ZscalerService.*\.log
+  detect:
+    match:
+      any_of:
+      - 'Forwarding connection info to PreloginUI.*XPC Response.*Result:\s*Failure'
+      - 'PreloginUI.*XPC.*Result:\s*Failure'
+      sources:
+      - ZSAService.*\.log
+      - ZscalerService.*\.log
+  fixes:
+  - 'Restart the Zscaler tray (`killall Zscaler`; the tray auto-relaunches via ZSAService).'
+  - 'If the tray process is missing, relaunch from /Applications/Zscaler/Zscaler.app.'
+  - 'Reboot if XPC remains stuck after tray restart.'
+  - 'Verify the tray is running: `pgrep -lf "Zscaler.app/Contents/MacOS/Zscaler"`'
+- id: MAC-036
+  name: Apple Service Cert Pinning Failure via Zscaler MITM
+  severity: HIGH
+  category: ZIA
+  platforms:
+  - macos
+  extract_domains: true
+  description: |
+    macOS boringssl rejected a TLS chain because the server certificate is
+    signed by "Zscaler Intermediate Root CA" instead of an Apple root. Caused
+    by ZIA SSL inspection intercepting traffic to Apple services that hardcode
+    Apple roots in their pinning policy (iCloud, App Store, APNs, FindMy,
+    MapKit, News). Breaks Apple service connectivity silently from the user's
+    perspective. Detected in macOS unified_log dumps included in DART bundles.
+  log_sources:
+  - unified_log.*\.log
+  - unified_log.*\.txt
+  - system\.log.*
+  detect:
+    match:
+      any_of:
+      - 'Zscaler (?:Intermediate )?Root CA.*?certificates do not meet pinning requirements'
+      - 'certificates do not meet pinning requirements.*Zscaler'
+      - 'Anchor is not an Apple root.*Zscaler'
+      sources:
+      - unified_log.*\.log
+      - unified_log.*\.txt
+      - system\.log.*
+  fixes:
+  - 'Add Apple service domains to ZIA SSL Inspection bypass: `*.icloud.com`, `*.apple.com`, `*.cdn-apple.com`, `*.itunes.apple.com`, `*.mzstatic.com`, `push.apple.com`, `*.push.apple.com`, `gateway.icloud.com`.'
+  - 'Verify Apple ASN bypass at ZIA policy level (Apple ASN 714 and 6185).'
+  - 'If a 3rd-party VPN is split-tunneling Apple traffic via the enterprise egress, ensure the bypass is applied at the Zscaler datacenter handling that egress.'
+  - 'Confirm the chain locally: `openssl s_client -connect gateway.icloud.com:443 -servername gateway.icloud.com 2>/dev/null | openssl x509 -noout -issuer -subject`'
+- id: MAC-037
+  name: Post-Resume System Wake Event
+  severity: MEDIUM
+  category: Network
+  platforms:
+  - macos
+  description: |
+    macOS System Resume event detected (transition from sleep to wake). When
+    followed within 60s by a burst of network path-change events (NET-018,
+    raiseIPv4/IPv6 callbacks), it indicates aggressive multi-VPN renegotiation
+    at wake or a path-evaluator hot-loop. Common upstream cause of PreloginUI
+    XPC storms (MAC-034), DTLS handshake failures (MAC-028), and ZPA flapping
+    (MAC-022). Cisco AnyConnect acsockext is a frequent contributor when present.
+  log_sources:
+  - ZSAUpm_ZSystemEvents.*\.log
+  - ZSAService.*\.log
+  - ZscalerService.*\.log
+  detect:
+    match:
+      any_of:
+      - System Resume event raised
+      sources:
+      - ZSAUpm_ZSystemEvents.*\.log
+      - ZSAService.*\.log
+      - ZscalerService.*\.log
+  fixes:
+  - 'Correlate with NET-018 / raiseIPv4DisconnectEvent bursts in the 60s following the resume to identify the storm trigger.'
+  - 'Identify the flapping interface from subsequent raiseIPv4/IPv6 events — repeating `utun4` typically points to Cisco AnyConnect; `utun1`/`utun5` to Zscaler.'
+  - 'If AnyConnect is the source, audit TND rules (vpnenable_serviceprofile_saml.xml `AutomaticVPNPolicy` / `TrustedNetworkPolicy`).'
+  - 'Check Energy Saver / Battery settings for aggressive sleep cycles that drive frequent wake-rebuild events.'
+  - 'If chronic, collect a paired AnyConnect DART + ZSA bundle to correlate path-evaluator events on both sides.'
+- id: MAC-038
+  name: ZDP Classifier libdlp_shared SIGBUS Crash
+  severity: CRITICAL
+  category: System
+  platforms:
+  - macos
+  description: |
+    The Zscaler Data Protection classifier (zdpclassifier) is crashing with
+    SIGBUS / EXC_BAD_ACCESS in libdlp_shared.5.0.11.dylib sm_filetype().
+    Signature: KERN_MEMORY_ERROR at a page-aligned address (lower 12 bits zero),
+    top frame libdlp_shared.5.0.11.dylib +0x24c9b0 sm_filetype(void const*, unsigned long long).
+    Consistent with a memory-mapped file region being truncated or unmapped
+    while sm_filetype() reads from it — a lifetime/race bug in the DLP SDK
+    5.0.11 file-mapping path, not user data corruption. Confirmed on 2+
+    endpoints across the GEICO fleet (Sal Salik: 30 crashes 2026-05-13..19,
+    NCheemarla: 25 crashes 2026-05-18..21).
+  log_sources:
+  - zdpclassifier-.*\.ips
+  - .*zdpclassifier.*\.ips
+  - .*\.ips
+  detect:
+    match:
+      any_of:
+      - 'libdlp_shared\.5\.0\.11\.dylib.*sm_filetype'
+      - 'sm_filetype\(void const\*, unsigned long long\)'
+      - 'KERN_MEMORY_ERROR.*libdlp_shared'
+      - 'SIGBUS.*libdlp_shared\.5\.0\.11'
+      - 'zdpclassifier.*SIGBUS.*sm_filetype'
+      sources:
+      - zdpclassifier-.*\.ips
+      - .*zdpclassifier.*\.ips
+      - .*\.ips
+  fixes:
+  - 'File / advance an existing Zscaler support case with the full crash signature: DLP SDK 5.0.11.110, top frame libdlp_shared+0x24c9b0 sm_filetype, SIGBUS / KERN_MEMORY_ERROR at page-aligned address. This is fleet-wide.'
+  - 'Until fixed, expect intermittent ZDP/DLP enforcement gaps and zdpclassifier restart events.'
+  - 'Confirm fleet impact: search Diagnostic Reports across endpoints for zdpclassifier-*.ips files.'
+  - 'Do NOT downgrade ZDP — this requires a Zscaler-side patched libdlp_shared (5.0.12+ or hotfix).'
+- id: MAC-039
+  name: Third-Party VPN Tunnel Flap (sys_network_vpn_detected storm)
+  severity: HIGH
+  category: VPN
+  platforms:
+  - macos
+  description: |
+    ZSA's UPM device-event database is recording repeated sys_network_vpn_detected
+    events on a non-Zscaler utun interface (typically utun4/utun5 from Cisco
+    AnyConnect, GlobalProtect, Tailscale, etc.). Each event is a discrete
+    transition of the third-party tunnel appearing or disappearing. High event
+    count over a short window indicates the other VPN is flapping — usually
+    downstream of underlying network (Wi-Fi) instability — and drives MAC-006
+    dual-tunnel conflicts and the downstream MAC-048 / MAC-034 / MAC-024
+    cascade.
+  log_sources:
+  - ZSAUpm_ZDeviceEvents.*\.log
+  - upm_device_events\.db
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'sys_network_vpn_detected.*"guid":"utun\d+"'
+      - 'STORM_DETECTED\s+event=sys_network_vpn_detected'
+      - 'UPM_EVENT\s+sys_network_vpn_detected\s+total_occurrences=(?:[1-9]\d|\d{3,})'
+      - 'sys_network_vpn_detected.*count=\d{2,}'
+      sources:
+      - ZSAUpm_ZDeviceEvents.*\.log
+      - upm_device_events\.db
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'Identify the offending tunnel: inspect the utun ifIndex/ipAddrV4 in the event metric. mtu 1400 + 100.64.0.1 + fc00::6440:1 = Cisco AnyConnect.'
+  - 'Stabilize the underlying network first — Wi-Fi flapping is the usual upstream cause. Switch to Ethernet or hotspot to confirm.'
+  - 'Until network is stable: quit the third-party VPN (Cisco Secure Client.app) and disable auto-launch. The combined Zscaler + Cisco AnyConnect path on macOS is known unstable under Wi-Fi flap (acsockext 5.1.14.83 CPU storm bug).'
+  - 'Cross-reference with MAC-006 (dual tunnel state conflict) and MAC-048 (tunnel1 DC churn) — they typically fire together.'
+- id: MAC-048
+  name: Tunnel1 Datacenter Churn Storm (zcc_tunnel1_dc_changed)
+  severity: HIGH
+  category: Connectivity
+  platforms:
+  - macos
+  description: |
+    ZSA is rapidly changing the Z-Tunnel 1.0 datacenter target
+    (zcc_tunnel1_dc_changed event firing at high rate). Each event is a real
+    transition (the tunnel re-decided which Zscaler shared DC to connect to).
+    High rate indicates the tunnel cannot maintain a stable path to any one
+    DC — typically downstream of network interface flap (MAC-039), Wi-Fi
+    instability, or third-party VPN interference. Manifests user-side as the
+    "connected / disconnected in a loop" symptom.
+  log_sources:
+  - ZSAUpm_ZDeviceEvents.*\.log
+  - upm_device_events\.db
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'STORM_DETECTED\s+event=zcc_tunnel1_dc_changed'
+      - 'UPM_EVENT\s+zcc_tunnel1_dc_changed\s+total_occurrences=(?:[1-9]\d|\d{3,})'
+      - 'zcc_tunnel1_dc_changed.*count=\d{2,}'
+      - 'tunnel1.*(?:datacenter|dc).*changed'
+      sources:
+      - ZSAUpm_ZDeviceEvents.*\.log
+      - upm_device_events\.db
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'This is a symptom — find the upstream network-instability cause (MAC-039 third-party VPN flap, MAC-006 dual tunnel, or Wi-Fi flap evidence in ZSAUpm_ZSystemEvents).'
+  - 'Restarting the Zscaler service does NOT fix this — the next network flap restarts the cycle.'
+  - 'Recommend a stable network (Ethernet / hotspot) + disable the conflicting third-party VPN as the first remediation.'
+- id: MAC-049
+  name: Tunnel Conflict Detected (zcc_tunnel_conflict)
+  severity: HIGH
+  category: VPN
+  platforms:
+  - macos
+  description: |
+    ZSA fired the zcc_tunnel_conflict_detected event, declaring a direct
+    conflict with another VPN tunnel (cState and lState both report a
+    non-Zscaler tunnel in TUNNEL_UP state). This is the upstream UPM-event
+    signal that leads to the MAC-006 (Dual Tunnel State Conflict
+    cState=lState=2) detection. Both should fire together.
+  log_sources:
+  - ZSAUpm_ZDeviceEvents.*\.log
+  - upm_device_events\.db
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'zcc_tunnel_conflict_detected'
+      - 'zcc_tunnel_conflict_dumped'
+      - 'tunnel_conflict.*cState.*lState.*2'
+      sources:
+      - ZSAUpm_ZDeviceEvents.*\.log
+      - upm_device_events\.db
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - 'This event is fired when ZSA detects another active VPN tunnel. Identify it via MAC-039 metrics (utun ifIndex + IP signature).'
+  - 'Resolve: quit the conflicting VPN (Cisco AnyConnect / GlobalProtect / Tailscale), then restart ZSA. Verify only Zscaler''s utun remains active via `ifconfig | grep utun`.'
+  - 'For repeating conflicts, document the offending VPN + version and escalate to its vendor — combined deployment may require a vendor-side fix.'

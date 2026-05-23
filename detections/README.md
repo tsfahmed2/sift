@@ -1,6 +1,6 @@
 # Detection definitions
 
-*Last refreshed: 2026-04-29 — manifest v2.5, 187 detections.*
+*Last refreshed: 2026-05-01 — manifest v2.7, 200 detections.*
 
 This directory holds Sift's detection rules, the cause-effect
 correlation graph, and the supporting metadata files. Each detection
@@ -26,9 +26,9 @@ the per-file map and the at-a-glance schema reference.
 | `windows.yaml` | WIN-*, MDM-*, WLAN-*, NLA-*, NCSI-* | 22 | Windows, Intune MDM, WLAN, NLA/NCSI |
 | `zia.yaml` | ZIA-*, PAC-*, ZDX-*, ZCC-*, TLS-*, M365-*, PERF-*, CONN-* | 21 | ZIA proxy, PAC, ZDX, performance — includes ZIA-009/010 echo-timeout-storm pair (2026-04-29) |
 | `zpa.yaml` | ZPA-* | 11 | ZPA app segments, DNS, broker |
-| `cause_effects.yaml` | — | 280+ pairs | Cause-effect correlation graph |
+| `cause_effects.yaml` | — | 286 pairs | Cause-effect correlation graph |
 
-Counts include detections added through manifest v2.5. Run
+Counts include detections through manifest v2.7. Run
 `python3 -m zscaler_analyzer --validate-detections` to print the
 authoritative current totals.
 
@@ -45,7 +45,7 @@ authoritative current totals.
 
 ## Schema (DSL-only)
 
-All 187 current detections use the DSL `detect:` block. The legacy
+All 200 current detections use the DSL `detect:` block. The legacy
 top-level `patterns:` field is no longer accepted — the validator
 rejects detections without `detect:`.
 
@@ -133,7 +133,7 @@ Each catches a different class of mistake. Details in
 
 Two layers:
 
-- **Manifest version** — top-level `version:` in `detections_manifest.yaml`. Currently v2.5. Bump on every coherent set of detection changes.
+- **Manifest version** — top-level `version:` in `detections_manifest.yaml`. Currently v2.7. Bump on every coherent set of detection changes.
 - **Per-file version** — entries in `detections_manifest.yaml::files:` map. Bump the file's version when its detections change.
 
 The GUI Detection Editor surfaces both: the manifest version next to
@@ -142,6 +142,8 @@ version next to the File dropdown when a detection is selected.
 
 ## What changed (recent)
 
+- **2026-05-01 (v2.7)**: Reverted CSC-014 (AnyConnect Socket Filter Code-Sign Failure on macOS) — the bundle that motivated it was actually the route-table-overwrite pattern already covered by CSC-002 + CSC-009. Code-sign signatures in `acsock.log` were a benign reload during cleanup, not a fault.
+- **2026-05-01 (v2.6)**: ZPA-003 broadened — added three new patterns to catch sustained read-side timeouts (`ZpnBrokerConn:0:Zpn socket read failed!.*Error: 60.*Timeout`), the UPM event signature (`zcc_zpa_failed_read_error`), and the all-brokers-cycling case (`connect timed out` near broker / `zpath.net`). Description rewritten to distinguish ZPA-003 (cannot recover) from MAC-022 (state flap, recovers between flips). Added home-router / ISP path-block diagnostic to fixes.
 - **2026-04-29 (v2.5)**: ZIA-009 (Echo Timeout Storm) + ZIA-010 (Aggressive Forwarding-Profile Timeouts) added; cause-effect edges `[ZIA-010, ZIA-009]`, `[ZIA-009, ZIA-003]`, `[ZIA-009, DISC-001]`, `[ZIA-009, ZPA-002]` added. VPN-004 patched to remove six over-broad patterns.
 - **2026-04-28 (v2.4)**: CSC-011/012/013 added (DPD failure, tunnel-termination storm, generalized reconnect storm). PAC-001 split into server-substituted vs client-substituted template variables.
 - **2026-04-28 (v2.3)**: 6 new macOS detections (MAC-040..045). NET-003 / SYS-001 / SYS-002 / ZDX-002 / LNX-* / WIN-002 false-positive sweeps. 9 detections gained `recovery:` blocks.

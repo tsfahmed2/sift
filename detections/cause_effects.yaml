@@ -160,4 +160,234 @@
   # NetworkProfile state-change storm → cascades into Zscaler NETWORK_CHANGE
   [NET-038, NET-001], [NET-038, ZIA-003], [NET-038, NET-035],
   # Probes leaving via non-VPN interface — feeds VPN-005 coexistence label
-  [NET-039, VPN-005], [NET-039, NET-031]]
+  [NET-039, VPN-005], [NET-039, NET-031],
+  # ── HAR (Browser HTTP Archive) detections ──────────────────────────────────
+  # Existing ZIA/ZPA/auth detections that CAUSE browser-visible symptoms:
+  # ZIA SSL inspection issues → SNI mismatch, untrusted CA, SSL protocol error, connection reset
+  [ZIA-001, HAR-001], [ZIA-001, HAR-002], [ZIA-001, HAR-003], [ZIA-001, HAR-009],
+  # ZEN unreachable → proxy tunnel failure, gateway down, high failed-request rate
+  [CONN-005, HAR-004], [CONN-005, HAR-005], [CONN-005, HAR-021],
+  # PAC issues → gateway unreachable, DNS failure
+  [PAC-001, HAR-005], [PAC-001, HAR-008],
+  # Tunnel disconnect / reconnect → network-changed mid-request, DNS failure, failed requests
+  [VPN-001, HAR-010], [VPN-001, HAR-008], [VPN-001, HAR-021],
+  [DISC-001, HAR-010], [DISC-001, HAR-021],
+  [NET-001, HAR-010],
+  # DNS failure → browser DNS resolution failure
+  [DNS-001, HAR-008],
+  # ZPA app connector down / unreachable → Chrome private-network block, proxy tunnel failure
+  [ZPA-001, HAR-006], [ZPA-001, HAR-004],
+  # ZPA broker timeouts → critical latency, very slow requests
+  [ZPA-003, HAR-011], [ZPA-003, HAR-012],
+  # Auth failures → MSAL token renewal failure, auth endpoint failures
+  [AUTH-001, HAR-014], [AUTH-005, HAR-014],
+  [AUTH-001, HAR-015], [AUTH-005, HAR-015],
+  # HAR symptoms as evidence of existing underlying issues (for root-cause correlation):
+  # Browser sees SNI mismatch → points to ZIA SSL inspection misconfiguration
+  [HAR-001, ZIA-001],
+  # Browser sees proxy unreachable → ZEN connectivity issue
+  [HAR-005, CONN-005],
+  # Browser DNS failure → underlying DNS issue
+  [HAR-008, DNS-001],
+  # Connection reset → SSL inspection mid-session interference
+  [HAR-009, ZIA-001],
+  # Network changed mid-request → NETWORK_CHANGE storm
+  [HAR-010, NET-001],
+  # MSAL failure → underlying auth failure
+  [HAR-014, AUTH-001], [HAR-014, AUTH-005],
+  # Auth endpoint failures → underlying auth failure
+  [HAR-015, AUTH-001], [HAR-015, AUTH-005],
+  # MSAL failure causes auth endpoint failures (sequential)
+  [HAR-014, HAR-015],
+  # Chrome private-network block → ZPA connector (RFC-6598 address)
+  [HAR-006, HAR-016],
+  [HAR-016, ZPA-001],
+  # High failed-request rate → tunnel disconnect, ZEN unreachable
+  [HAR-021, DISC-001], [HAR-021, CONN-005],
+  # High failed rate → ZIA state machine flapping
+  [HAR-021, ZIA-003],
+  # ── -DSL form aliases (same edges as canonical form) ───────────────────────
+  [CSC-009-DSL, CSC-001], [CSC-009-DSL, NET-001], [CSC-009-DSL, VPN-001],
+  [CSC-010, CSC-009-DSL], [CSC-002, CSC-009-DSL],
+  [NET-031-DSL, NET-001], [NET-031-DSL, ZIA-003], [NET-031-DSL, BYP-003],
+  [PAC-001-DSL, ZIA-003], [PAC-001-DSL, CONN-005], [PAC-001-DSL, ZIA-008],
+  [ZIA-003-DSL, DISC-001],
+  [PAC-001, ZIA-003-DSL], [WIN-005, ZIA-003-DSL], [WIN-005-DSL, ZIA-003],
+  [VPN-004-DSL, NET-001], [VPN-004-DSL, ZPA-011],
+  [NET-011-DSL, ZIA-003],
+  [STORM-001-DSL, CONN-005], [STORM-001-DSL, ZIA-003], [STORM-001-DSL, DISC-001],
+  # WIN-005-DSL / WIN-005-RAPID-DSL adapter cycling → ZIA flapping + disconnect
+  [WIN-005-DSL, ZIA-003], [WIN-005-DSL, DISC-001],
+  [WIN-005-RAPID-DSL, WIN-005-DSL], [WIN-005-RAPID-DSL, ZIA-003],
+  # ── MAC-040..045 orphans ────────────────────────────────────────────────────
+  # ZDP not installed → ZSA network extension cannot load → tunnel failure
+  [MAC-040, MAC-015], [MAC-040, DISC-001],
+  # DDIL empty config → ZIA state machine cannot establish tunnel config
+  [MAC-041, ZIA-003], [MAC-041, AUTH-001],
+  # Keychain item not found → ZPA private key load failure → ZPA broker auth fails
+  [MAC-042, MAC-020], [MAC-042, ZPA-002],
+  # TMS tray PID monitor retry storm → cascades into syslog noise, SYS-002
+  [MAC-043, SYS-002],
+  # ── MDM-001-DSL / NCSI-001-DSL / other orphans ─────────────────────────────
+  [MDM-001-DSL, MDM-001], [MDM-001-DSL, DISC-005],
+  [NCSI-001-DSL, NET-001], [NCSI-001-DSL, ZIA-003],
+  # ── MAC-046 / MAC-047 / CSC-014 (v3.0 — IPv6 DNS bypass, stale hosts, acsockext) ──
+  # AnyConnect coexistence → AnyConnect socket extension scoped DNS override
+  [VPN-005, CSC-014],
+  # AnyConnect DNS scoped override → IPv6 DNS bypass (exacerbates the physical-iface leak)
+  [CSC-014, MAC-046],
+  # AnyConnect DNS scoped override → DNS resolution failures
+  [CSC-014, DNS-001],
+  # IPv6 DNS bypass → TLS SNI mismatch (public IP returned, cert doesn't match FQDN)
+  [MAC-046, HAR-001],
+  # IPv6 DNS bypass → DNS resolution failures (returns public IP, app can't connect)
+  [MAC-046, DNS-001],
+  # IPv6 DNS bypass → ZTNA app connection failures / tunnel disconnect events
+  [MAC-046, DISC-001],
+  # Stale /etc/hosts synthetic IP → TLS SNI mismatch (wrong IP, wrong backend, cert mismatch)
+  [MAC-047, HAR-001],
+  # Stale /etc/hosts synthetic IP → DNS-class resolution failures
+  [MAC-047, DNS-001],
+  # Stale /etc/hosts synthetic IP → ZTNA app connection failures
+  [MAC-047, DISC-001],
+  # ── HAR orphan wiring (v3.0 cleanup) ────────────────────────────────────────
+  # ZPA app connector misconfiguration strips/blocks CORP/COEP headers → HAR-007
+  [ZPA-001, HAR-007],
+  # Chrome private-network block (ZPA RFC-6598) accompanies CORP/COEP policy issues
+  [HAR-006, HAR-007],
+  # ZPA broker timeouts and critical/very-slow requests → slow overall page load
+  [ZPA-003, HAR-013], [HAR-011, HAR-013], [HAR-012, HAR-013],
+  # MSAL token renewal failure and auth endpoint failures surface as App Insights exceptions
+  [HAR-014, HAR-017], [HAR-015, HAR-017],
+  # ZPA app unreachable / broker timeouts / ZIA flapping → HTTP 5xx responses
+  [ZPA-001, HAR-018], [ZPA-003, HAR-018], [ZIA-003, HAR-018],
+  # ZIA SSL inspection replaces or strips HSTS headers from origin responses
+  [ZIA-001, HAR-019],
+  # Total ZTNA disconnect → no traffic captured → empty HAR
+  [DISC-001, HAR-020],
+  # WebSocket connections present → when connection resets occur (HAR-009) they sever the WS
+  [HAR-022, HAR-009],
+  # ── MAC-044 / MAC-045 orphan wiring ─────────────────────────────────────────
+  # ZIA rapid state flapping and tunnel disconnects → ZNotificationManager suppression burst
+  [ZIA-003, MAC-044], [TUNNEL-001, MAC-044],
+  # ZDX log-fetch failures → ZDX operational issues downstream
+  [MAC-045, ZDX-002],
+  # ── VPN-006 wiring ──────────────────────────────────────────────────────────
+  # AnyConnect DPD failure / reconnect storm → triggers TRUSTED_VPN reclassification
+  [CSC-011, VPN-006], [CSC-013, VPN-006],
+  # VPN Trusted Network self-suppression → ZPA disabled, ZIA routes deleted, auth failures
+  [VPN-006, ZPA-001], [VPN-006, ZIA-003], [VPN-006, AUTH-005],
+  # VPN-006 → DISC-001 (ZPA connections cut when ZPA is disabled mid-session)
+  [VPN-006, DISC-001],
+  # CSC-014 (AnyConnect scoped DNS) can trigger VPN-006 by satisfying trusted-network criteria
+  [CSC-014, VPN-006],
+  # ── SYS-019 wiring — clean shutdown demotes disconnect/sleep findings to secondary ───────
+  # Shutdown → disconnect, tunnel teardown, and sleep events are expected at OS stop
+  [SYS-019, DISC-001], [SYS-019, DISC-002], [SYS-019, TUNNEL-001],
+  # Shutdown → SLEEP-001 can co-fire when the OS issues sleep then shutdown notifications
+  [SYS-019, SLEEP-001],
+  # Shutdown → ZCC service stop (SYS-018) is the normal service-stop mechanism
+  [SYS-019, SYS-018],
+  # ── ZIA-011 wiring — DTLS RTT spike (upstream path degradation) ─────────────
+  # RTT spike → real-time app failures (Zoom/Teams audio/video degradation)
+  [ZIA-011, DISC-001],
+  # RTT spike → slow HAR requests (HTTPS through ZIA SME sees same path latency)
+  [ZIA-011, HAR-011],
+  # ── NET-041 wiring — network change callback storm (same interface) ──────────
+  # Callback storm → can trigger DTLS RTT spikes (tunnel re-init on each event)
+  [NET-041, ZIA-011],
+  # Callback storm → tunnel disconnect events as ZCC re-evaluates forwarding profile
+  [NET-041, DISC-001],
+  # ── BYP-006 / BYP-007 wiring ─────────────────────────────────────────────────
+  # BYP-003 (generic bypass reason) and BYP-006 (startup list) co-occur — list explains reason
+  [BYP-006, BYP-003],
+  # VPN gateway bypass is a specific form of bypassReason=6 in BYP-003
+  [BYP-007, BYP-003],
+  # VPN-006 (TRUSTED_VPN self-suppression) → VPN gateway bypass fires as ZCC tears down
+  [VPN-006, BYP-007],
+  # VPN gateway bypass → disconnect (traffic no longer routed through ZCC tunnel)
+  [BYP-007, DISC-001],
+  # ── 2026-05-16 timeline-anchor detections (NET-040/NET-042..NET-046, BYP-008, CSC-015, ZPA-012, SYS-020, SYS-021) ──
+  # Cisco Secure Client VPN connect drives ZCC trusted-network mode switch
+  [CSC-015, NET-046],
+  # CSC-015 + NET-046 each independently lead to a ZIA tunnel disconnect on the non-trusted profile
+  [CSC-015, DISC-001],
+  [NET-046, DISC-001],
+  # Trusted-network mode switch tears down the existing ZIA tunnel
+  [NET-046, TUNNEL-001],
+  # Trusted-network switch typically triggers a PAC / forwarding-profile reload
+  [NET-046, BYP-008],
+  # Wi-Fi ↔ Ethernet interface switch causes ZCC NETWORK_CHANGE → brief tunnel teardown
+  [NET-042, DISC-001],
+  [NET-042, TUNNEL-001],
+  # SSID / BSS roam triggers TND re-evaluation, frequently fires NET-046
+  [NET-043, NET-046],
+  [NET-043, DISC-001],
+  # DNS resolver change can break service discovery FQDN resolution
+  [NET-044, DNS-001],
+  [NET-044, NET-046],
+  # Physical interface admin down → disconnect cascade
+  [NET-045, DISC-001],
+  [NET-045, TUNNEL-001],
+  # Captive portal traps ZEN-bound traffic → ZCC sends direct (BYP-003) and tunnel cannot establish
+  [NET-040, BYP-003],
+  [NET-040, DISC-001],
+  # PAC / forwarding-profile reload can flip bypass behavior — explains policy gaps appearing
+  [BYP-008, BYP-003],
+  # System clock step → JWT/cert validation failures, auth failures look real but are clock-skew
+  [SYS-020, AUTH-001],
+  [SYS-020, AUTH-002],
+  # MDM push of an updated profile → PAC reload → routing change
+  [SYS-021, BYP-008],
+  # ZPA tunnel state change preceding ZIA changes — broker-side disconnect cascading
+  [ZPA-012, ZPA-001],
+  # ── 2026-05-20 Tyler's wake cascade — NET-048 ZCC UDP proxy bind failures ──
+  # Sleep/wake and TND flips both cause transient interface unavailability, which
+  # in turn makes ZCC's UDP-proxy bind attempts fail with "Can't assign requested
+  # address." The bind failures then propagate to DNS-006 (gateway FQDN unresolvable)
+  # because ZCC's tunnel DNS proxy is among the affected UDP flows.
+  [SLEEP-001, NET-048],
+  [NET-046, NET-048],
+  [NET-048, DNS-006],
+  # ── 2026-05-20 Windows Wi-Fi adapter brief drops — NET-049 ──
+  # Default route disappearing (Default Interface Gateway is: 0.0.0.0) is the
+  # smoking-gun root cause of system-wide DNS resolution failures. Cascades:
+  #   NET-049 → DNS-005 (gateway DNS fail) → ZIA-003 (ZIA wedge)
+  #   NET-049 → DNS-006 (broader Zscaler-infra FQDN fail)
+  #   NET-049 → ZPA-003 (broker connect timeout when route is gone)
+  #   NET-049 → DISC-001 (tunnel disconnect)
+  [NET-049, DNS-005],
+  [NET-049, DNS-006],
+  [NET-049, ZIA-003],
+  [NET-049, ZPA-003],
+  [NET-049, DISC-001],
+  # ── 2026-05-20 Windows WLAN-AutoConfig service-stop cycle (WIN-020) ──
+  # Windows wireless supplicant tears down the entire stack — upstream
+  # cause of NET-049 (default route loss). Common trigger on GEICO Win11
+  # 24H2 endpoints is Intel BE201 driver instability or 802.1X
+  # Peer-Initiated reauth deauthentications.
+  [WIN-020, NET-049],
+  [WIN-020, DNS-005],
+  [WIN-020, ZIA-003],
+  [WIN-020, ZPA-003],
+  # ── 2026-05-20 EAP-restart / roam storm (WLAN-001) ──
+  # WLAN-001 is the trace-derived upstream cause: peak >20 EAP auth restarts
+  # or >50 roam decisions in a single minute forces the Windows WLAN
+  # supplicant into the service-stop cycle (WIN-020), which loses the
+  # default route (NET-049) and cascades into DNS / ZIA / ZPA failures.
+  [WLAN-001, WIN-020],
+  [WLAN-001, NET-049],
+  [WLAN-001, DNS-005],
+  [WLAN-001, ZIA-003],
+  [WLAN-001, ZPA-003],
+  [WLAN-001, DISC-001],
+  # ── 2026-05-22 (v3.7.22) — Sal Salik / NCheemarla audit chain (MAC-034/036/037/038/039/048/049) ──
+  # MAC-037 post-resume wake → PreloginUI XPC failure → proxy/ZPA bad health
+  [MAC-037, MAC-034], [MAC-034, MAC-024], [MAC-034, MAC-022],
+  # MAC-037 also drives connection-reset storms (NET-018) and DTLS failures (MAC-028)
+  [MAC-037, NET-018], [MAC-037, MAC-028],
+  # Third-party VPN flap → tunnel conflict UPM event → dual tunnel state
+  # → tunnel1 DC churn storm → cascade into XPC / proxy / ZPA / DTLS symptoms
+  [MAC-039, MAC-049], [MAC-049, MAC-006], [MAC-006, MAC-048],
+  [MAC-048, MAC-034], [MAC-048, MAC-024], [MAC-048, MAC-022],
+  [MAC-048, ZPA-003], [MAC-048, MAC-028]]

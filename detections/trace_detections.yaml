@@ -119,6 +119,26 @@ trace_detections:
       - "Review disconnect reason codes in the WLAN-AutoConfig event log."
       - "Update WiFi adapter driver."
 
+  # ── EAP / Roam storms (ETL or EVTX) ──
+  - id: "WLAN-001"
+    name: "EAP-TLS Authentication Restart Storm (Trace)"
+    severity: "HIGH"
+    category: "WiFi"
+    description: >-
+      EapHost / WLAN-AutoConfig events show >20 EAP authentication
+      restarts in a single one-minute window, or >50 roam decisions
+      in a single minute. This is a driver-side reconnect storm: the
+      Wi-Fi adapter keeps tearing down and re-establishing the
+      802.1X session, which causes the Windows WLAN supplicant to
+      drop the default route and break DNS for 1-3 seconds per
+      cycle. On GEICO endpoints this is the upstream cause of
+      NET-049 / DNS-005 / ZIA-003 wedges.
+    fixes:
+      - "Check Wi-Fi adapter driver — Intel BE201 (netwtw6e) on Win11 24H2 has documented disconnect-storm issues. Update to 24.40.0 or later."
+      - "Apply Intel's documented workaround: Device Manager → BE201 → Properties → Advanced → Wireless Mode 802.11ax (not 802.11be), 320MHz Channel Width Disabled. This forces the card down to Wi-Fi 6E where the driver is mature."
+      - "Clean up ghost adapter instances: pnputil /enum-devices /class Net, then pnputil /remove-device /deviceid <ID> for disconnected BE201 entries."
+      - "If 802.1X RADIUS is the culprit, check RADIUS server load and session-timeout settings — peer-initiated reauth storms can mimic driver storms."
+
   # ── WFP / cab ──
   - id: "TRACE-WFP-BLOCK"
     name: "WFP Filters Blocking Traffic (Trace)"

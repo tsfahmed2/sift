@@ -29,6 +29,7 @@
 - id: ZPA-002
   name: ZPA Policy Not Matching / Application Access Denied
   severity: HIGH
+  confidence: medium  # patterns are intentionally broad (zpa.*policy.*deny etc); refine when ZPA log shapes are confirmed
   category: ZPA
   description: ZPA access policy is not matching the user or device, denying access to private apps.
   log_sources:
@@ -41,7 +42,9 @@
       - access.*policy.*no.*match
       - application.*not.*found.*zpa
       - segment.*not.*found
-      - zpa.*403
+      # Was bare `zpa.*403` — extends to the typical HTTP-403 phrasing so
+      # the literal-anchor prefilter can grip on "Forbidden" or "denied".
+      - zpa.*403\s+(?:Forbidden|denied|Denied)
       - posture.*check.*fail
       - device.*posture.*fail
       sources:
@@ -100,6 +103,32 @@
     (mobile hotspot) to isolate.'
   - Verify ZPA is enabled in the Zscaler App Profile (ZCC).
   - Re-enroll the Zscaler client to refresh ZPA credentials.
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - 'ZpnBrokerConn.*Connected'
+        - 'broker.*connection.*established'
+        - 'zcc_zpa_state_flap_up'
+        - 'getZpnProxyState.*TUNNEL_FORWARDING'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+        - ZSAUpm.*\.log
+  enrich:
+    aggregate:
+      # Group broker timeouts by the broker hostname/IP so the report
+      # shows "568 hits across 5 brokers" instead of just "568 hits" —
+      # 5 distinct brokers all timing out is the all-brokers-cycling
+      # signature that points at network-path blocking.
+      brokers:
+        match:
+          pattern: '(?:ZpnBrokerConn|broker)[^\n]*?(\d+\.\d+\.\d+\.\d+|broker\d+-\d+\.\w+\.prod\.zpath\.net)'
+          extract:
+            broker: 1
+        group_by: [broker]
+        as: count
+        top: 10
 - id: ZPA-004
   name: ZPA App Segment Gaps — Application Not Found
   severity: HIGH
@@ -373,3 +402,171 @@
   - 'SECONDARY: Even after fixing VPN-004, some AAAA queries may persist from the Trusted profile if the device has native IPv6. Add the rejected domains to ZPA bypass or as proper app segments to prevent
     AAAA rejections.'
   - 'IMPACT: Each unnecessary AAAA rejection adds broker load, 30-second TTL error cache entries, and delays application DNS resolution.'
+
+- id: ZPA-012
+  name: ZPA Client Tunnel State Change
+  severity: LOW
+  category: ZPA
+  platforms:
+  - macos
+  - windows
+  description: 'ZPA''s client tunnel transitioned between CONNECTED and DISCONNECTED, or broker reachability flipped. This is a separate channel from ZIA''s Z-Tunnel — ZPA may be down while ZIA is healthy, and vice-versa. Treat this as a timeline anchor so the report can distinguish a ZPA-only outage from a full ZCC failure.
+
+    When a ZPA tunnel drop precedes a ZIA tunnel drop by 30 s or more, the root cause is almost certainly broker-side (App Connector outage, broker reachability) rather than client-side. When the order is reversed, the cause is likely network/OS layer affecting both tunnels.
+
+    '
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  detect:
+    match:
+      any_of:
+      - 'ZPA state.*(?:CONNECTED|DISCONNECTED|Connecting)'
+      - 'ZPA tunnel.*(?:established|disconnect|down|up)'
+      - 'zpn_state.*->.*(?:CONNECTED|DISCONNECTED)'
+      - Broker (?:reachable|unreachable|connected|disconnected)
+      - 'ZPA broker.*state\s*[:=]\s*\S+'
+      - App Connector.*(?:reachable|unreachable)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+  fixes:
+  - Informational — ZPA tunnel state changes are expected on network changes, wake-from-sleep, and broker rotation.
+  - 'CORRELATE: a ZPA drop preceding a ZIA drop by >30 s indicates a broker-side or App Connector issue. Cross-reference with the new ZPA Connectors tab (--zia-enrich) to confirm whether the user''s connector group has any degraded members.'
+  - 'IF ZPA STAYS DOWN WHILE ZIA RECOVERS: check the access policy and connector group assignment for the user — they may be policy-excluded or pinned to an offline connector.'
+
+- id: ZPA-013
+  name: Business-Critical SaaS Rejected by ZPA — No App Segment
+  severity: CRITICAL
+  category: Bad UX
+  platforms:
+  - macos
+  - windows
+  description: 'ZPA intercepted a DNS query for a host that has no matching app segment and returned `ZPN_ERR_APPLICATION_INVALID` — and the host is one of a curated list of business-critical SaaS endpoints where this rejection produces a directly user-visible failure or delay. The error gets cached for 30 seconds (the standard error TTL), so the user''s next attempt within that window also fails before macOS falls back to external DNS.
+
+    User-visible impact, per host:
+
+      • `login.microsoftonline.com` — every Microsoft 365 sign-in (Outlook, OneDrive, Teams, web M365) is delayed at least one 30 s cycle. Users perceive "I can''t log in to M365" or "M365 is slow".
+
+      • `i.manage.microsoft.com` — Intune device check-in fails silently; compliance status and config-profile updates don''t propagate. Eventually surfaces as "device is non-compliant" or "policy not applied".
+
+      • `teams.microsoft.com` / `*.teams.microsoft.com` — Teams chat / channel / call setup. Each rejection costs the user a noticeable pause; failed retries can prevent calls from connecting.
+
+      • `*.officeapps.live.com` — Office Online collaboration (Word/Excel/PowerPoint coauthor, comments, paste-from-web). Surfaces as "Office is being slow" or "share/comment didn''t go through".
+
+      • `outlook.office365.com`, `outlook.office.com` — Outlook web / autodiscover. Mail sync stalls.
+
+      • `*.sharepoint.com` — SharePoint Online. Documents fail to open or save.
+
+    ZPA-004 (HIGH) is the aggregate of all ZPN_ERR_APPLICATION_INVALID events; ZPA-013 specifically calls out the subset that produces a bad user experience so the report surfaces them at CRITICAL severity in the User Experience Impact bucket. Adding the rejected host as a proper ZPA app segment OR bypassing it from ZPA (so it can resolve via external DNS) eliminates the impact.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      # Microsoft 365 sign-in & SaaS — every rejection delays user actions
+      - '"name":"login\.microsoftonline\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      - '"name":"i\.manage\.microsoft\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      - '"name":"[^"]*\.?teams\.microsoft\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      - '"name":"[^"]*\.officeapps\.live\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      - '"name":"outlook\.office365\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      - '"name":"outlook\.office\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      - '"name":"[^"]*\.sharepoint\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      # Kerberos SRV records — breaks AD-integrated SSO entirely. Confirmed
+      # in Aravinth's two bundles (geico.corp.net and microsoftonline Kerberos).
+      - '"name":"_kerberos\._\S+".*?ZPN_ERR_APPLICATION_INVALID'
+      # Corporate VPN gateway FQDNs — if these are blocked by ZPA strict,
+      # the user can't even start AnyConnect. Confirmed in Aravinth's
+      # bundles with sslvpn.xcgtm.geico.com.
+      - '"name":"sslvpn\.\S+".*?ZPN_ERR_APPLICATION_INVALID'
+      - '"name":"\S*\.gtm\.\S+".*?ZPN_ERR_APPLICATION_INVALID'
+      # Internal Azure / AWS load-balancer FQDNs commonly used as private
+      # gateway endpoints. Pexsuc PNA in Aravinth's profile.
+      - '"name":"pexsuc\S*\.cloudapp\.azure\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      - '"name":"\S*-gw\d+-\S*\.cloudapp\.azure\.com".*?ZPN_ERR_APPLICATION_INVALID'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  enrich:
+    collect_unique:
+      pattern: '"name":"([^"]+)"[^}]*?ZPN_ERR_APPLICATION_INVALID'
+      field: rejected_critical_hosts
+      label: Business-critical hosts rejected by ZPA
+  fixes:
+  - 'IMMEDIATE: add each rejected host (see `rejected_critical_hosts` in the enrichment column) to ZPA bypass so it resolves via external DNS and reaches the SaaS endpoint directly. This eliminates the 30 s error-cache hit on every lookup.'
+  - 'ALTERNATIVE: if these hosts SHOULD be ZPA-protected (private connector to internal SSO etc.), create a proper ZPA app segment for each rejected name. The current state — intercepted but no segment — is the worst of both worlds.'
+  - 'IPv6 AMPLIFIER: if `dropIpv6Traffic=false` in the forwarding profile (VPN-004), every lookup generates both A and AAAA queries — doubling the rejections. Set `dropIpv6Traffic=true` to halve the user-perceived impact even before fixing the segments.'
+  - 'VERIFY: after the fix, the rejected_critical_hosts list should be empty on re-collected logs. ZPA-004 may still fire for non-critical hosts; ZPA-013 should not.'
+
+- id: ZPA-014
+  name: ZPA Broker DNS Resolution Failure
+  severity: HIGH
+  category: ZPA
+  platforms:
+  - macos
+  - windows
+  description: 'DNS lookups for ZPA broker hostnames (`broker*.<region>.prod.zpath.net`, `any.broker.prod.zpath.net`, `any.broker.failover.prod.zpath.net`) returned not-found errors. ZCC cannot reach the ZPA control plane without these names resolving. The fact that the *failover* broker name (`any.broker.failover.prod.zpath.net`) is among the failures is the most telling signal — it means even the rotation fallback is dead, so the issue is upstream DNS, not the broker pool.
+
+    Surface patterns: `ERR Resolved host: broker*.prod.zpath.net -> 1` (return code 1 = NXDOMAIN/notfound) and `ERR Error resolving any.broker.*.prod.zpath.net`.
+
+    Observed across both Aravinth captures (May 1, May 4). Causes ZPA to flap between SERVER_DOWN_ERROR and CONNECTING repeatedly with `getZpnProxyState:SERVER_AUTH_ERROR` / `getZpnAuthState:AUTHENTICATION_REQUIRED` downstream.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'ERR Resolved host:\s*broker\S*\.prod\.zpath\.net.*->\s*1'
+      - 'ERR Resolved host:\s*any\.broker\S*\.prod\.zpath\.net.*->\s*1'
+      - 'ERR Error resolving\s+\S*broker\S*\.prod\.zpath\.net'
+      - 'ERR Error resolving\s+any\.broker\S*\.prod\.zpath\.net'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      threshold: 3
+  enrich:
+    collect_unique:
+      pattern: '(?:Resolved host:|Error resolving)\s+(\S*broker\S*\.prod\.zpath\.net|any\.broker\S*\.prod\.zpath\.net)'
+      field: failed_broker_fqdns
+      label: ZPA broker FQDNs that failed to resolve
+  fixes:
+  - 'TEST DIRECTLY: from the device, `nslookup any.broker.prod.zpath.net`. If that fails, the device''s DNS path can''t reach `prod.zpath.net`. Same root cause as DNS-006.'
+  - 'IF `any.broker.failover.prod.zpath.net` IS AMONG THE FAILURES: the broker rotation fallback itself is broken. The fix is at the DNS layer, not the broker layer — escalate to the network team.'
+  - 'WHILE BROKEN: ZPA traffic will not work. Anything depending on ZPA (private apps, internal SSO via ZPA) is offline. Confirm with `ztstatus` that ZPN state is `OFF` / `SERVER_DOWN_ERROR`.'
+
+- id: ZPA-015
+  name: ZPA Trust Store Has Expired Root Certificate(s)
+  severity: HIGH
+  category: ZPA
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC''s ZPA-component cert loader logged `One or more root certs expired for ZPA`. ZCC continues to operate because other roots in the trust store may still be valid, but the trust chain is partially compromised — depending on which root expired, this may eventually break ZPA TLS handshakes when the broker rotates to a connector that signs with the affected chain.
+
+    Logged at DBG level, so easy to miss without explicit detection. Confirmed in Aravinth''s May 1 bundle (multiple instances). Worth a HIGH severity because it''s silent until it isn''t: the moment a connector hands back a cert chained to the expired root, ZPA auth fails entirely.
+
+    '
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      - 'One or more root certs expired for ZPA'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      threshold: 1
+  fixes:
+  - 'CHECK THE TRUST STORE: ZCC bundles its CA roots in `/Applications/Zscaler/Zscaler.app/Contents/Resources/` (macOS) or `C:\Program Files\Zscaler\ZSACertStore` (Windows). Inspect for expired entries.'
+  - 'UPGRADE ZCC: the most likely fix is a ZCC client upgrade. New ZCC builds bundle refreshed CA roots; the affected device''s build may simply be too old.'
+  - 'ESCALATE: confirm with Zscaler support which root has expired and whether a client-side or server-side rotation is required. The "may not be valid after" timestamp in the log immediately preceding the warning identifies the specific cert.'

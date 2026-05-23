@@ -169,6 +169,19 @@
   - 'macOS: System Settings → Network → Wi-Fi → Advanced → remove unused/old SSIDs. Run `airport -I` to check signal strength and RSSI.'
   - 'Linux: Run `nmcli device wifi list` to scan, `iw dev wlan0 link` for current link quality, `journalctl -u NetworkManager --since ''1 hour ago''` for recent events.'
   - 'If disconnects correlate with Zscaler tunnel drops: the network disconnect is the root cause, not Zscaler itself. Fix the Wi-Fi stability first.'
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - 'Network connectivity restored'
+        - 'NetworkAvailable'
+        - 'state.*reachable'
+        - 'Tunnel.*up'
+        - 'Healthy SME IP'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+        - ZSAService.*\.log
 - id: DISC-006
   name: Zscaler Disconnect with Reason Code
   severity: HIGH
@@ -194,6 +207,18 @@
   - 'For SERVER_DOWN_ERROR: check PAC-001 (unresolved secondary_gateway).'
   - 'For FIREWALL_BLOCK_ERROR: check WIN-001 (zsawdrv driver missing) or VPN-002 (AnyConnect WFP conflict).'
   - 'For ADAPTER_DOWN_ERROR: check WIN-005 (USB dock cycling) or NET-001 (network interface changes).'
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - 'reconnect.*successful'
+        - 'Tunnel.*reconnected'
+        - 'Tunnel.*re-?established'
+        - 'reconnect_state.*Connected'
+        - 'Healthy SME IP'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
 - id: NET-001
   name: Network Interface Change Causing Disconnect
   severity: HIGH
@@ -748,27 +773,45 @@
   - 'Verify MTU settings: fragmented ClientHello can break SNI extraction.'
   - For internal applications without SNI, use IP-based rules in ZIA/ZPA instead of domain-based.
 - id: NET-018
-  name: TcpConnection Socket Closure Exception
-  severity: MEDIUM
+  name: TcpConnection Socket Closure Exception (informational)
+  severity: LOW
   category: Connectivity
-  description: The Zscaler tunnel proxy encountered exceptions where both client and server sockets are already closed when TcpConnection tries to process them. High volumes indicate proxy instability,
-    often caused by upstream connection resets cascading through active TCP sessions.
+  description: 'The Zscaler tunnel proxy logged `Exception in TcpConnection run() (Error=Application exception: Both client and server sockets are closed!)`. This is a **benign cleanup-race log line** — it fires during normal connection close when both FIN halves complete before TcpConnection''s state cleanup runs. Volumes in the thousands per minute are normal for active workloads (especially DNS bypass / ad-tracker traffic with many short connections).
+
+    Threshold raised to 5,000 in 5 min (≈1,000/min sustained) so this only fires on truly excessive volumes where the *rate* itself is anomalous — e.g., 50K events in 6 minutes during a state-machine wedge. At normal volumes, treat as informational and do not present as a user-facing issue.
+
+    '
   log_sources:
   - ZSATunnel.*\.log
   - ZscalerTunnel.*\.log
   detect:
-    match:
-      any_of:
-      - Exception in TcpConnection run\(\).*Both client and server sockets are closed
-      - TcpConnection.*Application exception.*sockets are closed
-      sources:
-      - ZSATunnel.*\.log
-      - ZscalerTunnel.*\.log
-      threshold: 20
+    burst:
+      match:
+        any_of:
+        - 'Exception in TcpConnection run\(\).*Both client and server sockets are closed'
+        - 'TcpConnection.*Application exception.*sockets are closed'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      threshold: 5000
+      window: 5m
   fixes:
-  - Usually a symptom of upstream connection resets — check for middlebox interference (firewalls, IDS, proxy chaining).
-  - If volume is very high (>100/hour), check for packet loss on the WAN link using ZDX or mtr/traceroute.
-  - Review ZPHM proxy health results for the same timeframe to see if a specific ZEN is unhealthy.
+  - 'INFORMATIONAL — at normal volumes, this is benign cleanup-race logging during connection close. Not a failure.'
+  - 'ONLY ACTIONABLE AT EXTREME VOLUMES (5000+ in 5 min sustained): may indicate proxy instability with cascading connection resets. Cross-reference with ZIA-017 (wedged state) or ZIA-013 (echo failures) — if those fire too, the high TcpConnection volume is a symptom of the underlying wedge, not a root cause.'
+  enrich:
+    aggregate:
+      # Group socket-closure exceptions by destination host so 7000 hits
+      # collapse to "7000 hits across 4 destinations" — the host is what
+      # tells you whether this is a single misbehaving target or
+      # widespread proxy instability.
+      destinations:
+        match:
+          pattern: 'TcpConnection[^\n]*?(?:host|to|=)\s*([a-zA-Z0-9][-a-zA-Z0-9.]*\.[a-zA-Z]{2,}|\d+\.\d+\.\d+\.\d+)'
+          extract:
+            host: 1
+        group_by: [host]
+        as: count
+        top: 10
 - id: NET-019
   name: Server Connection Reset by Peer
   severity: MEDIUM
@@ -989,6 +1032,69 @@
   - Check if the errors correlate with network disconnections or system sleep events.
   - High volumes indicate a socket leak — restart Zscaler services to recover.
   - If persistent across restarts, escalate to Zscaler support with the log showing the volume and timing.
+- id: NET-041
+  name: Network Change Callback Storm — Same Interface (ISP/Upstream Instability)
+  severity: HIGH
+  category: Network
+  platforms: [macos, windows]
+  description: >
+    ZCC received 5 or more "Network connectivity did change" OS callbacks within 3 minutes, all
+    on the same physical interface (same kInterfaceType). This is distinct from NET-001
+    (single interface change) — when the SAME interface repeatedly re-registers as changed
+    without actually switching, it indicates the OS is seeing the underlying connection
+    oscillate (ISP routing instability, CGNAT NAT-timeout flapping, Wi-Fi layer intermittency)
+    rather than a genuine interface switch.
+
+    In the Rohit/Zoom case the pattern was: 8 callbacks in ~2 minutes all reporting kStatus=0
+    (available) and kInterfaceType=0 (Wi-Fi), with Wi-Fi signal confirmed at 98–100% and zero
+    packet retransmissions. The instability was at the ISP upstream path, not at the local Wi-Fi
+    layer. Each callback causes ZCC to re-evaluate the network and re-check SME reachability,
+    adding latency to active connections.
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    burst:
+      # Schema: burst.match.{any_of, sources} per detection_dsl/engine.py:evaluate_burst.
+      # Previously this had `any_of` + `window_seconds` at the top level of `burst:` —
+      # the engine returned no matches for that shape, so this detection never fired.
+      # Patterns also extended to cover the actual macOS log phrasing (`ZNC : Processing
+      # network change event` / `ZNC : Network change keys:`) which the original patterns
+      # missed entirely.
+      match:
+        any_of:
+        - 'Network connectivity did change.*kStatus.*kInterfaceType'
+        - 'Network connectivity did change'
+        - 'ZNC.*nwChange count'
+        - 'ZNC : Processing network change event'
+        - 'ZNC : Network change keys:'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      threshold: 5
+      window: 180s
+  fixes:
+  - >
+    DISTINGUISH from Wi-Fi instability: check signal strength and retransmit rate from
+    `upm_device_stats.db` or OS Wi-Fi diagnostics. If signal is 95%+ and retransmit <2%,
+    the instability is upstream of the device (ISP/CGNAT), not local Wi-Fi.
+  - >
+    ISP PATH: A new DHCP lease (force with `sudo ipconfig set en0 DHCP`) can place the
+    device on a different Comcast/ISP upstream node. Compare the egress IP before/after
+    using ZPA auth log (`pub_ip` field in ZPN control message) — if the new IP resolves
+    the callbacks, the problem was path-specific to that IP.
+  - >
+    REAL-TIME APPS: Each callback triggers ZCC network re-evaluation. If Zoom/Teams is
+    tunneled through ZIA (confirmed by `DNS: Domain: zoom.us is Tunnel2.0`), each callback
+    adds latency to the active Zoom session. Consider bypassing real-time apps from ZIA
+    to eliminate ZCC as the amplifier of ISP instability.
+  - >
+    CGNAT NAT TIMEOUT: Comcast and other ISPs using CGNAT may close idle UDP mappings after
+    30–60s. ZCC's DTLS keepalives (every 20s) should prevent this, but if the CGNAT mapping
+    expires between keepalives the OS will see a "connectivity changed" event. Set DTLS
+    keepalive interval to 15s in the forwarding profile to stay ahead of 30s CGNAT timeouts.
+  - "See also: ZIA-011 (DTLS keepalive RTT spike) often co-fires with this detection."
 - id: BYP-001
   name: PAC File Download or Parse Failure
   severity: HIGH
@@ -1148,3 +1254,289 @@
   - Verify the Zscaler service has permission to modify system proxy settings.
   - On Windows, check HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections for unexpected proxy settings.
   - On macOS, check System Preferences → Network → Advanced → Proxies for conflicting configuration.
+- id: BYP-006
+  name: ZCC Startup Bypass Hostname List Logged
+  severity: INFO
+  category: Bypass
+  platforms: [macos, windows, linux]
+  description: >
+    ZCC logged its full configured bypass hostname list at startup via
+    "Network hostname csv:" or individual "Resolved exclude hostname: X --> Y"
+    entries. This is the authoritative list of domains that ZCC is configured
+    to route direct (bypassing ZIA inspection). The Traffic Routing Summary
+    section of this report cross-references this list against observed
+    getTunnelRequestTypeJson decisions to surface policy gaps — hosts that
+    are configured to bypass but are still being tunneled through ZIA.
+  detect:
+    match:
+      any_of:
+      - 'Network hostname csv:'
+      - 'Resolved exclude hostname:.*-->'
+      - 'Resolving exclude hostname:'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  enrich:
+    collect_unique:
+      pattern: 'Network hostname csv:\s*(.+)$'
+      field: bypass_csv_list
+      label: Configured bypass list (startup CSV)
+  fixes:
+  - This is informational — it confirms what ZCC has loaded as its bypass policy.
+  - Compare the list against the Traffic Routing Summary Policy Gaps tab to identify domains that
+    should be bypassed but are being tunneled.
+  - If expected domains are missing from this list, check ZCC forwarding profile → Destination
+    Exclusions in the ZIA admin portal. Changes take effect on next ZCC service restart.
+  - Use Sift's Traffic Routing Summary → Configured Policy tab for the full rendered bypass list.
+- id: BYP-007
+  name: VPN Gateway Bypass Active — Traffic Bypassing ZIA to VPN Endpoint
+  severity: MEDIUM
+  category: Bypass
+  platforms: [macos, windows]
+  description: >
+    ZCC matched traffic against the VPN gateway bypass list and sent it direct,
+    bypassing ZIA inspection. This fires on "Matched with VPN gateway bypasses.
+    Sending bypass response" log lines which include the target host and resolved
+    IP. bypassReason: 6 in getTunnelRequestTypeJson corresponds to this mechanism.
+    Expected when split-tunnel VPN is active (e.g. AnyConnect to internal Cisco ASA).
+    Unexpected if VPN is not active — may indicate bypass misconfiguration or
+    stale gateway IP in the ZCC bypass policy.
+  detect:
+    match:
+      any_of:
+      - 'Matched with VPN gateway bypass'
+      - 'Sending bypass response.*host:.*ip:'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  enrich:
+    collect_unique:
+      pattern: 'host:\s*(\S+)\s+ip:\s*(\S+)'
+      field: vpn_gw_hosts
+      label: VPN gateway bypass targets (host, IP)
+  fixes:
+  - "EXPECTED — If AnyConnect / Cisco Secure Client is active this is correct behaviour.
+    ZCC bypasses traffic destined for the corporate VPN gateway so AnyConnect can
+    establish its tunnel. No action needed."
+  - "UNEXPECTED (VPN not connected) — Check ZCC forwarding profile → VPN Gateway Exclusions.
+    Stale or over-broad gateway CIDRs cause legitimate traffic to escape ZIA inspection."
+  - bypassReason=6 in BYP-003 is the same mechanism — BYP-007 surfaces host+IP detail.
+  - "Correlate with VPN-006 (TRUSTED_VPN self-suppression) — if AnyConnect is connected AND
+    ZCC tears down its tunnel, check that the VPN Trusted Network forwarding profile
+    action matches Off-Trusted."
+
+- id: NET-040
+  name: Captive Portal Detected
+  severity: MEDIUM
+  category: Network
+  platforms:
+  - macos
+  - windows
+  description: 'The OS captive-portal probe (`captivedetect.apple.com` on macOS, `www.msftconnecttest.com` on Windows) returned an unexpected response, indicating the device is behind a captive portal (hotel, airport, conference Wi-Fi). ZCC enters a degraded state until the user authenticates through the portal — Z-Tunnel 2.0 cannot establish because the portal intercepts HTTPS to a Zscaler ZEN. BYP-003 may co-fire because ZCC sends ZEN-bound traffic direct while it waits for portal completion.
+
+    Timeline anchor: explains tunnel-establishment failures and degraded states in roaming-user log captures. Resolves automatically once the user signs in to the portal.
+
+    '
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  - .*\.evtx
+  detect:
+    match:
+      any_of:
+      - CaptiveNetworkSupport.*(?:captive|portal)
+      - com\.apple\.captive.*(?:detected|started|finished)
+      - captivedetect\.apple\.com
+      - NCSI.*(?:captive|redirect|portal)
+      - msftconnecttest\.com.*(?:fail|redirect)
+      - WlanNotifyCaptivePortal
+      - 'NetworkProfile.*captive\s*portal'
+      # Windows ZCC ZCPM (Captive Portal Manager) — confirmed in Alyssa's bundle
+      - 'ZCPM.*captive portal detected'
+      - 'ZCPM.*Reporting captive portal detected state'
+      - 'ZCPM sending captive detected notification'
+      - '\[ZNLDM\] captive detection notification'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+      - .*\.evtx
+  fixes:
+  - 'EXPECTED on guest / hotel / airport Wi-Fi — user must sign in to the captive portal before Z-Tunnel 2.0 can establish. No action required if the user successfully authenticates.'
+  - 'IF PORTAL SIGN-IN DOES NOT RESOLVE THE STATE: the portal may be redirecting one of the FQDNs ZCC needs (gateway.<cloud>.zscaler.net). Confirm by trying to reach https://www.zscaler.com manually — if it loads, the portal is signed; if not, the device is still trapped.'
+  - 'CO-OCCURRING BYP-003: while in captive-portal state, ZCC sends ZEN-bound traffic direct (bypassReason="No ZEN reachable"). This is expected during the portal session and resolves once the tunnel comes up.'
+  - 'IF ON A TRUSTED CORPORATE NETWORK: an unexpected captive-portal detection means a transparent proxy or content filter is intercepting the probe URL. Escalate to the network team to allowlist the probe FQDNs.'
+
+- id: NET-046
+  name: ZCC Trusted-Network Mode Switch
+  severity: MEDIUM
+  category: Network
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC re-evaluated the Trusted Network Detection (TND) criteria and changed which forwarding profile is active — typically because Cisco Secure Client / AnyConnect connected or disconnected, the device''s DNS resolvers changed (NET-044), or a probe FQDN reachability flipped. The moment the trusted profile activates, Z-Tunnel 2.0 to ZIA is torn down (per the Trusted profile''s Action setting) and the OS routes traffic over the VPN; the moment it deactivates, ZCC rebuilds Z-Tunnel 2.0. This explains the classic "ZIA state changed From: CONNECTED To: DISCONNECTED" coinciding with VPN connect.
+
+    Timeline anchor and root-cause hint: any DISC-001 occurring within seconds of a trusted-network state change is almost certainly TND-driven, not a real failure. Pair with CSC-015 (VPN session state change) to make the cascade visible.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  detect:
+    match:
+      any_of:
+      - Trusted Network detected
+      - TND.*criteria.*matched
+      - 'networkType.*(?:NON_TRUSTED|TRUSTED).*->.*(?:TRUSTED|NON_TRUSTED)'
+      - 'networkType changed.*(?:TRUSTED|NON_TRUSTED)'
+      - 'ZIA state changed.*From:\s*CONNECTED.*To:\s*DISCONNECTED'
+      - 'ZIA state changed.*From:\s*DISCONNECTED.*To:\s*CONNECTED'
+      - applying.*Trusted Network.*forwarding profile
+      - Switched to.*(?:Trusted|Non-Trusted).*profile
+      # macOS-specific phrasing: ZCC reports the TND state-machine transition
+      # via `detectCurrentNetworkType return:` lines. Steady-state polling
+      # emits oldState[X], newState[X] (same) — we deliberately don't match
+      # those. Only the asymmetric pairs (ON->OFF, OFF->ON) are real switches.
+      # Verified against Tyler-Zscaler-1779298820 bundle 2026-05-20 wake cascade
+      # where this phrasing was the only TND-transition signal logged.
+      - 'detectCurrentNetworkType return: oldState\[ON_TRUSTED\], newState\[OFF_TRUSTED\]'
+      - 'detectCurrentNetworkType return: oldState\[OFF_TRUSTED\], newState\[ON_TRUSTED\]'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+  fixes:
+  - 'EXPECTED if the user just connected or disconnected the corporate VPN. ZCC is supposed to defer to the VPN on trusted networks — DISC-001 events that fire alongside this are not failures.'
+  - 'IF THE SWITCH FIRES REPEATEDLY ON THE SAME PHYSICAL NETWORK: TND criteria are oscillating (probe FQDN intermittent, DNS resolver flapping). Review the Trusted Network rules in the ZCC profile — overly tight DNS-based rules are a common cause.'
+  - 'IF THE TRUSTED PROFILE ACTIVATES WITHOUT THE VPN BEING UP: a probe FQDN may be resolvable on the LAN (e.g., split-horizon DNS or a leaked internal record). Confirm the user is actually on the corporate network before treating this as a misconfiguration.'
+  - 'CORRELATE: pair with CSC-015 (VPN session state) and NET-044 (DNS change). If all three fire within a 60 s window, the chain is VPN connect → DNS resolvers change → TND criteria match → trusted-profile activation → DISC-001.'
+
+- id: BYP-008
+  name: PAC File or Forwarding Profile Reload
+  severity: LOW
+  category: Bypass
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC reloaded its PAC file or replaced the active forwarding profile mid-session — typically because the trusted-network state changed (NET-046), an MDM check-in pushed an updated profile (SYS-021), or the cloud config service published a new PAC URL. Bypass behavior may change immediately: hosts that were going T2 may now go DIRECT (or vice-versa) without a full ZCC restart.
+
+    Timeline anchor: explains why Policy Gaps / routing decisions appear to change mid-capture. macOS logs `pac` reloads through the ZCC tunnel log and CFNetwork proxy-changed notifications; Windows logs WinHTTP PAC fetches in the ZCC service log.
+
+    '
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZscalerService.*\.log
+  - system\.log
+  - unified_log.*\.txt
+  detect:
+    match:
+      any_of:
+      - PAC file (?:changed|updated|reloaded)
+      - Forwarding profile (?:updated|reloaded|applied)
+      - pac.*reload
+      - CFNetwork.*proxy(?:-|\s)changed
+      - WinHTTP.*(?:WPAD|PAC).*(?:fetched|updated)
+      - ZCC.*Loading new forwarding profile
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZscalerService.*\.log
+      - system\.log
+      - unified_log.*\.txt
+  fixes:
+  - Informational — PAC reloads are expected when the trusted-network state changes or the cloud config publishes a new PAC URL.
+  - 'CORRELATE: if NET-046 (trusted-network switch) fires within a few seconds, the reload is TND-driven and expected.'
+  - 'IF FREQUENT (>2/hour) WITHOUT VPN/TND CHANGES: the cloud may be republishing the PAC, or MDM is pushing the profile repeatedly. Check the ZCC service log around each reload for source ("from cloud config" vs "from MDM").'
+  - 'IF POLICY GAPS APPEAR / DISAPPEAR ACROSS A REPORT: a mid-capture profile change explains the discrepancy. The Traffic Routing section reflects the *latest* profile observed in the log capture.'
+
+- id: CFG-001
+  name: Bypass / Host List Config Contains FQDNs in IP-Only Field
+  severity: HIGH
+  category: Bad UX
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC tried to parse the VPN bypass list and the network-host CSV at startup and rejected one or more entries because they are FQDNs (hostnames) but the field accepts IP addresses or CIDR ranges only. Each rejected entry is silently dropped from the active bypass policy. Result: traffic the admin *intended* to send DIRECT to those hosts is instead routed through ZIA (Z-Tunnel 2.0), adding round-trip latency and inspection overhead to every connection to those endpoints.
+
+    User impact: anything depending on the rejected hosts feels slower than it should — internal VPN/SSL gateways, corporate FTP, internal proxies, etc. There is no error surfaced to the user; only the ZCC log records the rejection. This is silent config drift and one of the harder-to-spot causes of "Zscaler makes <internal app> slow".
+
+    Common offenders include FQDNs of corporate VPN gateways and internal proxies that were added to the bypass list as hostnames rather than to a separate DNS exclude list. The fix is admin-side: move FQDN entries to the DNS / hostname exclusion list and keep the bypass field for actual IP/CIDR entries.
+
+    '
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZSAService.*\.log
+  - ZscalerService.*\.log
+  detect:
+    match:
+      any_of:
+      # Older / macOS ZCC phrasing
+      - 'Unable to parse ip while parsing vpn bypass:\s*\S+'
+      - 'Unable to parse ip while parsing network host csv:\s*\S+'
+      # Newer ZCC (4.10.x+ / Windows ZCC) phrasing — confirmed across two devices
+      # in independent bundles. Without this, CFG-001 silently misses every
+      # bundle from a newer ZCC build.
+      - 'ERR Error parsing Ip address\s*:\s*\S+'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZSAService.*\.log
+      - ZscalerService.*\.log
+      threshold: 1
+  enrich:
+    collect_unique:
+      pattern: '(?:Unable to parse ip while parsing (?:vpn bypass|network host csv)|ERR Error parsing Ip address)\s*:\s*(\S+)'
+      field: rejected_hosts
+      label: Hosts dropped from bypass policy (parsed as IPs but are FQDNs)
+  fixes:
+  - 'CHECK THE FORWARDING PROFILE: in the ZCC admin portal, open Forwarding Profile → Bypass list and inspect each VPN-bypass / Network-host-CSV entry. Anything that''s an FQDN (`foo.example.com`) rather than an IP (`10.1.2.3`) or CIDR (`10.0.0.0/8`) is the source of the parse error.'
+  - 'MOVE FQDNs TO THE DNS / HOSTNAME EXCLUDE LIST: ZCC has a separate Tunnel 2.0 DNS bypass section that accepts FQDNs. Move the rejected hostnames there so DNS resolution can find them and traffic can bypass T2 correctly.'
+  - 'VERIFY: after re-publishing the profile, re-collect logs and confirm `Unable to parse ip` errors are gone. The rejected_hosts list in the enrichment column tells you exactly which entries to fix.'
+  - 'IMPACT WHILE BROKEN: traffic to the rejected hosts goes through ZIA Z-Tunnel 2.0 instead of DIRECT. Expect 30–100ms+ added latency per connection to those hosts and any SSL inspection policies applied as if they were public traffic.'
+
+- id: CFG-002
+  name: Bypass / Host List Config Contains port:proto Entries in IP-Mask Field
+  severity: HIGH
+  category: Bad UX
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC tried to parse an entry of the form `<port>:<port>:<proto>` (e.g. `18:443:TCP`, `18:22466:UDP`, `18:3478:UDP`) as an IP address with a mask, and rejected it. The admin clearly intended a *port-and-protocol* bypass rule, but the entry was put in a field that only accepts IP / CIDR. Each rejected entry is silently dropped from the active policy, so the port-protocol bypass never takes effect — that traffic ends up tunneled through ZIA instead of going DIRECT.
+
+    Sibling to CFG-001: CFG-001 is "FQDN in IP field", CFG-002 is "port:proto in IP field". Different mistake, same outcome (silently broken bypass).
+
+    '
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - ZSAService.*\.log
+  - ZscalerService.*\.log
+  detect:
+    match:
+      any_of:
+      - 'ERR Skipping entry due to Invalid mask:\s*\d+:\d+:[A-Z]+'
+      - 'Skipping entry due to Invalid mask'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - ZSAService.*\.log
+      - ZscalerService.*\.log
+      threshold: 1
+  enrich:
+    collect_unique:
+      pattern: 'Skipping entry due to Invalid mask:\s*(\S+)'
+      field: rejected_port_proto_entries
+      label: port:proto entries dropped from bypass policy (parsed as IP mask)
+  fixes:
+  - 'CHECK THE FORWARDING PROFILE: in the ZCC admin portal, find the field where these `port:port:proto` entries live and move them to the correct port-based bypass section instead of the IP/CIDR field.'
+  - 'IF THE ENTRIES ARE FOR INTERNAL VPN/SSL gateways or specific service ports, those should go in the dedicated port/protocol bypass section, not the IP-mask field.'
+  - 'VERIFY: after the profile is republished, re-collect logs and confirm `Skipping entry due to Invalid mask` errors are gone.'

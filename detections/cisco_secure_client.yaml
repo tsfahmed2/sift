@@ -45,6 +45,16 @@
   - If ZCC is installed alongside AnyConnect, verify Zscaler IP ranges are listed in the ASA/FTD split-tunnel include ACL — otherwise ZCC's tunnel interface may inject routes that AnyConnect doesn't recognize.
   - Temporarily disable any VM / Docker / WSL network adapters and reconnect AnyConnect — the route verifier is sensitive to NAT-ed internal subnets.
   - On persistent failures, re-deploy the Cisco Secure Client MSI (predeploy) via Intune / SCCM to reset the local profile store.
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - ROUTEMGR_INFO_ROUTE_TABLE_VERIFICATION_PASSED
+        - 'CRouteMgr.*verification.*succe(?:eded|ssful)'
+        - 'route table.*verified'
+        sources:
+        - AnyConnectVPN.*\.txt
+        - CiscoSecureClient.*\.txt
 - id: CSC-003
   name: Cisco Secure Client Certificate Errors
   severity: HIGH
@@ -293,9 +303,23 @@
         echo "sudo launchctl bootstrap system /Library/LaunchDaemons/com.zscaler.service.plist"
       interpret: Loop continues = ZCC exonerated. Loop stops = re-capture DART.
       run_as: admin
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - Tunnel established
+        - 'state: Connected'
+        - Connection established successfully
+        # Reason-15 loops resolve when reconnects stop. Watch for the
+        # final "VPN session is now connected" with no following reason-15.
+        - VPN session is now connected
+        sources:
+        - AnyConnectVPN.*\.txt
+        - CiscoSecureClient.*\.txt
 - id: CSC-010
   name: Multi-Homed Default Gateway (Wi-Fi + Wired on Same LAN)
   severity: MEDIUM
+  confidence: medium  # patterns rely on regex backreferences over multi-line route-print output
   category: Network
   description: 'The device has two or more active network adapters simultaneously connected to the same local subnet, each with its own default route to the same upstream gateway. This creates asymmetric
     routing and causes route-table churn every time DHCP renews or Windows re-evaluates adapter priority. Common cause: docking-station Ethernet + Wi-Fi both online on a home network. For VPN clients that
@@ -306,8 +330,14 @@
   detect:
     match:
       any_of:
-      - 0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)[^\n]{0,40}\d+\.\d+\.\d+\.\d+[^\n]*\n[^\n]*0\.0\.0\.0\s+0\.0\.0\.0\s+\1
-      - Default Gateway[^\n]{0,40}10\.0\.0\.1[^\n]{0,200}Default Gateway[^\n]{0,40}10\.0\.0\.1
+      # Two default-route rows sharing the same gateway IP. "Active Routes"
+      # is the literal Windows `route print` section header that always
+      # precedes the IPv4 default-route rows — gives the prefilter a
+      # selective anchor.
+      - Active Routes[^\n]+\n[^\n]*\n(?:[^\n]*\n)*?\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)[^\n]+\n[^\n]*\n?\s*0\.0\.0\.0\s+0\.0\.0\.0\s+\1
+      # Two adapters reporting the same Default Gateway IP (any IP, not
+      # the previously hardcoded enterprise-specific 10.0.0.1).
+      - Default Gateway[^\n]{0,40}(\d+\.\d+\.\d+\.\d+)[^\n]{0,200}Default Gateway[^\n]{0,40}\1
       sources:
       - ipconfig_result\.txt
       - route_result\.txt
@@ -599,3 +629,202 @@
     race (CSC-009).
   - If the reconnects fire rapidly back-to-back (multiple per minute), the underlying socket/transport is unstable — fix that first before tuning AnyConnect itself.
   - 'Investigate the network path between client and concentrator: ISP CGNAT NAT-table timeouts, home router NAT keepalive, MTU mismatches.'
+  recovery:
+    resolved_by:
+      match:
+        any_of:
+        - Tunnel established
+        - VPN session is now connected
+        - 'state: Connected'
+        sources:
+        - AnyConnectVPN.*\.txt
+        - CiscoSecureClient.*\.txt
+        - AnyConnectVPN.*\.evtx
+        - CiscoSecureClient.*\.evtx
+- id: CSC-014
+  name: AnyConnect Socket Extension Scoped DNS Override (ZTNA Synthetic IP Bypass)
+  severity: HIGH
+  category: VPN
+  platforms:
+  - macos
+  description: |
+    Cisco AnyConnect's macOS socket system extension (`acsockext`) modifies the
+    Network Extension stack and installs a scoped DNS resolver on the physical
+    interface (`en0`) that points to a public DNS server (8.8.8.8, ISP DNS, etc.)
+    rather than Zscaler's resolver at `100.64.0.x`. This happens when AnyConnect
+    is installed (with `acsockext` loaded in the system extension list) while ZTNA
+    (Zscaler ZCC) is running simultaneously — even when AnyConnect is not actively
+    connected to a VPN tunnel.
+
+    Symptom: `scutil --dns` shows Zscaler's resolver (`100.64.0.x`) with a
+    `Supplemental` flag and no domain scope, while the scoped resolver for `en0`
+    lists a public DNS server. ZTNA-protected apps fail intermittently because
+    en0-scoped DNS queries bypass Zscaler's interceptor and return public IPs.
+    The first connection attempt may succeed (if Zscaler's resolver wins the race),
+    then subsequent connections fail with `TLSV1_ALERT_UNRECOGNIZED_NAME`.
+
+    Removing AnyConnect, or disabling IPv6 on Wi-Fi (`networksetup -setv6off Wi-Fi`),
+    eliminates the bypass.
+
+    Distinct from VPN-003 (AnyConnect DNS / Split-DNS Conflict), which covers
+    AnyConnect pushing corporate DNS servers that compete with Zscaler for internal
+    domain resolution. CSC-014 covers the lower-level scoped-resolver override that
+    routes physical-interface DNS queries to a public resolver, affecting ZTNA
+    synthetic IP resolution regardless of whether a VPN tunnel is active.
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  detect:
+    match:
+      any_of:
+      # Zscaler observing a public DNS server in the system resolver chain.
+      # Seeing 8.8.8.8, Comcast (75.75.x), Cloudflare (1.1.1.1), or Quad9
+      # (9.9.9.9) here while 100.64.0.x is also present confirms that the
+      # physical interface's scoped resolver is bypassing Zscaler.
+      - 'getNSystemDnsServers Adding dns to list: (?:8\.8\.8\.8|8\.8\.4\.4|75\.75\.\d+\.\d+|1\.1\.1\.1|1\.0\.0\.1|9\.9\.9\.9)'
+      # macOS system log — AnyConnect socket extension starting, asserting DNS
+      # control, or being activated. These appear in system.log / unified log.
+      - com\.cisco\.anyconnect\.macos\.acsockext
+      - acsockext.*(?:DNS|resolver|network)
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+  fixes:
+  - 'IMMEDIATE WORKAROUND — Disable IPv6 on Wi-Fi: `networksetup -setv6off Wi-Fi`.
+    This removes the primary path by which the scoped resolver override causes failures
+    (IPv6 DNS queries going to the public resolver on en0 instead of Zscaler''s tunnel).
+    Confirm with `scutil --dns` that 100.64.0.x is no longer `Supplemental`.'
+  - 'ALTERNATIVE WORKAROUND — Create per-domain resolver files for internal domains:
+    `echo "nameserver 100.64.0.1" | sudo tee /etc/resolver/<domain>`. These take precedence
+    over scoped resolvers for the named domains. See MAC-046 for this approach in detail.'
+  - 'ROOT CAUSE FIX — Remove AnyConnect if it is not needed while on ZTNA. Removing
+    AnyConnect unregisters `acsockext` from the Network Extension stack entirely,
+    restoring Zscaler''s DNS resolver to primary status without any workaround needed.'
+  - 'IF ANYCONNECT IS REQUIRED ALONGSIDE ZTNA — Request the AnyConnect admin to configure
+    split-DNS on the ASA/FTD headend group policy: `split-dns value <internal-domain>`.
+    This scopes AnyConnect''s DNS control to internal corporate domains only, preventing
+    it from installing a catch-all public resolver that overrides Zscaler for
+    ZTNA-protected hostnames.'
+  - 'ZPA ADMIN FIX — Ask the ZPA admin to verify that internal FQDNs are explicitly listed
+    in ZPA DNS policy / App Segment DNS overrides. When ZPA intercepts those FQDNs and
+    returns synthetic IPs at the resolver level (not just in the tunnel), the scoped-
+    resolver race condition is eliminated.'
+  - 'VERIFY: After applying the fix, `scutil --dns | grep -B1 -A5 "nameserver"` — Zscaler''s
+    100.64.0.x resolver should appear at the lowest order number and NOT be marked
+    `Supplemental`. The scoped resolver for en0 should show 100.64.0.1, not 8.8.8.8.'
+  references:
+  - title: Cisco AnyConnect — macOS System Extension overview
+    url: https://www.cisco.com/c/en/us/td/docs/security/vpn_client/anyconnect/Cisco-Secure-Client-5/admin/guide/b-cisco-secure-client-admin-guide-5-0/macos.html
+
+- id: CSC-015
+  name: Cisco Secure Client VPN Session State Change
+  severity: LOW
+  category: VPN
+  platforms:
+  - macos
+  - windows
+  description: 'Cisco Secure Client / AnyConnect transitioned between session states (establishing, connected, disconnecting, disconnected). This is the canonical timeline anchor for the "trusted network" boundary — whenever the VPN connects, ZCC will likely activate the Trusted Network forwarding profile (NET-046) and tear down Z-Tunnel 2.0; whenever it disconnects, ZCC will reactivate the non-trusted profile and rebuild Z-Tunnel 2.0.
+
+    Surfaces individual state transitions as point events so the timeline shows VPN connect/disconnect alongside ZIA state changes. Pair with NET-046 (TND mode switch) and DISC-001 / TUNNEL-002 to read the cascade.
+
+    '
+  log_sources:
+  - .*acvpn.*\.log
+  - .*cisco.*secure.*client.*\.log
+  - csc_diagnostics.*\.txt
+  - system\.log
+  - unified_log.*\.txt
+  - \.logarchive
+  - .*\.evtx
+  detect:
+    match:
+      any_of:
+      - Establishing VPN session
+      - 'VPN session.*(?:established|connected|active)'
+      - 'Connection State.*->\s*(?:Connecting|Connected|Disconnecting|Disconnected)'
+      - 'AnyConnect.*Tunnel (?:established|disconnect)'
+      - 'Cisco Secure Client.*Tunnel (?:established|disconnect)'
+      - 'Disconnect (?:in progress|initiated|reason)'
+      - 'Reason for disconnect:\s*\S+'
+      - vpnui.*(?:Connect|Disconnect|Reconnect)
+      - csc_vpnagent.*(?:Connect|Disconnect)
+      sources:
+      - .*acvpn.*\.log
+      - .*cisco.*secure.*client.*\.log
+      - csc_diagnostics.*\.txt
+      - system\.log
+      - unified_log.*\.txt
+      - \.logarchive
+      - .*\.evtx
+  enrich:
+    collect_unique:
+      pattern: 'Connecting to ([\w\.-]+)|VPN server\s*[:=]\s*([\w\.-]+)|Reason for disconnect:\s*(\S+)'
+      field: vpn_session_detail
+      label: VPN server / disconnect reasons
+  fixes:
+  - Informational — VPN session state changes are expected and bracket the trusted-network boundary.
+  - 'CORRELATE: any NET-046 (trusted-network mode switch) within ~60 s of a Connected event is the expected TND activation. DISC-001 within ~60 s of a Disconnected event is the expected tunnel rebuild on the non-trusted profile.'
+  - 'IF FREQUENT DISCONNECTS WITH A SPECIFIC REASON CODE: surface the reason via the enrichment column and escalate to the VPN team — common offenders are idle timeouts, IKE rekey failures, and trusted-cert validation errors.'
+
+- id: CSC-016
+  name: AnyConnect Reconnect Storm While ZCC Reports TRUSTED_VPN (User Silently Broken)
+  severity: CRITICAL
+  category: Bad UX
+  platforms:
+  - macos
+  - windows
+  description: 'Cross-source correlation: AnyConnect''s DART log shows a reconnect storm (`Tunnel level reconnect reason code N`, `Reconnecting the VPN tunnel`, `Tunnel termination`, or `handleExpiredDPD` events) within the same ~30 second window where ZCC is reporting `getCurrentNetworkType:TRUSTED_VPN`. This means: AnyConnect is in real distress (DPD failing, tunnel terminating, reconnecting) but ZCC sees the AnyConnect adapter as present and the trusted-network rule as matched, so ZCC stays in trusted-VPN mode and forwards traffic *expecting* the VPN to carry it. **The user''s actual connectivity is broken even though ZCC reports everything is fine.**
+
+    This is the gap that single-source analysis (Zscaler-only OR DART-only) cannot surface. ZCC''s TND logic checks "adapter present + rule matched" — it has no signal that the VPN session itself is unhealthy. DART''s reconnect storm correlates with the time window during which ZCC was sending traffic into a faulty VPN tunnel.
+
+    Requires both bundles to be collected together. Fires when ≥ 3 AnyConnect reconnect/DPD events occur within ≥ 1 ZCC TRUSTED_VPN status entry, all within a 60-second window.
+
+    Confirmed in the GEIPF4KRCF0/U88BWW paired-bundle case (2026-04-28): 35 AnyConnect DPD failures + 45 reconnect events + 43 tunnel terminations over 3 hours, while ZCC stayed in TRUSTED_VPN for 1,850 of 1,867 status entries.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  - AnyConnectVPN.*\.txt
+  - AnyConnectVPN.*\.evtx
+  - CiscoSecureClient.*\.txt
+  - CiscoSecureClient.*\.evtx
+  - .*acvpn.*\.log
+  detect:
+    correlate:
+      left:
+        match:
+          any_of:
+          - 'getCurrentNetworkType:TRUSTED_VPN'
+          - 'detectCurrentNetworkType.*Trusted network Name'
+          sources:
+          - ZSATunnel.*\.log
+          - ZscalerTunnel.*\.log
+      right:
+        match:
+          any_of:
+          - 'Tunnel level reconnect reason code\s+\d+'
+          - 'handleExpiredDPD'
+          - 'Reconnecting the VPN tunnel'
+          - 'Tunnel termination'
+          - 'CTunnelStateMgr::initiateReconnect'
+          sources:
+          - AnyConnectVPN.*\.txt
+          - AnyConnectVPN.*\.evtx
+          - CiscoSecureClient.*\.txt
+          - CiscoSecureClient.*\.evtx
+          - .*acvpn.*\.log
+      within: 60s
+      threshold: 3
+  fixes:
+  - 'FIX THE ANYCONNECT INSTABILITY FIRST: pair this finding with CSC-011 (DPD Failure), CSC-013 (Reconnect Storm), and CSC-003 (Cert Errors) from the AnyConnect logs. Whatever caused the reconnect storm is the actual root cause — ZCC''s trusted-VPN-while-broken is a downstream symptom.'
+  - 'COMMON DPD-FAILURE CAUSES: ISP path between client and ASA dropping UDP/TCP keepalives, ASA-side scaling issue, NAT timeout on the user''s home router for the AnyConnect session, ASA-side TLS rekey misconfig.'
+  - 'WHILE IN THE BROKEN STATE: traffic that ZCC sent to the VPN is dropped or delayed every time the underlying session is mid-reconnect. From the user''s perspective, every internal app (anything that needs the VPN) intermittently fails for the duration of the storm.'
+  - 'OPERATIONAL: when investigating any AnyConnect-affected case, always request *both* the DART bundle and the Zscaler bundle. Single-source bundles cannot expose this finding.'

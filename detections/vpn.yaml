@@ -194,9 +194,11 @@
       - getDnsList from state dictionary
       - configureTunDNS enable:\d+ forceFlush
       - 'flush tun dns dictID:'
-      - del-dns:\d+
-      - del-ipv4:\d+
-      - del-ipv6:\d+
+      # del-dns / del-ipv4 / del-ipv6 are normal lifecycle events on their
+      # own; require the AnyConnect-emitted "from utun" suffix so the line
+      # is provably about VPN tunnel DNS (and so the literal-anchor
+      # prefilter has a 4+ char letter token to grip on: "from").
+      - (?:del-dns|del-ipv4|del-ipv6):\d+\s+from\s+\w+
       - Failed to set StrictUnicastOrdering
       - StrictUnicastOrdering
       - matchSearchDomains Checking OnNet dns search domains
@@ -306,3 +308,57 @@
   - No action required unless you are experiencing connectivity issues. If so, check VPN-002, VPN-003, and VPN-004.
   - 'To verify coexistence is healthy: confirm DTLS tunnel shows ''Status: UP'' in the ZApp status line.'
   - If loginName is empty (AUTH-005) while on TRUSTED_VPN, that is a separate authentication issue — not caused by AnyConnect.
+- id: VPN-006
+  name: AnyConnect TRUSTED_VPN Classification — ZCC Self-Suppression (Forwarding Profile Mismatch)
+  severity: HIGH
+  category: VPN
+  platforms: [macos, windows]
+  description: >
+    ZCC detects that AnyConnect has connected by reading DNS search domains and DNS server IPs pushed
+    by the ASA/FTD headend via SCDynamicStore (macOS) or WMI (Windows). It classifies the network as
+    TRUSTED_VPN and executes a full forwarding profile switch: Z-Tunnel 2.0 is torn down, WireGuard
+    stops, ZIA routes are deleted, ZPA is disabled (zpnActionType=NONE), and UPMServiceController
+    restarts. This only occurs when the VPN Trusted Network forwarding profile action differs from the
+    Off Trusted Network profile. On devices where the two profiles are identical or the VPN Trusted
+    action is set to None, ZCC coexists with AnyConnect without a teardown (see VPN-005). Symptom:
+    Zscaler appears to restart (tray flickers, ZTNA apps drop, ZPA connections cut) every time
+    AnyConnect connects or reconnects — including after Modern Standby wake cycles, DPD failures,
+    or network roaming events.
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    match:
+      any_of:
+      # Tunnel teardown triggered specifically by VPN trusted-network detection — highly specific
+      - 'Stopping Tun and raw socket as on net vpn is detected'
+      # ZIA route deletion only occurs during a profile switch away from Tunnel mode
+      - 'Deleting ZIA routes as proxyActionType is not tunnel'
+      # Forwarding profile update to TUNNEL_LOCAL_PROXY with ZPA explicitly disabled
+      - 'zpnActionType.*NONE.*tunnel2FallbackType|tunnel2FallbackType.*zpnActionType.*NONE'
+      # Explicit TRUSTED_VPN suppression step
+      - 'Going to failopen tunnel in TRUSTED_VPN'
+      sources:
+      - ZSATunnel.*\.log
+      - ZscalerTunnel.*\.log
+  fixes:
+  - >
+    ROOT CAUSE: The "VPN Trusted Network Action" in the ZCC forwarding profile differs from the
+    "Off Trusted Network Action". ZCC executes a full tunnel teardown on every AnyConnect connect.
+  - >
+    ADMIN FIX (preferred): ZCC admin portal → Administration → App Profile → macOS/Windows
+    Forwarding Profile → set "VPN Trusted Network Action" to match "Off Trusted Network Action"
+    (Tunnel / Z-Tunnel 2.0), or set it to "None". This eliminates the profile switch and teardown.
+  - >
+    VERIFY fix: After applying, connect AnyConnect and confirm ZSATunnel log no longer contains
+    "Stopping Tun and raw socket as on net vpn is detected". ZCC should log "TRUSTED_VPN detected"
+    but remain in Tunnel mode with no subsequent teardown.
+  - >
+    WORKAROUND (per-device): Quit Zscaler before connecting AnyConnect, then relaunch after
+    AnyConnect is fully up. ZCC starts directly in the TRUSTED_VPN profile, skipping the
+    mid-session switch and protecting active connections. Wrap as a shell alias:
+    alias vpnup='osascript -e "quit app \"Zscaler\"" && sleep 2 && open -a Zscaler'
+  - >
+    COMPOUNDING FACTOR: If Modern Standby sleep storms (SLEEP-003) are present, each wake
+    reconnects AnyConnect and replays this teardown. Address both issues together.

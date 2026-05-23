@@ -752,6 +752,22 @@
     a ZSA restart.'
   - 'Emergency recovery without an admin fix: restart Zscaler services to flush stuck sockets. The storm will resume immediately unless the source application is stopped.'
   - 'Verify recovery: after applying the exclusion, `netstat -an | grep SYN_SENT | grep 172\.1[6-9]` should return empty within 75 seconds (one full timeout cycle).'
+  enrich:
+    aggregate:
+      # The ephemeral-port-exhaustion line typically names the destination
+      # the port was being acquired for. Aggregating by destination IP
+      # tells us whether one runaway target is the cause (NET-026 storm)
+      # or whether ports are scarce across many targets (real OS-level
+      # ephemeral-pool exhaustion).
+      destinations:
+        match:
+          pattern: '(?:Source port not available|ZPHM)[^\n]*?(\d+\.\d+\.\d+\.\d+)(?::(\d+))?'
+          extract:
+            host: 1
+            port: 2
+        group_by: [host]
+        as: count
+        top: 10
 - id: ZIA-009
   name: ZIA Tunnel Health-Check Echo Timeout Storm (Client CPU Starvation)
   severity: HIGH
@@ -869,3 +885,238 @@
   - 'SECONDARY — bump DTLSTimeout to 30-60s and TLSTimeout to 15-30s. Single-digit defaults give no margin for legitimate process delays.'
   - 'CONTEXT — when this detection fires alongside ZIA-009, the storm has confirmed the risk. When this fires alone, the device is *exposed* to storms but hasn''t hit one yet — fix preemptively to avoid
     user-visible outages.'
+- id: ZIA-011
+  name: DTLS Keepalive Latency Spike — Upstream Path Degradation
+  severity: HIGH
+  category: Performance
+  platforms: [macos, windows, linux]
+  description: >
+    The Z-Tunnel 2.0 DTLS keepalive round-trip time (RTT) spiked above 100ms in three or more
+    consecutive measurements within a 2-minute window. The baseline RTT is typically 20–35ms.
+    Spikes of this magnitude are a direct measurement of latency on the physical path from the
+    device to the ZIA Service Managed Edge (SME) — they are NOT caused by ZCC or by Zscaler
+    infrastructure, but by the upstream network path (ISP routing, CGNAT, Wi-Fi, or intermediate
+    hops). Real-time applications (Zoom, Teams, WebEx) routed through ZIA will experience
+    audio/video degradation or total failure at 150ms+ RTT because Zoom's Opus codec starts
+    degrading at ~150ms one-way (the DTLS RTT is round-trip; one-way is ~half the logged value).
+
+    The log line `KeepAliveRTT: [N] ms` is a wall-clock measurement: ZCC sends the keepalive at
+    timestamp T1 and receives the ACK at T2; N = T2 - T1 to the millisecond. It is not a
+    computed/estimated value. A sequence of spikes in the logs proves the path delay was real.
+
+    Distinguish from TUNNEL-002 (DTLS→TLS fallback): ZIA-011 fires on latency while the tunnel
+    remains on DTLS. TUNNEL-002 fires when DTLS fails entirely and ZCC downgrades to TLS.
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    burst:
+      # Schema: burst.match.{any_of|pattern, sources} per detection_dsl/engine.py:evaluate_burst.
+      # Previously this used `burst.pattern` + `burst.window_seconds` at the top level —
+      # the engine silently returned no matches for that shape, so this detection never fired.
+      match:
+        # Matches keepalive RTTs ≥100ms — pattern covers 3+ digit values (100–999ms) and 4+ digits (1000ms+)
+        any_of:
+        - 'KeepAliveRTT: \[(?:[1-9]\d{2,})\] ms'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      threshold: 3
+      window: 120s
+  fixes:
+  - >
+    ROOT CAUSE: This is an ISP/upstream path problem, not a ZCC issue. ZFHM and ZPHM will
+    still show "Good health" because those measure Zscaler data-center connectivity, not the
+    DTLS path quality from the specific device.
+  - >
+    IMMEDIATE CHECK: Note the ZIA SME IP from the ZApp Status log line
+    (`T2State: [ZT2A::SME: X.X.X.X:443]`) and the ZPN `pub_ip` from ZPA auth log. Compare
+    the egress IP to a known-good session. A DHCP lease rotation (new egress IP) or VPN
+    reconnect often resolves ISP path issues by landing on a different upstream node.
+  - >
+    DIAGNOSE: Use ZDX to compare path quality between the degraded egress IP and the
+    working one. ZDX → Devices → [device] → Traceroute will show where latency is
+    introduced. If the spike is in the Comcast/ISP hops (not inside Zscaler's AS), the
+    problem is upstream.
+  - >
+    REAL-TIME APPS: If the user routes Zoom/Teams/WebEx through ZIA Tunnel 2.0 (confirmed
+    by `DNS: Domain: zoom.us is Tunnel2.0` in the same log), a path degradation of this
+    magnitude will directly cause call drops. Consider adding *.zoom.us / *.teams.microsoft.com
+    to ZIA bypass to eliminate the path dependency. See Zoom KB0060548 for the full IP list.
+  - >
+    WORKAROUND: Disconnect and reconnect ZCC to force a new SME selection and DTLS path.
+    If using Comcast/ISP residential, a full DHCP lease release/renew may place the device
+    on a different upstream node with lower latency.
+
+- id: ZIA-013
+  name: Z-Tunnel TCP Echo Probe Failures (Sustained)
+  severity: HIGH
+  category: ZIA
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC''s TCP echo server health probe to the Z-Tunnel endpoint repeatedly returned `Error connecting to tcp echo server. Select Error`. The echo probe is how ZCC verifies the tunnel''s control path is up — sustained failures (10+ in 5 min) mean the tunnel is in a broken or degraded state even when DTLS keepalive RTT looks healthy.
+
+    Distinct from ZIA-011 (DTLS latency spike): ZIA-011 measures keepalive round-trip; ZIA-013 measures whether the echo probe can connect at all. They can occur together (path is both slow *and* dropping packets) or separately (echo broken with healthy keepalive = control path issue specific to echo server, e.g. firewall rule).
+
+    Confirmed across both Aravinth bundles (357 failures over 24 h in bundle 2, 155 over 1.5 h in bundle 4).
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    burst:
+      match:
+        any_of:
+        - 'ERR Error connecting to tcp echo server\. Select Error'
+        - 'Error connecting to tcp echo server'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      threshold: 10
+      window: 5m
+  fixes:
+  - 'IF CO-FIRES WITH ZIA-011: the user is on a degraded ISP path. The echo failure is a symptom of the path issue, not the cause. Treat as one finding (path degradation) not two.'
+  - 'IF FIRES ALONE (KEEPALIVE RTT IS NORMAL): the TCP echo server (`tcp echo` on the local tunnel adapter at `100.64.0.6:80`) is not reachable specifically. Check for firewall rules on the device or upstream that block port 80 to the tunnel''s loopback range.'
+  - 'WHILE FIRING: any traffic that depends on the echo probe to confirm tunnel health may bypass ZIA inspection ("fail-open") or fail entirely ("fail-close") depending on the forwarding profile. Confirm `enableFailOpen` setting in the profile.'
+
+- id: ZIA-014
+  name: ZPHM Sustained Bad-Health-Using-Ping
+  severity: HIGH
+  category: ZIA
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC''s Private Health Monitor logged `WAR ZPHM Bad health using ping` repeatedly. ZPHM uses ICMP/echo probes to verify the path to ZPA brokers and SMEs. Sustained "bad health" results in broker re-rotation, SME failover, and ultimately a SERVER_DOWN_ERROR if no path passes.
+
+    Detection: burst of 5+ in 5 min. Observed across both Aravinth bundles — typically clusters during the worst latency / SERVER_DOWN windows.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    burst:
+      match:
+        any_of:
+        - 'WAR ZPHM Bad health using ping'
+        - 'ZPHM Bad health'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      threshold: 5
+      window: 5m
+  fixes:
+  - 'CORRELATE: pair with ZIA-011 (DTLS RTT) and ZPA-014 (broker DNS). Bad-health pings most often co-occur with one of these. If ZIA-011 is firing, this is a downstream effect of the path issue; if ZPA-014 is firing, the brokers aren''t resolvable so the ping probe has no target.'
+  - 'NETWORK CHECK: a basic `ping any.broker.prod.zpath.net` from the device confirms whether the user''s local network can reach ZPA at all. If ping fails too, this is a network-side issue, not a ZCC issue.'
+
+- id: ZIA-016
+  name: ZLWFC Kernel Filter MAC-Mapping Failures (Windows)
+  severity: CRITICAL
+  category: ZIA
+  platforms:
+  - windows
+  description: 'The Zscaler Windows Filter Component (`ZLWFC`) kernel driver logged `writeIPPacketsToMsTcp: Failed to find MAC address IPv4. invalid unordered_map<K, T> key` repeatedly. The kernel filter is dropping packets because it has no MAC address mapping for the next-hop IP — typically because ZCC''s adapter selection logic failed (see NET-047) and the kernel filter never learned the ARP table for the active adapter.
+
+    Direct user-visible effect: packets that should go through Z-Tunnel get dropped at the kernel level. The user sees random connection failures, timeouts, "DNS not responding" — without any clear indication ZCC is the cause. Sustained (1000+ events) means a substantial fraction of traffic is being silently dropped.
+
+    Observed in Alyssa Wright''s Windows 11 bundle: 3,152 events across 23 hours.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    burst:
+      match:
+        any_of:
+        - 'ZLWFC::writeIPPacketsToMsTcp: Failed to find MAC address IPv4'
+        - 'ZLWFC::Error packet:'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      threshold: 10
+      window: 5m
+  fixes:
+  - 'ROOT CAUSE: nearly always co-fires with NET-047 (default adapter selection failed). Fix the adapter selection issue first; the ZLWFC failures should clear as a side effect.'
+  - 'IMMEDIATE WORKAROUND: restart the Zscaler service — `Restart-Service ZSAService` (PowerShell as Admin). This forces ZCC to re-enumerate adapters and rebuild the ZLWFC state.'
+  - 'IF THE ISSUE PERSISTS AFTER RESTART: check whether AnyConnect is installed alongside ZCC and consider disabling AnyConnect''s virtual adapter while ZCC is the active filter — the virtual adapter''s appearance/disappearance is the most common trigger for ZCC''s adapter logic to misbehave.'
+  - 'WHILE FIRING: a substantial fraction of outbound traffic is being silently dropped. Users will see timeouts and failed loads. This is a Bad UX issue at CRITICAL severity even though the agent does not appear "down".'
+
+- id: ZIA-017
+  name: ZIA Persistent Wedged State (Same-To-Same SERVER_DOWN_ERROR)
+  severity: CRITICAL
+  category: ZIA
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC logged `Changing ZIA state from: SERVER_DOWN_ERROR to SERVER_DOWN_ERROR` 50 or more times in a 30-minute window. The state machine is re-entering the same broken state without progress — this is *wedged*, distinct from ZIA-003 (rapid flapping between ON and SERVER_DOWN_ERROR).
+
+    User-visible effect: ZIA is broken but ZCC doesn''t recover on its own. The longer the wedge persists, the more critical it is. Observed in Alyssa''s Windows bundle: 847 same-to-same transitions over 11 hours overnight (02:18 → 13:24) — half a work day of broken ZIA.
+
+    Sift today flags this under ZIA-003 ("flapping") which is misleading — the user thinks ZCC was recovering between flaps when it never actually recovered.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    burst:
+      match:
+        any_of:
+        - 'Changing ZIA state from:\s*SERVER_DOWN_ERROR\s+to\s+SERVER_DOWN_ERROR'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      threshold: 50
+      window: 30m
+  fixes:
+  - 'IMMEDIATE: restart the Zscaler service. Wedged state means ZCC''s recovery path is broken; only a service restart will guarantee state-machine reset.'
+  - 'INVESTIGATE: pair with NET-047 (default adapter), DNS-006 (Zscaler infra DNS), and ZPA-014 (broker DNS). The wedge is usually downstream of one of those.'
+  - 'IF THE USER REPORTS "ZCC LOOKED FINE BUT NOTHING WORKED FOR HOURS": this is the detection that explains it. Surface this finding above ZIA-003 in the report — it''s the *actual* shape of the failure.'
+
+- id: ZIA-018
+  name: Z-Tunnel TCP Echo Port Conflict — Another App Accepted the Connection
+  severity: HIGH
+  category: ZIA
+  platforms:
+  - macos
+  - windows
+  - linux
+  description: 'ZCC logged `checkTunTcpEchoServerUpImpl: service: ZIA Possible port conflict, another application may have accepted the connection on listening port: 80`. ZCC operates a local TCP echo server on `100.64.0.6:80` (the tunnel-local loopback) and probes it every ~10 s to verify the tunnel is healthy. When some other application on the device is bound or accepting on port 80 across all interfaces, those probes get intercepted by the other app instead of reaching ZCC''s own listener — and ZCC interprets the intercepted-but-not-mine response as a health failure.
+
+    Distinct from ZIA-013 (generic TCP echo connection failure): ZIA-018 specifically identifies the *cause* (port conflict). When ZIA-018 fires, ZIA-013 will also fire (the conflict is a connection failure from ZCC''s view) plus ZFHM Bad Health follows. The remediation is different — you need to find and stop the conflicting service, not network-troubleshoot.
+
+    Common offenders: a local web server (Apache `httpd`, nginx, Caddy) bound to `0.0.0.0:80`, a Docker container with port 80 mapped to the host, a developer Node/React/Python dev server on 80, or another security agent installing its own listener on 80. Whatever it is, it accepted the connection ZCC was expecting to make to itself.
+
+    Confirmed in Dale Newfeld''s bundle: 165 conflict events on 2026-04-29 → 168 ZFHM Bad Health events → 11k+ "Dropping packet with result code: -4". Real cascading impact: ZIA is healthy on the wire but ZCC flags it as down.
+
+    '
+  wide_context: true
+  log_sources:
+  - ZSATunnel.*\.log
+  - ZscalerTunnel.*\.log
+  detect:
+    burst:
+      match:
+        any_of:
+        - 'ZIA Possible port conflict, another application may have accepted the connection on listening port:\s*\d+'
+        - 'checkTunTcpEchoServerUpImpl:.*Possible port conflict'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      threshold: 3
+      window: 5m
+  fixes:
+  - 'IDENTIFY THE CONFLICTING APP — macOS: `sudo lsof -nP -iTCP:80 -sTCP:LISTEN`. The output is the list of processes bound to port 80 system-wide. Anything OTHER than `ZscalerTunnel`/`Zscaler` is the offender.'
+  - 'IDENTIFY THE CONFLICTING APP — Windows: `Get-NetTCPConnection -LocalPort 80 -State Listen | Select-Object OwningProcess; Get-Process -Id <pid>` (PowerShell as Admin). Anything that''s not the Zscaler service is the offender.'
+  - 'COMMON CULPRITS: Apache/`httpd` (sometimes auto-starts with Xcode Command Line Tools on macOS), nginx, a Docker container with port 80 mapped, a dev server (Node, Python http.server, React, Vite), or another security agent like a local web filter or DLP proxy.'
+  - 'IF THE CONFLICTING APP IS NEEDED (developer needs Apache for work): bind it to `127.0.0.1:80` only, not `0.0.0.0:80` — that leaves `100.64.0.6:80` free for ZCC. macOS Apache: edit `/etc/apache2/httpd.conf` and set `Listen 127.0.0.1:80`.'
+  - 'WHILE THE CONFLICT IS LIVE: ZIA health checks fail, ZFHM marks tunnel bad, packets get dropped (`Dropping packet with result code: -4`). User-visible effect is intermittent ZIA reachability with no clear cause from the user perspective — they''ll just see "the internet is being weird".'
+  - 'CORRELATE: this almost always co-fires with ZIA-013 (TCP echo failure burst) and ZFHM bad-health markers. Treat as a single root cause, not three.'

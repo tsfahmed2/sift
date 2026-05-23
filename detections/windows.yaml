@@ -579,11 +579,14 @@
   - 'If recurring during VPN connect/disconnect: review AnyConnect/Zscaler driver load order and check for WFP filter conflicts.'
   - 'As a workaround: `netsh wfp show state` before and after the error to capture WFP filter state for Zscaler TAC.'
 - id: WIN-011
-  name: Hardware Fingerprint Failure (SMBios Table)
-  severity: MEDIUM
+  name: SMBIOS Table String Read Returned No Data (informational)
+  severity: LOW
   category: System
-  description: ZSA cannot read the system's SMBIOS table to generate a hardware fingerprint. This affects device posture evaluation and hardware ID generation, which may cause the device to appear as a
-    different endpoint on each restart. Common on VMs, thin clients, or devices with incomplete BIOS data.
+  description: 'ZSA tried to read an entry in the system''s SMBIOS table and the requested string index returned no data (`pSmBiosTable is null or invalid stringIndex. [stringIndex:0]`). Specifically the `stringIndex:0` variant means *there was no string at index 0 to read*, not that the SMBIOS table failed to load entirely. **This is benign**: ZSA safely skips the missing field and continues. The hardware fingerprint is still generated from the other SMBIOS entries.
+
+    Distinct from a real SMBIOS read failure where multiple field indexes fail or the table itself is null. Today''s detection pattern includes the specific `stringIndex.*stringIndex.*0` log line which is the benign no-data variant; the broader `pSmBiosTable.*null` pattern catches the real failure case. Severity dropped to LOW because the benign variant dominates real-world bundles and reporting it as MEDIUM creates noise without actionable signal.
+
+    '
   log_sources:
   - ZscalerTunnel.*\.log
   - ZscalerService.*\.log
@@ -958,3 +961,80 @@
   - Re-enroll the device through the Zscaler portal or MDM push.
   - 'Check file existence: `dir "%ProgramData%\Zscaler\*.enc"` (Windows) or `ls /Library/Application\ Support/Zscaler/*.enc` (macOS).'
   - If caused by disk space or permissions, resolve those first before re-enrollment.
+
+- id: WIN-020
+  name: WLAN-AutoConfig Service Stop / Restart Cycle (Wireless Stack Bounce)
+  severity: HIGH
+  category: Network
+  platforms:
+  - windows
+  description: |
+    Windows event log records the WLAN-AutoConfig service (the OS supplicant
+    that owns Wi-Fi association and authentication) stopping and restarting
+    within seconds. This is materially different from a roam — a roam keeps
+    the service running and only re-associates to a different AP. A service
+    stop/restart tears down the entire wireless stack: the active interface
+    loses its IP/route/DNS configuration momentarily, all in-flight TCP
+    connections drop, and Windows getaddrinfo returns WSAHOST_NOT_FOUND
+    (error 11001) for every hostname for ~1-3 seconds.
+
+    Triggers (in order of frequency observed at GEICO 2026-05-20):
+      1. Intel Wi-Fi 7 BE201 (driver netwtw6e, e.g. v24.20.0.4) on Win11 24H2:
+         driver-side disconnect events documented in Intel Community forums
+         (community.intel.com → BE201 "constant wi-fi disconnecting" thread).
+         Intel workaround: disable Wi-Fi 7 features in adapter Advanced
+         Properties (set Wireless Mode 802.11be → 802.11ax, disable 320MHz).
+         Updated driver: 24.40.0 published by Intel.
+      2. 802.1X EAP-TLS reauth deauthentications from AP / RADIUS side.
+      3. Adapter power-management cycling.
+
+    Cascades into: NET-049 (Default Interface Gateway 0.0.0.0),
+    DNS-005 (gateway.zscalerthree.net resolution failure), ZIA-003
+    (SERVER_DOWN_ERROR), ZPA-003 (broker connectivity timeout),
+    DISC-001 (tunnel disconnect).
+
+    Source: Microsoft-Windows-WLAN-AutoConfig provider in System.evtx
+    (or wlan-report-latest.cab → System.evtx after Sift's CAB parser
+    extracts it). Event IDs of interest:
+      4001 Service stopped              4000 Service started
+      8001 Connected                    8003 Disconnected
+      11000 Association started         11001 Association succeeded
+      11004 Security stopped            11005 Security succeeded
+      12011 802.1X auth started         12012 auth succeeded
+      12013 auth failed                 12014 auth restarted (often
+                                              Restart Reason: Peer Initiated)
+  log_sources:
+  - System.*\.evtx$
+  - \.evtx$
+  - wlan-report.*\.cab$
+  - Wifi.*\.etl$
+  detect:
+    match:
+      any_of:
+      # Stop/start cycle from WLAN-AutoConfig provider — fires when EVTX
+      # events from this provider appear in the parsed-trace event stream.
+      - 'WLAN-AutoConfig.*EventID[=:\s]+4001'
+      - 'WLAN[- ]AutoConfig service has successfully stopped'
+      - 'Wireless security stopped.*Network Adapter:\s*Intel'
+      - 'Wireless 802\.1[xX] authentication was restarted.*Restart Reason:\s*Peer Initiated'
+      sources:
+      - System.*\.evtx$
+      - \.evtx$
+      - wlan-report.*\.cab$
+      - Wifi.*\.etl$
+      threshold: 1
+  fixes:
+  - 'IMMEDIATE WORKAROUND (Intel BE201 family) — disable Wi-Fi 7 features: Device Manager → BE201 → Properties → Advanced. Set "Wireless Mode" from 802.11be to 802.11ax. Disable "320MHz Channel Width". The BE-series drivers under the 24.x line have documented stability issues on Win11 24H2 (see Intel Community forum BE201 "constant wi-fi disconnecting" thread).'
+  - 'DRIVER UPDATE — pull the latest Intel Wireless driver from Intel''s BE201 download page (current Intel-published version: 24.40.0). Push fleet-wide via the OEM (Lenovo/HP/Dell) channel.'
+  - 'IF "Wireless 802.1x authentication was restarted" / "Peer Initiated" dominates — the AP/RADIUS server is deauthing the client on a tight reauth timer. Review the RADIUS Session-Timeout or AP 802.1X reauth-period. 3600s is typical; <300s is aggressive and produces this signature.'
+  - 'CLEAN UP GHOST ADAPTERS — Device Manager → View → Show hidden devices → Network adapters → uninstall any disconnected "Intel(R) Wi-Fi 7 BE201 320MHz #N" entries. Reboot. Reduces driver-state confusion.'
+  - 'IF MULTIPLE OCCURRENCES PER DAY ON SAME ENDPOINT — chronic, not a fluke. Run the prove_be201_driver.ps1 collection script via Falcon RTR (workspace folder) for full driver provenance.'
+  references:
+  - title: Intel Community — BE201 Constant Wi-Fi Disconnecting
+    url: https://community.intel.com/t5/Wireless/Intel-BE201-Constant-wi-fi-disconnecting/td-p/1723257
+  - title: Intel Community — Intel(R) Wi-Fi 7 BE201 320MHz frequently reconnect
+    url: https://community.intel.com/t5/Wireless/Intel-R-Wi-Fi-7-BE201-320MHz-frequently-reconnect-or-cannot-find/m-p/1702607
+  - title: Intel — Wi-Fi 7 BE201 Downloads, Drivers and Software
+    url: https://www.intel.com/content/www/us/en/products/sku/230079/intel-wifi-7-be201/downloads.html
+  - title: Microsoft Q&A — Intel(R) Wireless Bluetooth(R) disappearing post 24H2
+    url: https://learn.microsoft.com/en-us/answers/questions/5495410/how-to-fix-intel(r)-wireless-bluetooth(r)-disappea
