@@ -458,22 +458,6 @@ periodic snapshots fill the gap.
 
 ## 8. What changed (recent)
 
-- **2026-05-01 (manifest v2.6 / v2.7)**: Bundle-end-anchored hours filter (offline mode now actually filters by time). All five timestamp parsers (`_extract_timestamp` / `_extract_ts`) reject parses > `now+1h` (caught a UINT32_MAX `4294967295` misparse-as-Unix-epoch that anchored a window in 2106). GUI Text-widget churn fix (filter `[DEBUG]` / `[dsl]` / `[detector]` / `[GUI]` lines + queue backpressure + tighter line cap — addresses macOS Tcl/Tk btree C-side leak). Auto-skip Sift's own output (`analysis_output/`, `*_diagnostic*/`, `report_*_*_<ts>.html|.txt|_debug.log|_trace.txt`, `phase_log*.txt`, `tracemalloc_top*.txt`, `rss_timeline*.csv|.html`, `source_stats*.csv`). `dsl_events` list released after `_bucket_events_by_basename`. `--hours` accepts fractional values (GUI exposes sec/min/hour/day unit selector). Grafana-style state-timeline render (always renders, uses analysis window as x-axis, sticky last-state extension). Legacy `ZSCALER_*` aliases renamed (`PROCESS_NAMES`, `LOG_FILE_PATTERNS`, `get_log_dirs_for_platform`). Windows event-log channel list, System log providers, generic Application providers, and macOS unified-log generic predicates moved into `product.yaml` under `system_log_queries.{macos_unified, windows_event_log}` (Intune-specific MDM channel removed from defaults). ZPA-003 broadened with three new patterns (sustained read-side timeouts, UPM event signature, all-brokers-cycling). CSC-014 (AnyConnect Socket-Filter Code-Sign Failure) added in v2.6 then reverted in v2.7. `tools/audit_timestamps.py` + `tools/extract_zscaler_ips.py` added. **Six new optional analysis modules ported from a parallel claude-code branch:** `triage.py` + `--triage` (Fix Order ranking with explanations), `anomaly.py` + `--anomaly` (rate-spike + periodic-pattern detection), `cef.py` + `--cef-output` (ArcSight CEF SIEM export), `compare.py` + `--compare` (fleet diff matrix HTML), `trends.py` + `--trend` (multi-bundle stacked-bar SVG over time), `watcher.py` + `--watch --notify` (folder watch with Slack/email push). GUI surfaces all six: new Sidecar outputs row in Options (Triage / Anomaly checkboxes + CEF path), two new Target radio modes (Compare / Trend) with multi-bundle picker (Browse… for `.zip` + dedicated `+ Folder` button for unpacked dirs). Detection Editor exposes `log_sources`, `detect.match.sources`, `platforms` checkboxes, plus a read-only "Advanced" line listing every preserved-but-hidden block.
-
-- **2026-04-29**: Sidecar offload for HTML reports (handles 100 MB → 5 MB main reports). GUI memory tracing wired through the existing diagnostic checkbox. Periodic + RSS-jump tracemalloc snapshots added to `diagnostic.py`. ZIA-009 + ZIA-010 detections shipped (echo-timeout-storm + aggressive forwarding-profile-config). VPN-004 patched (six over-broad patterns removed). Parser bridges for tshark and python-evtx code paths fixed the "0 events" bug class. `tools/audit_detection_patterns.py` lint added. `tests/test_trace_parsers.py` added with universal `assert_unified_output_present` contract. Detection Editor rewritten DSL-native (was reading the obsolete legacy `patterns:` field).
-
-- **2026-04-28**: PAC scanner runaway guard (`_MAX_PAC_BODY_LINES=50000` + multi-line end heuristic). Content-key dedupe in collectors. Streaming zip decompression. CSC-011/012/013 detections added (DPD failure, tunnel-termination storm, generalized reconnect storm). 6 macOS-specific detections added (MAC-040..045). Multiple false-positive sweeps documented in `AUDIT_DETECTIONS.md`.
-
 - **Pre-2026-04-28**: Migration to DSL engine completed (legacy `patterns:` field retired). Detection Editor introduced. Network-state snapshot (NET-030..039). `categories.yaml` introduced.
 
 ---
-
-## See also
-
-- `HANDOFF.md` — current state, recent additions, open items, closed case files.
-- `detections/AUTHORING_GUIDE.md` — how to write a new detection.
-- `detections/README.md` — per-file detection map and DSL schema reference.
-- `DSL_DESIGN.md` — full grammar of the DSL.
-- `QUICK_START_TESTS.md` — running the test suite.
-- `AUDIT_DETECTIONS.md` — detection-quality changelog.
-- `CLAUDE.md` — behavioral guidelines for LLM-assisted work in this repo.
