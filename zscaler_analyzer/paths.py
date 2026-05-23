@@ -268,8 +268,17 @@ def list_detection_yaml_files() -> List[str]:
 def _get_active_detections_dir() -> str:
     """Legacy helper kept for callers that just want a directory path.
 
-    Returns the bundled directory. Per-file overrides are now applied
-    inside the loaders via :func:`resolve_detection_file`, not by
-    swapping the whole directory.
+    Returns the bundled directory by default. Per-file overrides are
+    normally applied inside the loaders via
+    :func:`resolve_detection_file`, not by swapping the whole directory.
+
+    The ``SIFT_DETECTIONS_DIR`` environment variable, if set, overrides
+    the bundled directory entirely. This is the entry point used by the
+    detection-edit impact preview (`detection_preview.py`) — it sets
+    the env var, reloads the loader, runs the corpus, then restores the
+    previous value.
     """
+    override = os.environ.get("SIFT_DETECTIONS_DIR")
+    if override and os.path.isdir(override):
+        return override
     return _get_bundled_detections_dir()

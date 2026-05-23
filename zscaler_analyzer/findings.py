@@ -190,6 +190,15 @@ class Finding:
     @property
     def severity(self) -> str:  return self.issue_def["severity"]
     @property
+    def confidence(self) -> str:
+        """Engine's self-assessment of how distinctive the matched patterns
+        are — independent of severity. ``high`` (default) means the patterns
+        are unambiguous and a hit is almost certainly a real instance of the
+        issue. ``medium`` / ``low`` flag detections whose patterns are
+        broader and may need user review. Used by the report renderer to
+        de-emphasize low-confidence findings without dropping them."""
+        return str(self.issue_def.get("confidence", "high")).lower()
+    @property
     def category(self) -> str:  return self.issue_def["category"]
     @property
     def broad_category(self) -> str:

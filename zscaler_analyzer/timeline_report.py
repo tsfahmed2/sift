@@ -389,6 +389,98 @@ LONG_OUTAGE_SEC       = 60    # outage >= this = critical
 FLAP_WINDOW_SEC       = 300   # 5 minutes
 FLAP_MIN_DROPS        = 3     # >= N drops in window = flap
 
+# Shutdown / sleep / hibernate detection
+# DOWN periods are reclassified away from "long_outage" when:
+#   1. Power-event logs (sleep/hibernate/wake) bracket the DOWN period, OR
+#   2. Duration >= SHUTDOWN_THRESHOLD_SEC (machine almost certainly powered off), OR
+#   3. >= SHUTDOWN_COINCIDENT_COMPS components drop simultaneously
+#
+# Classification priority (highest wins):
+#   hibernate > sleep > shutdown > long_outage
+#
+# All three are shown greyed-out in Critical Events — not operational failures.
+SHUTDOWN_THRESHOLD_SEC    = 7_200   # 2 h — virtually never a genuine outage
+SHUTDOWN_COINCIDENT_COMPS = 3       # simultaneous N-component drop = offline event
+
+# How close a power-event log line must be to a DOWN transition to be linked (sec)
+POWER_EVENT_LINK_SEC = 120
+
+# ── Power-event log patterns ──────────────────────────────────────────────────
+import re as _re
+
+_POWER_SLEEP_RE = _re.compile(
+    r"systemWillSleep"
+    r"|IOPMrootDomain.*\bSleep\b"
+    r"|powerd.*\b(?:Sleep|Idle Sleep|Dark Wake|clamshell sleep)\b"
+    r"|Kernel-Power.*\b(?:sleep|standby)\b"
+    r"|ZSA.*\b(?:sleep|suspend)\b"
+    r"|entering sleep"
+    r"|system going to sleep"
+    r"|sleep reason:",
+    _re.IGNORECASE,
+)
+_POWER_HIBERNATE_RE = _re.compile(
+    r"IOPMrootDomain.*[Hh]ibernate"
+    r"|Kernel-Power.*hibernate"
+    r"|entering hibernat"
+    r"|hibernate image"
+    r"|hibernateMode"
+    r"|Safe Sleep",
+    _re.IGNORECASE,
+)
+_POWER_WAKE_RE = _re.compile(
+    r"systemDidWake"
+    r"|IOPMrootDomain.*\bWake\b"
+    r"|powerd.*\bWake\b"
+    r"|Power-Troubleshooter.*(?:wake|resume)"
+    r"|Kernel-Power.*\b(?:wake|resume)\b"
+    r"|ZSA.*\bwake\b"
+    r"|system woke"
+    r"|Wake reason:",
+    _re.IGNORECASE,
+)
+
+_TS_FORMATS = [
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d %H:%M:%S.%f",
+]
+
+def _parse_ts_from_line(line: str) -> Optional[datetime.datetime]:
+    """Extract a datetime from a log line using common timestamp formats."""
+    m = _re.search(r'\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}', line)
+    if not m:
+        return None
+    raw = m.group(0).replace("T", " ")
+    for fmt in _TS_FORMATS:
+        try:
+            return datetime.datetime.strptime(raw[:19], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _scan_power_events(collector) -> List[Tuple[datetime.datetime, str]]:
+    """
+    Scan collector lines for OS sleep/hibernate/wake events.
+    Returns list of (timestamp, kind) tuples where kind is
+    'sleep', 'hibernate', or 'wake', sorted by timestamp.
+    """
+    events: List[Tuple[datetime.datetime, str]] = []
+    lines = getattr(collector, "lines", None) or []
+    for _source, line in lines:
+        ts = _parse_ts_from_line(line)
+        if ts is None:
+            continue
+        if _POWER_HIBERNATE_RE.search(line):
+            events.append((ts, "hibernate"))
+        elif _POWER_SLEEP_RE.search(line):
+            events.append((ts, "sleep"))
+        elif _POWER_WAKE_RE.search(line):
+            events.append((ts, "wake"))
+    events.sort(key=lambda x: x[0])
+    return events
+
 
 def build_connectivity_timeline(collector) -> ConnectivityTimeline:
     """
@@ -506,21 +598,85 @@ def build_connectivity_timeline(collector) -> ConnectivityTimeline:
     # ── Critical event detection ──────────────────────────────────────────────
     critical: List[CriticalEvent] = []
 
+    # ── Power-event signals (sleep / hibernate / wake from OS logs) ──────────
+    _power_events = _scan_power_events(collector)
+
+    # ── Simultaneous-drop timestamps (coincident multi-component offline) ─────
+    _all_down = sorted(
+        [c for changes in by_comp.values() for c in changes if c.to_state == STATE_DOWN],
+        key=lambda x: x.timestamp,
+    )
+    _coincident_offline_ts: List[datetime.datetime] = []
+    _i = 0
+    while _i < len(_all_down):
+        _window_end = _all_down[_i].timestamp + datetime.timedelta(seconds=COINCIDENT_WINDOW_SEC)
+        _cluster = [_all_down[_i]]
+        _j = _i + 1
+        while _j < len(_all_down) and _all_down[_j].timestamp <= _window_end:
+            _cluster.append(_all_down[_j])
+            _j += 1
+        if len({c.component for c in _cluster}) >= SHUTDOWN_COINCIDENT_COMPS:
+            _coincident_offline_ts.append(_all_down[_i].timestamp)
+            _i = _j
+        else:
+            _i += 1
+
+    def _classify_offline(c) -> str:
+        """
+        Classify a DOWN change as 'sleep', 'hibernate', 'shutdown', or
+        'long_outage'. Priority: hibernate > sleep > shutdown > long_outage.
+        """
+        # Search for power events within POWER_EVENT_LINK_SEC of the DOWN start
+        nearby_power = [
+            kind for (ts, kind) in _power_events
+            if abs((c.timestamp - ts).total_seconds()) <= POWER_EVENT_LINK_SEC
+        ]
+        if "hibernate" in nearby_power:
+            return "hibernate"
+        if "sleep" in nearby_power:
+            return "sleep"
+        # Fallback: duration or coincident-drop heuristics
+        if c.duration_sec >= SHUTDOWN_THRESHOLD_SEC:
+            return "shutdown"
+        for ts in _coincident_offline_ts:
+            if abs((c.timestamp - ts).total_seconds()) <= COINCIDENT_WINDOW_SEC:
+                return "shutdown"
+        return "long_outage"
+
+    _OFFLINE_DESCRIPTIONS = {
+        "sleep":     "device went to sleep",
+        "hibernate": "device hibernated",
+        "shutdown":  "device offline / shutdown",
+    }
+
     # 1. Long outages per component
     for comp, comp_changes in by_comp.items():
         for c in comp_changes:
             if c.to_state == STATE_DOWN and c.duration_sec >= LONG_OUTAGE_SEC:
                 c.is_critical = True
-                c.critical_reason = f"outage {int(c.duration_sec)}s"
                 label = config[comp].get("label", comp)
-                critical.append(CriticalEvent(
-                    kind="long_outage",
-                    timestamp=c.timestamp,
-                    description=f"{label} was DOWN for {_fmt_duration(c.duration_sec)}",
-                    component=comp,
-                    duration_sec=c.duration_sec,
-                    related_changes=[c],
-                ))
+                kind  = _classify_offline(c)
+                if kind in _OFFLINE_DESCRIPTIONS:
+                    c.critical_reason = f"{kind} {int(c.duration_sec)}s"
+                    suffix = _OFFLINE_DESCRIPTIONS[kind]
+                    critical.append(CriticalEvent(
+                        kind=kind,
+                        timestamp=c.timestamp,
+                        description=f"{label} was DOWN for {_fmt_duration(c.duration_sec)} — {suffix}",
+                        component=comp,
+                        duration_sec=c.duration_sec,
+                        related_changes=[c],
+                    ))
+                else:
+                    c.critical_reason = f"outage {int(c.duration_sec)}s"
+                    critical.append(CriticalEvent(
+                        kind="long_outage",
+                        timestamp=c.timestamp,
+                        description=f"{label} was DOWN for {_fmt_duration(c.duration_sec)}",
+                        component=comp,
+                        duration_sec=c.duration_sec,
+                        related_changes=[c],
+                    ))
 
     # 2. Flapping (rapid drop sequences per component)
     for comp, comp_changes in by_comp.items():
@@ -664,12 +820,20 @@ _CRIT_ICON = {
     "long_outage": "⏱",
     "flap":        "⚡",
     "coincident":  "⇅",
+    "shutdown":    "⏻",
+    "sleep":       "💤",
+    "hibernate":   "🌙",
 }
 _CRIT_LABEL = {
     "long_outage": "Long outage",
     "flap":        "Flapping",
     "coincident":  "Coincident drops",
+    "shutdown":    "Shutdown / device offline",
+    "sleep":       "Sleep",
+    "hibernate":   "Hibernate",
 }
+# These are informational / expected — shown greyed-out, not red
+_CRIT_MUTED = {"shutdown", "sleep", "hibernate"}
 
 
 # =============================================================================
@@ -1424,7 +1588,9 @@ def _build_investigations_section(findings, root_cause_ids, secondary_ids,
         fixes = getattr(rc, "fixes", None) or []
         fixes_html = ""
         if fixes:
-            items = "".join(f'<li>{esc(fx[:280])}</li>' for fx in fixes[:5])
+            # Coerce each fix to str so a YAML mistake (e.g. an unquoted "key: value"
+            # parsed as a dict) doesn't crash the entire report on a slice operation.
+            items = "".join(f'<li>{esc(str(fx)[:280])}</li>' for fx in fixes[:5])
             fixes_html = (f'<div class="inv-sub">'
                           f'<h5>🛠️ Prioritized fixes</h5>'
                           f'<ol class="inv-fixes">{items}</ol>'
@@ -1490,7 +1656,8 @@ def render_html(tl: ConnectivityTimeline, sysinfo=None,
                 root_cause_ids=None, secondary_ids=None,
                 cause_effect_pairs=None,
                 net_state_html: str = "",
-                master_timeline_html: str = "") -> "tuple[str, dict]":
+                master_timeline_html: str = "",
+                bypass_intel_html: str = "") -> "tuple[str, dict]":
     """
     Render the unified connectivity timeline report.
 
@@ -1578,9 +1745,10 @@ def render_html(tl: ConnectivityTimeline, sysinfo=None,
     if tl.critical_events:
         crit_items = []
         for ev in tl.critical_events[:50]:
-            icon  = _CRIT_ICON.get(ev.kind, "!")
-            label = _CRIT_LABEL.get(ev.kind, ev.kind)
-            extra = ""
+            icon   = _CRIT_ICON.get(ev.kind, "!")
+            label  = _CRIT_LABEL.get(ev.kind, ev.kind)
+            muted  = ev.kind in _CRIT_MUTED
+            extra  = ""
             if ev.component:
                 comp_label = tl.config[ev.component].get("label", ev.component)
                 extra = f'<span class="crit-chip">{esc(comp_label)}</span>'
@@ -1590,8 +1758,9 @@ def render_html(tl: ConnectivityTimeline, sysinfo=None,
                                 for l in comp_labels)
             # Duration: for long_outage use event duration; for flap use span; for coincident short window
             ev_dur = max(ev.duration_sec or 0, 10)   # min 10s window for filtering
+            muted_cls = " crit-muted" if muted else ""
             crit_items.append(
-                f'<div class="crit-item crit-{ev.kind}" '
+                f'<div class="crit-item crit-{ev.kind}{muted_cls}" '
                 f'data-ts="{ev.timestamp.isoformat()}" '
                 f'data-dur="{int(ev_dur)}" '
                 f'onclick="filterToWindow(this)" '
@@ -1609,7 +1778,9 @@ def render_html(tl: ConnectivityTimeline, sysinfo=None,
         crit_html = (
             '<div class="section crit-section">'
             '<h3>⚠ Critical events</h3>'
-            '<p class="section-sub">Long outages, rapid flapping, and coincident multi-component drops — likely root-cause candidates. Click any event to filter the path events below to that time window.</p>'
+            '<p class="section-sub">Long outages, rapid flapping, and coincident multi-component drops — likely root-cause candidates. '
+            'Sleep 💤, hibernate 🌙, and shutdown ⏻ periods are shown greyed-out for context — they are expected offline events, not failures. '
+            'Click any event to filter the path events below to that time window.</p>'
             f'<div class="crit-list">{"".join(crit_items)}</div></div>'
         )
     else:
@@ -2560,6 +2731,11 @@ body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-ser
   background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 14px}}
 .crit-item.crit-flap{{background:#fffbeb;border-color:#fde68a}}
 .crit-item.crit-coincident{{background:#f5f3ff;border-color:#ddd6fe}}
+.crit-item.crit-muted{{background:#f8fafc;border-color:#cbd5e1;opacity:0.7}}
+.crit-item.crit-muted .crit-kind{{color:#64748b}}
+.crit-item.crit-muted .crit-desc{{color:#94a3b8}}
+.crit-item.crit-sleep{{background:#f0f4ff;border-color:#c7d2fe}}
+.crit-item.crit-hibernate{{background:#faf0ff;border-color:#e9d5ff}}
 .crit-icon{{width:36px;height:36px;border-radius:50%;background:#fff;
   border:1.5px solid {_COLOR_CRIT};color:{_COLOR_CRIT};
   display:flex;align-items:center;justify-content:center;font-size:1rem;font-weight:700}}
@@ -3042,6 +3218,8 @@ svg rect, svg circle, svg line{{pointer-events:auto}}
 </div>
 
 {master_timeline_html}
+
+{bypass_intel_html}
 
 {url_summary_section}
 
@@ -3651,6 +3829,7 @@ def generate_unified_report(
     trace_analyses=None,
     deep_results=None,
     enterprise_config=None,
+    zia_policy=None,
 ) -> None:
     """
     Generate the unified HTML report: connectivity timeline + findings + trace
@@ -3733,6 +3912,15 @@ def generate_unified_report(
                   file=_sys.stderr)
             _tb.print_exc(file=_sys.stderr)
 
+    bypass_intel_html = ""
+    try:
+        from .reporters_bypass_intel import build_traffic_routing_html as _build_routing
+        bypass_intel_html = _build_routing(collector, zia_policy=zia_policy) or ""
+    except Exception as _bp_exc:
+        import sys as _sys, traceback as _tb
+        print(f"WARNING: bypass intel rendering failed: {_bp_exc}", file=_sys.stderr)
+        _tb.print_exc(file=_sys.stderr)
+
     html, raw_samples = render_html(
         tl,
         sysinfo=sysinfo,
@@ -3745,6 +3933,7 @@ def generate_unified_report(
         cause_effect_pairs=_ce_pairs,
         net_state_html=net_state_html,
         master_timeline_html=master_timeline_html,
+        bypass_intel_html=bypass_intel_html,
     )
 
     # 3.5 Offload heavy embedded blocks to sidecar .js files so the main

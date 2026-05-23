@@ -47,7 +47,10 @@ from .product_config import (
     product_name as _cfg_product_name,
 )
 from .utils import _setup_logging, _log, _debug
-from .collectors import SystemInfo, LogCollector, _get_zscaler_version
+from .collectors import (
+    SystemInfo, LogCollector, _get_zscaler_version,
+    _is_sift_output_dir, _is_sift_output_file,
+)
 from .analysis import IssueDetector, RootCauseCorrelator, Statistics
 from .reporters import generate_html_report, generate_text_report, generate_json_report, _infer_os_from_lines
 from .trace_parsers import parse_trace_file, format_trace_summary, TraceAnalysis, SUPPORTED_EXTENSIONS
@@ -270,6 +273,124 @@ def _build_parser() -> argparse.ArgumentParser:
         help="(Deprecated / no-op) Timeline is now built into the unified HTML "
              "report by default. This flag is accepted for backward compatibility.",
     )
+    # ── Sidecar outputs (post-detection scoring / SIEM export) ──────────────
+    parser.add_argument(
+        "--triage", action="store_true", default=False,
+        help="Write a 'Fix Order' sidecar HTML next to the main report ranking "
+             "findings by combined severity, recency, hit volume, root-cause "
+             "status, and downstream impact. With --triage-json PATH, also "
+             "emits the ranked list as JSON.",
+    )
+    parser.add_argument(
+        "--triage-json", default=None, metavar="PATH",
+        help="Write the triage-ranked findings as JSON to PATH (implies --triage).",
+    )
+    parser.add_argument(
+        "--triage-top", type=int, default=25, metavar="N",
+        help="Limit the triage sidecar to the top N findings (default: 25).",
+    )
+    parser.add_argument(
+        "--anomaly", action="store_true", default=False,
+        help="Detect temporal anomalies (rate spikes and periodic patterns) in "
+             "finding timestamps and write a sidecar HTML next to the main report.",
+    )
+    parser.add_argument(
+        "--cef-output", default=None, metavar="PATH",
+        help="Emit findings as ArcSight CEF (one record per finding) to PATH. "
+             "Suitable for syslog-style ingestion into Splunk / QRadar / ArcSight.",
+    )
+    # ── Multi-bundle modes (short-circuit single-bundle flow) ───────────────
+    parser.add_argument(
+        "--compare", nargs="+", default=None, metavar="BUNDLE",
+        help="Fleet comparison mode: compare 2+ log bundles (.zip files or "
+             "directories) and produce a side-by-side diff HTML showing "
+             "common, unique, and differing-severity findings. Skips normal "
+             "single-bundle analysis. Pair with -o / --output for the report path.",
+    )
+    parser.add_argument(
+        "--trend", nargs="+", default=None, metavar="BUNDLE",
+        help="Multi-bundle trend mode: ingest 2+ bundles from one device "
+             "collected over time and emit time-ordered severity charts plus "
+             "a finding presence matrix.",
+    )
+    parser.add_argument(
+        "--watch", default=None, metavar="DIR",
+        help="Watch DIR for new .zip bundles. Each new bundle is analyzed, "
+             "diffed against the last bundle from the same device, and pushed "
+             "to any configured notifiers. Pair with --notify (repeatable).",
+    )
+    parser.add_argument(
+        "--notify", action="append", default=None, metavar="SPEC",
+        help="Notifier spec for --watch. Repeatable. Forms: "
+             "'slack:<webhook-url>', 'email:user@host[,other@host]'. Email "
+             "reads SMTP creds from env: ZSA_SMTP_HOST/_PORT/_USER/_PASS/_FROM.",
+    )
+    parser.add_argument(
+        "--watch-poll", type=int, default=10, metavar="SECONDS",
+        help="Polling interval for --watch (default: 10s).",
+    )
+    parser.add_argument(
+        "--watch-once", action="store_true", default=False,
+        help="With --watch, scan once and exit (cron-friendly).",
+    )
+    # ── Diff modes (each short-circuits the single-bundle flow) ─────────────
+    parser.add_argument(
+        "--fix-verify", nargs=2, default=None, metavar=("BEFORE", "AFTER"),
+        help="Fix verification mode: compare two bundles from the same device "
+             "(BEFORE applying a fix vs AFTER) and produce a sidecar HTML "
+             "showing resolved / persistent / regressed findings with hit-count "
+             "deltas. Pair with -o / --output for the report path.",
+    )
+    parser.add_argument(
+        "--config-diff", nargs=2, default=None, metavar=("A", "B"),
+        help="Configuration diff: side-by-side comparison of enterprise "
+             "config (cloud, PAC URLs, AD/VPN domains, forwarding profiles) "
+             "and system info between two bundles. Surfaces config "
+             "differences the finding-set diff misses.",
+    )
+    parser.add_argument(
+        "--evidence-diff", nargs=2, default=None, metavar=("A", "B"),
+        help="Evidence diff: surface the matched-line evidence that's "
+             "present in one bundle but not the other (after timestamp / "
+             "IP / PID normalization). Answers 'why does this work for "
+             "User A but not User B' rather than just 'what's different'.",
+    )
+    parser.add_argument(
+        "--detection-preview", nargs=2, default=None,
+        metavar=("YAML_DIR_OLD", "YAML_DIR_NEW"),
+        help="Detection-edit impact preview: run two detection-set versions "
+             "against a labeled bundle corpus, report which bundles' findings "
+             "changed and (where labels exist) precision/recall deltas. Pair "
+             "with --corpus DIR.",
+    )
+    parser.add_argument(
+        "--corpus", default=None, metavar="DIR",
+        help="Bundle corpus directory for --detection-preview. Each bundle "
+             "(.zip or unpacked dir) may have a sidecar `<name>.meta.json` "
+             "with `{\"expected_findings\": [\"CSC-009\", ...]}` for "
+             "precision/recall metrics.",
+    )
+    # ── ZIA / ZPA live policy enrichment ────────────────────────────────────
+    parser.add_argument(
+        "--zia-enrich", action="store_true", default=False,
+        help="Fetch live ZIA and ZPA policy to enrich the Traffic Routing "
+             "Summary section of the report. Requires ZIA/ZPA credentials in "
+             "~/.sift/config.yaml (run --setup-zia to configure). When enabled, "
+             "the report's Policy Gaps table gains a 'ZIA Policy' column showing "
+             "the live ZIA action for each host, and a new 'ZIA Policy' tab "
+             "shows the full fetched ruleset.",
+    )
+    parser.add_argument(
+        "--setup-zia", action="store_true", default=False,
+        help="Run an interactive wizard to configure ZIA/ZPA API credentials "
+             "in ~/.sift/config.yaml, then exit. Run this once before using "
+             "--zia-enrich.",
+    )
+    parser.add_argument(
+        "--zia-config", default=None, metavar="PATH",
+        help="Path to the Sift config file (default: ~/.sift/config.yaml). "
+             "Used with --zia-enrich and --setup-zia.",
+    )
     return parser
 
 
@@ -318,6 +439,14 @@ def _run_detection_validation() -> int:
         if sev not in (SEV_CRITICAL, SEV_HIGH, SEV_MEDIUM, SEV_LOW, SEV_INFO,
                        "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"):
             errors.append(f"{did}: invalid severity '{sev}'")
+        # Validate confidence (optional; defaults to "high"). Confidence
+        # is the engine's self-assessment of how distinctive the patterns
+        # are — independent of severity. A CRITICAL/LOW (severe-but-uncertain)
+        # finding gets visual de-emphasis; a CRITICAL/HIGH gets prominence.
+        conf = defn.get("confidence")
+        if conf is not None and str(conf).lower() not in ("high", "medium", "low"):
+            errors.append(f"{did}: invalid confidence '{conf}' "
+                          f"(expected high / medium / low)")
 
     # 4. Validate regex patterns compile
     for defn in ISSUE_DEFINITIONS:
@@ -389,6 +518,13 @@ def main() -> int:
         _diag.enable(diagnostic_dir)
         _log(f"  Diagnostic tracing → {diagnostic_dir}")
 
+    # ── ZIA setup wizard (short-circuit) ─────────────────────────────────────
+    if getattr(args, "setup_zia", False):
+        from .zia_client import run_setup_wizard
+        from pathlib import Path as _Path
+        run_setup_wizard(_Path(args.zia_config) if args.zia_config else None)
+        return 0
+
     # ── Validate-only mode ────────────────────────────────────────────────────
     if args.validate_detections:
         print("=" * 60)
@@ -406,6 +542,174 @@ def main() -> int:
                 ps.sort_stats("cumulative")
                 ps.print_stats(30)
         return result
+
+    # ── Watch mode (long-running, short-circuits everything else) ────────────
+    if getattr(args, "watch", None):
+        from .watcher import watch_folder, parse_notify_spec
+        notifiers = []
+        for spec in (args.notify or []):
+            try:
+                notifiers.append(parse_notify_spec(spec))
+            except ValueError as e:
+                parser.error(str(e))
+        if not notifiers:
+            _log("  ⚠  No --notify specs given; events will be logged only.")
+        try:
+            watch_folder(
+                args.watch, notifiers,
+                poll_seconds=max(1, args.watch_poll),
+                hours=args.hours,
+                log=_log,
+                once=args.watch_once,
+            )
+        except FileNotFoundError as e:
+            _log(f"  ✗  {e}")
+            return 2
+        except KeyboardInterrupt:
+            return 0
+        return 0
+
+    # ── Trend mode (multi-bundle, short-circuits single-bundle flow) ─────────
+    if getattr(args, "trend", None):
+        if len(args.trend) < 2:
+            parser.error("--trend requires at least 2 bundle paths")
+        from .trends import write_trend_report
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = args.output or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), f"trend_{ts}.html",
+        )
+        out = os.path.abspath(os.path.expanduser(out))
+        try:
+            write_trend_report(args.trend, out, hours=int(args.hours), log=_log)
+        except Exception as e:
+            _log(f"  ✗  Trend report failed: {e}")
+            return 2
+        _log(f'\n  Open your report: open "{out}"')
+        if getattr(args, "auto_open", False):
+            try:
+                import webbrowser
+                webbrowser.open(out)
+            except Exception:
+                pass
+        return 0
+
+    # ── Fix verification (BEFORE vs AFTER, short-circuits) ──────────────────
+    if getattr(args, "fix_verify", None):
+        from .fix_verify import write_fix_verify_report
+        before_p, after_p = args.fix_verify
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = args.output or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            f"fix_verify_{ts}.html",
+        )
+        out = os.path.abspath(os.path.expanduser(out))
+        try:
+            write_fix_verify_report(
+                before_p, after_p, out,
+                hours=int(args.hours), log=_log,
+            )
+        except Exception as e:
+            _log(f"  ✗  Fix-verify failed: {e}")
+            return 2
+        _log(f'\n  Open your report: open "{out}"')
+        if getattr(args, "auto_open", False):
+            try: import webbrowser; webbrowser.open(out)
+            except Exception: pass
+        return 0
+
+    # ── Evidence diff (short-circuits) ───────────────────────────────────────
+    if getattr(args, "evidence_diff", None):
+        from .evidence_diff import write_evidence_diff_report
+        a_p, b_p = args.evidence_diff
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = args.output or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            f"evidence_diff_{ts}.html",
+        )
+        out = os.path.abspath(os.path.expanduser(out))
+        try:
+            write_evidence_diff_report(
+                a_p, b_p, out, hours=int(args.hours), log=_log,
+            )
+        except Exception as e:
+            _log(f"  ✗  Evidence-diff failed: {e}")
+            return 2
+        _log(f'\n  Open your report: open "{out}"')
+        if getattr(args, "auto_open", False):
+            try: import webbrowser; webbrowser.open(out)
+            except Exception: pass
+        return 0
+
+    # ── Configuration diff (short-circuits) ──────────────────────────────────
+    if getattr(args, "config_diff", None):
+        from .config_diff import write_config_diff_report
+        a_p, b_p = args.config_diff
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = args.output or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            f"config_diff_{ts}.html",
+        )
+        out = os.path.abspath(os.path.expanduser(out))
+        try:
+            write_config_diff_report(a_p, b_p, out, log=_log)
+        except Exception as e:
+            _log(f"  ✗  Config-diff failed: {e}")
+            return 2
+        _log(f'\n  Open your report: open "{out}"')
+        if getattr(args, "auto_open", False):
+            try: import webbrowser; webbrowser.open(out)
+            except Exception: pass
+        return 0
+
+    # ── Detection-edit impact preview (short-circuits) ───────────────────────
+    if getattr(args, "detection_preview", None):
+        if not getattr(args, "corpus", None):
+            parser.error("--detection-preview requires --corpus DIR")
+        from .detection_preview import write_preview_report
+        old_dir, new_dir = args.detection_preview
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = args.output or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            f"detection_preview_{ts}.html",
+        )
+        out = os.path.abspath(os.path.expanduser(out))
+        try:
+            write_preview_report(old_dir, new_dir, args.corpus, out, log=_log)
+        except Exception as e:
+            _log(f"  ✗  Detection-preview failed: {e}")
+            return 2
+        _log(f'\n  Open your report: open "{out}"')
+        if getattr(args, "auto_open", False):
+            try: import webbrowser; webbrowser.open(out)
+            except Exception: pass
+        return 0
+
+    # ── Fleet comparison (multi-bundle, short-circuits single-bundle flow) ───
+    if getattr(args, "compare", None):
+        if len(args.compare) < 2:
+            parser.error("--compare requires at least 2 bundle paths")
+        from .compare import write_fleet_report
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = args.output or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), f"fleet_diff_{ts}.html",
+        )
+        out = os.path.abspath(os.path.expanduser(out))
+        try:
+            report = write_fleet_report(
+                args.compare, out, hours=int(args.hours), log=_log,
+            )
+        except Exception as e:
+            _log(f"  ✗  Fleet comparison failed: {e}")
+            return 2
+        _log(f'\n  Open your report: open "{out}"')
+        if getattr(args, "auto_open", False):
+            try:
+                import webbrowser
+                webbrowser.open(out)
+            except Exception:
+                pass
+        # Exit nonzero if any bundle errored
+        return 0 if all(b.error is None for b in report.bundles) else 1
 
     # ── Validate --from-date / --to-date ─────────────────────────────────────
     if args.to_date and not args.from_date:
@@ -792,7 +1096,16 @@ def main() -> int:
     for _scan_dir in _auto_scan_dirs:
         try:
             for _root, _dirs, _files in os.walk(_scan_dir):
+                # Prune Sift's own output directories — same rule the
+                # collector applies. Without this, `rss_timeline.csv`,
+                # `source_stats.csv` etc. inside `*_diagnostic*/` get
+                # re-analyzed as trace CSVs.
+                _dirs[:] = [d for d in _dirs if not _is_sift_output_dir(d)]
                 for _fn in _files:
+                    # Skip Sift's own loose output files at the bundle root
+                    # (`phase_log*.txt`, `rss_timeline*.csv`, etc.).
+                    if _is_sift_output_file(_fn):
+                        continue
                     _ext = os.path.splitext(_fn)[1].lower()
                     if _ext not in SUPPORTED_EXTENSIONS:
                         continue
@@ -918,6 +1231,46 @@ def main() -> int:
         _log("  Could not determine source OS — showing all platform fixes equally")
 
     _log(f"  Adapting fix recommendations for {detected_os} platform...")
+    # ── ZIA / ZPA live policy enrichment (optional) ───────────────────────────
+    zia_policy = None
+    if getattr(args, "zia_enrich", False):
+        from .zia_client import fetch_policy as _fetch_zia_policy
+        from .reporters_bypass_intel import _RoutingStats as _BypassStats
+        from pathlib import Path as _Path
+        _log("  Fetching live ZIA/ZPA policy for report enrichment...")
+        try:
+            # Collect hostnames from bypass intel so we can URL-lookup them
+            _routing = _BypassStats()
+            for _source, _line in (getattr(collector, "lines", None) or []):
+                import re as _re
+                if _re.search(r"ZSATunnel|ZscalerTunnel", _source, _re.IGNORECASE):
+                    _routing.ingest_line(_line, source=_source)
+            _gap_hosts = list(_routing.find_policy_gaps().keys())
+            _tunnel_hosts = list(_routing.tunneled.keys())
+            _hosts_of_interest = list(set(_gap_hosts + _tunnel_hosts))
+            # Compute analysis window as Unix timestamps for ZDX correlation
+            import time as _time
+            _now     = int(_time.time())
+            _win_end = int(getattr(args, "to_date",   None) and
+                          args.to_date.timestamp()   or _now)
+            _win_start = int(getattr(args, "from_date", None) and
+                            args.from_date.timestamp() or
+                            (_now - int(getattr(args, "hours", 24) * 3600)))
+            zia_policy = _fetch_zia_policy(
+                hosts_of_interest=_hosts_of_interest,
+                config_file=_Path(args.zia_config) if args.zia_config else None,
+                verbose=args.verbose,
+                window_start=_win_start,
+                window_end=_win_end,
+            )
+            if zia_policy:
+                _log(f"  ✓  ZIA policy fetched: {len(zia_policy.url_rules)} URL rules, "
+                     f"{len(zia_policy.zpa_segments)} ZPA segments")
+            else:
+                _log("  ⚠  ZIA enrichment skipped — check credentials with --setup-zia")
+        except Exception as _zia_exc:
+            _log(f"  ⚠  ZIA enrichment failed: {_zia_exc}")
+
     _debug(f"Building unified HTML report with {len(findings)} findings, {len(root_causes)} root causes...")
     _log(f"  Generating unified HTML report...")
     generate_unified_report(
@@ -927,6 +1280,7 @@ def main() -> int:
         trace_analyses=trace_analyses,
         deep_results=deep_results,
         enterprise_config=ent_cfg,
+        zia_policy=zia_policy,
     )
     _log(f"  ✓  HTML report saved: {output_path}")
     _debug(f"HTML report size: {os.path.getsize(output_path):,} bytes")
@@ -956,6 +1310,97 @@ def main() -> int:
         )
         _log(f"  ✓  JSON report saved: {json_path}")
         _debug(f"JSON report size: {os.path.getsize(json_path):,} bytes")
+
+    # ── Sidecar outputs (triage / anomaly / CEF) ─────────────────────────────
+    # These run AFTER the main report so they can reuse `findings` and
+    # `root_causes` without affecting the unified-report renderer.
+    triage_entries = None
+    triage_enabled = bool(getattr(args, "triage", False) or
+                          getattr(args, "triage_json", None))
+    if triage_enabled and findings:
+        try:
+            from .triage import score_findings, render_triage_html
+            # NOTE: RootCauseCorrelator is already imported at the top of
+            # this file (line 51). Re-importing it here would make the
+            # name LOCAL to main() for the entire function — Python's
+            # scoping rule applies to ANY assignment in the function body,
+            # including imports. That would make Phase 3 (line ~1026)
+            # crash with UnboundLocalError before this code ever runs.
+            _log("  Computing triage scores...")
+            triage_entries = score_findings(
+                findings, root_causes, RootCauseCorrelator.CAUSE_EFFECT_PAIRS,
+            )
+            triage_html = render_triage_html(
+                triage_entries, top_n=args.triage_top)
+            triage_path = re.sub(r"\.html$", "_triage.html", output_path,
+                                 flags=re.IGNORECASE)
+            if triage_path == output_path:
+                triage_path = output_path + "_triage.html"
+            with open(triage_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                    "<title>Triage</title></head>"
+                    "<body style=\"font-family:-apple-system,BlinkMacSystemFont,"
+                    "sans-serif;background:#f1f5f9;padding:24px;\">"
+                    + triage_html + "</body></html>"
+                )
+            _log(f"  ✓  Triage sidecar saved: {triage_path} "
+                 f"(top: {triage_entries[0].id} score={triage_entries[0].score})")
+        except Exception as _exc:
+            _log(f"  ⚠  Triage scoring failed: {_exc}")
+
+    if getattr(args, "triage_json", None) and triage_entries is not None:
+        import json as _json
+        triage_json_path = os.path.abspath(os.path.expanduser(args.triage_json))
+        Path(triage_json_path).parent.mkdir(parents=True, exist_ok=True)
+        ranked = []
+        for rank, e in enumerate(triage_entries, start=1):
+            d = e.to_dict()
+            d["rank"] = rank
+            ranked.append(d)
+        with open(triage_json_path, "w", encoding="utf-8") as fh:
+            _json.dump(ranked, fh, indent=2, default=str)
+        _log(f"  ✓  Triage JSON saved: {triage_json_path}")
+
+    if getattr(args, "anomaly", False) and findings:
+        try:
+            from .anomaly import detect_anomalies, render_anomaly_html
+            _log("  Detecting temporal anomalies...")
+            anomalies = detect_anomalies(findings)
+            if anomalies:
+                anomaly_html = render_anomaly_html(anomalies)
+                anomaly_path = re.sub(r"\.html$", "_anomalies.html", output_path,
+                                      flags=re.IGNORECASE)
+                if anomaly_path == output_path:
+                    anomaly_path = output_path + "_anomalies.html"
+                with open(anomaly_path, "w", encoding="utf-8") as fh:
+                    fh.write(
+                        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                        "<title>Anomalies</title></head>"
+                        "<body style=\"font-family:-apple-system,BlinkMacSystemFont,"
+                        "sans-serif;background:#f1f5f9;padding:24px;\">"
+                        + anomaly_html + "</body></html>"
+                    )
+                spikes = sum(1 for a in anomalies if a.kind == "spike")
+                periodic = sum(1 for a in anomalies if a.kind == "periodic")
+                _log(f"  ✓  Anomalies sidecar saved: {anomaly_path} "
+                     f"({spikes} spike, {periodic} periodic)")
+            else:
+                _log("  No temporal anomalies detected")
+        except Exception as _exc:
+            _log(f"  ⚠  Anomaly detection failed: {_exc}")
+
+    if getattr(args, "cef_output", None) and findings:
+        try:
+            from .cef import write_cef_log
+            cef_path = os.path.abspath(os.path.expanduser(args.cef_output))
+            Path(cef_path).parent.mkdir(parents=True, exist_ok=True)
+            host = (sysinfo.hostname if sysinfo and getattr(sysinfo, "hostname", None)
+                    else "zsa-analyzer")
+            n = write_cef_log(findings, cef_path, device_label=str(host))
+            _log(f"  ✓  CEF log saved: {cef_path} ({n} records)")
+        except Exception as _exc:
+            _log(f"  ⚠  CEF export failed: {_exc}")
 
     t4_elapsed = (datetime.datetime.now() - t4_start).total_seconds()
     _debug(f"Phase 4 completed in {t4_elapsed:.1f}s")
@@ -1015,6 +1460,9 @@ def main() -> int:
                 _log(f"  Chart:   {os.path.join(diagnostic_dir, 'rss_timeline.html')}")
         except Exception as _exc:
             _log(f"  ⚠  Could not finalize diagnostic trace: {_exc}")
+
+    # Clean up any temp directory created by ZIP bundle extraction.
+    collector.cleanup()
 
     return 0 if stats.critical_count == 0 else 1
 

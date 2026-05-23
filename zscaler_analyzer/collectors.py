@@ -11,6 +11,9 @@ import re
 import sys
 import glob
 import gzip
+import shutil
+import tempfile
+import zipfile
 import datetime
 import subprocess
 import multiprocessing
@@ -203,6 +206,95 @@ def _get_zscaler_version() -> str:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+#  DART BUNDLE DETECTION
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _is_dart_bundle(directory: str) -> bool:
+    """Return True if *directory* looks like an extracted Cisco DART bundle.
+
+    Cisco Secure Client's Diagnostic And Reporting Tool (DART) produces a ZIP
+    that extracts to a directory containing two well-known sub-folders:
+
+      macOS / Windows:
+        • "Cisco Secure Client/"   — product logs (ZSA, AnyConnect, etc.)
+        • "General Information/"   — OS diagnostics (unified_log.log, *.evtx,
+                                      *_result.txt, etc.)
+
+    When sift is pointed at such a directory we automatically enable offline
+    analysis mode (skip mtime filter, skip live log-show/wevtutil queries).
+    """
+    try:
+        names_lower = {n.lower() for n in os.listdir(directory)}
+    except OSError:
+        return False
+
+    # Primary signal: both canonical DART sub-directories present
+    if "cisco secure client" in names_lower and "general information" in names_lower:
+        return True
+
+    # Secondary signal: at least one canonical sub-directory present
+    if "cisco secure client" in names_lower or "general information" in names_lower:
+        return True
+
+    # Tertiary fallback: look one level deep for the distinctive macOS unified
+    # log export or Windows Event Log binary — these only appear in DART bundles.
+    try:
+        for entry in os.scandir(directory):
+            if entry.is_dir(follow_symlinks=False):
+                try:
+                    for sub_entry in os.scandir(entry.path):
+                        if sub_entry.is_file(follow_symlinks=False):
+                            n = sub_entry.name.lower()
+                            if n == "unified_log.log" or n.endswith(".evtx"):
+                                return True
+                except OSError:
+                    continue
+            else:
+                n = entry.name.lower()
+                if n == "unified_log.log" or n.endswith(".evtx"):
+                    return True
+    except OSError:
+        pass
+
+    return False
+
+
+# Compiled filter patterns for the unified-log streaming reader.
+# Kept at module level so they are compiled once regardless of how many
+# LogCollector instances are created.
+
+#: Lines matching this pattern are kept from the unified_log.log stream.
+_UNIFIED_LOG_INCLUDE_RE: re.Pattern = re.compile(
+    r'zscaler|anyconnect|acvpn|vpnagentd|com\.cisco|'
+    r'launchd(?!d)|configd|IPMonitor|mDNSResponder|'
+    r'powerd|networkd|networkextension|com\.apple\.network|'
+    r'utun\d|ppp\d|'
+    r'CiscoSecureClient|ZSATunnel|ZSAService|ZSATray|'
+    r'socketfilter|pktfilter|kern.*utun|'
+    r'symptomsd.*vpn|necp',
+    re.IGNORECASE,
+)
+
+#: Lines matching the include pattern are STILL dropped if they also match
+#: this noise pattern (high-volume per-flow records from acsockext).
+#
+#  Rule: drop any line that mentions the acsockext / Socket Filter driver
+#  together with the word "flow" — these are individual TCP/UDP connection
+#  records logged for *every* packet flow and can run to tens of millions of
+#  lines in a long session. Tunnel-level events from the same driver (connect,
+#  disconnect, error) do NOT contain the word "flow" and are therefore kept.
+_UNIFIED_LOG_EXCLUDE_RE: re.Pattern = re.compile(
+    r'(?:acsockext|Socket[\s\-]Filter).*?\bflow\b|'
+    r'\bflow\b.*?(?:acsockext|Socket[\s\-]Filter)',
+    re.IGNORECASE,
+)
+
+# Size threshold above which unified_log.log is processed via the streaming
+# reader rather than being fully loaded into memory (50 MB).
+_UNIFIED_LOG_STREAM_THRESHOLD_BYTES: int = 50 * 1024 * 1024
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 #  SYSTEM INFORMATION
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -263,6 +355,552 @@ class SystemInfo:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+#  HAR (HTTP Archive) DECODER
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _decode_har_file(filepath: str) -> List[str]:  # noqa: C901
+    """Parse a HAR (HTTP Archive) file and emit comprehensive, grep-matchable
+    diagnostic lines for the Sift pattern engine.
+
+    Output sections (all prefixed with [HAR]):
+
+    1.  FILE header     — creator, browser, HAR version, entry/page count
+    2.  SUMMARY         — status bucket distribution, error count, timing stats
+    3.  DOMAIN_SUMMARY  — top domains by request count; domains with errors
+    4.  SLOW_DIGEST     — all requests ≥5 s listed with timing (analyst shortcut)
+    5.  PAGE lines      — title + onLoad / onContentLoad per page
+    6.  Per-entry lines — method, URL, status, full timing breakdown, response
+                         size, MIME, server IP + IP-class, TLS details, latency
+                         flag, auth-flow tag, CORS preflight, redirect tag,
+                         WebSocket upgrade, initiator, request body info,
+                         security headers, cache status, network error → label,
+                         Zscaler headers, ZPA/ZIA policy, Application Insights
+                         telemetry body, response error body snippet
+
+    All tags use [TAG:value] notation so Sift regexes can match on them.
+    """
+    import json
+    import ipaddress
+
+    lines: List[str] = []
+
+    # ── 1. Parse ──────────────────────────────────────────────────────────────
+    try:
+        with open(filepath, "r", encoding="utf-8-sig", errors="replace") as fh:
+            raw = fh.read()
+        data = json.loads(raw)
+    except Exception as exc:
+        lines.append(f"[HAR] ERROR could not parse {os.path.basename(filepath)}: {exc}")
+        return lines
+
+    try:
+        log_obj = data.get("log", data)
+        entries = log_obj.get("entries", []) or []
+        pages   = log_obj.get("pages", []) or []
+        creator = log_obj.get("creator", {}) or {}
+        browser = log_obj.get("browser", {}) or {}
+        har_ver = log_obj.get("version", "?")
+    except (AttributeError, TypeError):
+        lines.append(f"[HAR] ERROR unexpected structure in {os.path.basename(filepath)}")
+        return lines
+
+    fname       = os.path.basename(filepath)
+    creator_str = f"{creator.get('name', '')} {creator.get('version', '')}".strip()
+    browser_str = f"{browser.get('name', '')} {browser.get('version', '')}".strip()
+
+    # ── 2. FILE header ────────────────────────────────────────────────────────
+    hdr_parts = [f"[HAR] FILE {fname}", f"har_version={har_ver}",
+                 f"entries={len(entries)}", f"pages={len(pages)}"]
+    if creator_str:
+        hdr_parts.append(f"created-by={creator_str}")
+    if browser_str:
+        hdr_parts.append(f"browser={browser_str}")
+    lines.append(" ".join(hdr_parts))
+
+    if not entries:
+        lines.append(
+            f"[HAR] SUMMARY {fname} EMPTY_HAR — no entries recorded; "
+            "capture may have been started after page load, or HAR export failed"
+        )
+        return lines
+
+    # ── 3. SUMMARY pass ───────────────────────────────────────────────────────
+    status_buckets: Dict[str, int] = {
+        "1xx": 0, "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, "0/err": 0
+    }
+    all_timings: List[float] = []
+    error_count = 0
+    # For domain summary
+    domain_counts: Dict[str, int]        = {}
+    domain_errors: Dict[str, int]        = {}
+    slow_entries:  List[Tuple[float, str, str, int]] = []  # (ms, ts, url, status)
+
+    for e in entries:
+        try:
+            st  = (e.get("response") or {}).get("status", 0)
+            t   = float(e.get("time") or 0)
+            err = e.get("_error") or e.get("error") or ""
+            url = (e.get("request") or {}).get("url", "")
+            ts  = e.get("startedDateTime") or ""
+
+            # domain tally
+            try:
+                from urllib.parse import urlparse as _up
+                dom = _up(url).netloc or url[:60]
+            except Exception:
+                dom = url[:60]
+            domain_counts[dom] = domain_counts.get(dom, 0) + 1
+
+            if t > 0:
+                all_timings.append(t)
+            if t >= 5_000:
+                slow_entries.append((t, ts, url, int(st)))
+
+            is_err = bool(st == 0 or err or st >= 500)
+            if st == 0 or err:
+                status_buckets["0/err"] += 1
+                error_count += 1
+                domain_errors[dom] = domain_errors.get(dom, 0) + 1
+            elif 100 <= st < 200:
+                status_buckets["1xx"] += 1
+            elif 200 <= st < 300:
+                status_buckets["2xx"] += 1
+            elif 300 <= st < 400:
+                status_buckets["3xx"] += 1
+            elif 400 <= st < 500:
+                status_buckets["4xx"] += 1
+                error_count += 1
+                domain_errors[dom] = domain_errors.get(dom, 0) + 1
+            elif 500 <= st < 600:
+                status_buckets["5xx"] += 1
+                error_count += 1
+                domain_errors[dom] = domain_errors.get(dom, 0) + 1
+        except Exception:
+            continue
+
+    dist_str = " ".join(f"{k}={v}" for k, v in status_buckets.items() if v) or "no-status-data"
+    if all_timings:
+        timing_summary = (
+            f"timing total={sum(all_timings)/1000:.1f}s "
+            f"avg={sum(all_timings)/len(all_timings):.0f}ms "
+            f"p50={sorted(all_timings)[len(all_timings)//2]:.0f}ms "
+            f"max={max(all_timings):.0f}ms"
+        )
+    else:
+        timing_summary = "timing=no-data"
+
+    lines.append(
+        f"[HAR] SUMMARY {fname} entries={len(entries)} errors={error_count} "
+        f"status: {dist_str} {timing_summary}"
+    )
+
+    # ── 4. DOMAIN_SUMMARY ────────────────────────────────────────────────────
+    top_domains = sorted(domain_counts.items(), key=lambda x: -x[1])[:15]
+    dom_parts   = [f"{d}({n})" for d, n in top_domains]
+    lines.append(f"[HAR] DOMAIN_SUMMARY top-domains: {' | '.join(dom_parts)}")
+    if domain_errors:
+        err_doms = sorted(domain_errors.items(), key=lambda x: -x[1])[:10]
+        err_parts = [f"{d}({n}err)" for d, n in err_doms]
+        lines.append(f"[HAR] DOMAIN_ERRORS {' | '.join(err_parts)}")
+
+    # ── 5. SLOW_DIGEST ────────────────────────────────────────────────────────
+    if slow_entries:
+        slow_sorted = sorted(slow_entries, key=lambda x: -x[0])
+        lines.append(
+            f"[HAR] SLOW_DIGEST {len(slow_entries)} requests ≥5s "
+            f"(worst: {slow_sorted[0][0]/1000:.1f}s {slow_sorted[0][2][:80]})"
+        )
+        for t_ms, ts, url, st in slow_sorted[:20]:
+            flag = "CRITICAL_LATENCY" if t_ms >= 30_000 else "VERY_SLOW" if t_ms >= 15_000 else "SLOW"
+            lines.append(f"[HAR] SLOW_REQ [{flag}] {t_ms/1000:.1f}s => {st} {url}")
+
+    # ── 6. PAGE timings ───────────────────────────────────────────────────────
+    for pg in pages:
+        try:
+            pt         = pg.get("pageTimings") or {}
+            title      = pg.get("title") or pg.get("id") or "unknown-page"
+            on_load    = pt.get("onLoad", -1)
+            on_content = pt.get("onContentLoad", -1)
+            load_str   = f"onLoad={on_load:.0f}ms" if on_load >= 0 else "onLoad=n/a"
+            cont_str   = f"onContentLoad={on_content:.0f}ms" if on_content >= 0 else ""
+            lines.append(
+                f"[HAR] PAGE title={title!r} {load_str}"
+                + (f" {cont_str}" if cont_str else "")
+            )
+        except Exception:
+            continue
+
+    # ── Static lookup tables (defined once, used in per-entry loop) ───────────
+
+    _NET_ERR_LABELS: List[Tuple[str, str]] = [
+        ("ERR_SSL_UNRECOGNIZED_NAME_ALERT",          "TLS SNI mismatch / ZIA SSL inspection"),
+        ("ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS","Chrome private-network block (ZPA 100.64.x.x RFC-6598)"),
+        ("ERR_BLOCKED_BY_RESPONSE",                  "response blocked by browser policy (CORP/COEP/COOP)"),
+        ("ERR_TUNNEL_CONNECTION_FAILED",             "proxy CONNECT tunnel failure"),
+        ("ERR_PROXY_CONNECTION_FAILED",              "proxy unreachable / ZIA gateway down"),
+        ("ERR_CONNECTION_RESET",                     "connection reset — possible SSL inspection mid-session"),
+        ("ERR_CONNECTION_REFUSED",                   "target refused connection"),
+        ("ERR_CONNECTION_TIMED_OUT",                 "connection timed out"),
+        ("ERR_NAME_NOT_RESOLVED",                    "DNS resolution failed"),
+        ("ERR_CERT_AUTHORITY_INVALID",               "untrusted certificate — ZIA root CA not installed"),
+        ("ERR_CERT_COMMON_NAME_INVALID",             "certificate hostname mismatch"),
+        ("ERR_CERT_DATE_INVALID",                    "certificate date invalid"),
+        ("ERR_SSL_PROTOCOL_ERROR",                   "SSL protocol error — TLS version/cipher mismatch"),
+        ("ERR_EMPTY_RESPONSE",                       "server sent no response"),
+        ("ERR_INTERNET_DISCONNECTED",                "no network connectivity"),
+        ("ERR_NETWORK_CHANGED",                      "network changed mid-request (roaming/reconnect)"),
+        ("ERR_ABORTED",                              "request aborted by browser"),
+        ("ERR_FAILED",                               "generic network failure"),
+        ("net::ERR_",                                "network error"),   # catch-all
+    ]
+
+    _AUTH_PATTERNS: List[Tuple[str, str]] = [
+        (r"/oauth2/v2\.0/token",          "MSAL token request"),
+        (r"/oauth2/v2\.0/authorize",      "MSAL authorize redirect"),
+        (r"/common/oauth2/",              "AAD OAuth2"),
+        (r"/organizations/oauth2/",       "AAD OAuth2 (org)"),
+        (r"/blank\.html",                 "MSAL silent-renew iframe (blank)"),
+        (r"monitorIframeForHash",          "MSAL iframe hash monitor"),
+        (r"/ssoprobe",                     "SSO probe"),
+        (r"/saml2?/",                     "SAML assertion"),
+        (r"login\.microsoftonline\.com",  "AAD login endpoint"),
+        (r"login\.windows\.net",          "AAD Windows login"),
+        (r"sts\.windows\.net",            "AAD STS token service"),
+        (r"/connect/token",               "OIDC token endpoint"),
+        (r"/connect/authorize",           "OIDC authorize endpoint"),
+        (r"\.okta\.com",                  "Okta auth"),
+        (r"\.auth0\.com",                 "Auth0"),
+        (r"\.pingidentity\.com|\.ping\.one|/pf/", "Ping Identity"),
+        (r"\.duosecurity\.com|duo\.com",  "Duo MFA"),
+        (r"\.cyberark\.com|/passwordvault/", "CyberArk PAM"),
+        (r"/idp/",                        "Identity Provider"),
+        (r"/adfs/",                       "ADFS"),
+        (r"\.onelogin\.com",              "OneLogin"),
+        (r"federatedidentity|federation", "Federated Identity"),
+    ]
+    _AUTH_RE = [(re.compile(p, re.IGNORECASE), lbl) for p, lbl in _AUTH_PATTERNS]
+
+    _APPINSIGHTS_RE = re.compile(
+        r"(dc|rt|live|eastus|westeurope|uksouth|centralus|australiaeast)\d*"
+        r"\.services\.visualstudio\.com"
+        r"|applicationinsights\.azure\.com"
+        r"|\.applicationinsights\.io"
+        r"|in\.applicationinsights\.azure\.com",
+        re.IGNORECASE,
+    )
+
+    _ZPA_PRIVATE_RE = re.compile(
+        r"^100\.6[4-9]\.|^100\.[7-9]\d\.|^100\.1[01]\d\.|^100\.12[0-7]\."  # 100.64/10
+    )
+
+    def _ip_class(ip_str: str) -> str:
+        """Return 'ZPA-shared', 'private', 'loopback', or 'public'."""
+        if not ip_str:
+            return ""
+        if _ZPA_PRIVATE_RE.match(ip_str):
+            return "ZPA-shared(RFC-6598)"
+        try:
+            obj = ipaddress.ip_address(ip_str)
+            if obj.is_loopback:   return "loopback"
+            if obj.is_private:    return "private(RFC-1918)"
+            if obj.is_link_local: return "link-local"
+        except ValueError:
+            pass
+        return "public"
+
+    def _fmt_size(n: int) -> str:
+        if n <= 0:          return ""
+        if n >= 1_048_576:  return f" {n/1_048_576:.1f}MB"
+        if n >= 1_024:      return f" {n/1024:.0f}KB"
+        return f" {n}B"
+
+    # ── 7. Per-entry lines ────────────────────────────────────────────────────
+    for entry in entries:
+        try:
+            req      = entry.get("request") or {}
+            resp     = entry.get("response") or {}
+            tim      = entry.get("timings") or {}
+            time_ms  = entry.get("time") or 0
+            ts       = entry.get("startedDateTime") or ""
+            server_ip = entry.get("serverIPAddress") or ""
+            conn_id  = entry.get("connection") or ""
+
+            method      = req.get("method", "?").upper()
+            url         = req.get("url", "")
+            status      = resp.get("status", 0)
+            status_text = resp.get("statusText", "")
+
+            # ── Headers maps ─────────────────────────────────────────────────
+            req_hdrs = {
+                h["name"].lower(): h["value"]
+                for h in req.get("headers", [])
+                if isinstance(h, dict) and "name" in h and "value" in h
+            }
+            resp_hdrs = {
+                h["name"].lower(): h["value"]
+                for h in resp.get("headers", [])
+                if isinstance(h, dict) and "name" in h and "value" in h
+            }
+
+            # ── Response body / size ──────────────────────────────────────────
+            resp_content = resp.get("content") or {}
+            resp_size    = resp.get("bodySize") or resp_content.get("size") or 0
+            mime         = resp_content.get("mimeType") or ""
+            mime_short   = mime.split(";")[0].strip() if mime else ""
+
+            # ── Request body info ─────────────────────────────────────────────
+            post_data    = req.get("postData") or {}
+            req_body_size = req.get("bodySize") or 0
+            req_mime     = post_data.get("mimeType") or req_hdrs.get("content-type", "")
+            req_mime_short = req_mime.split(";")[0].strip() if req_mime else ""
+            req_body_str = ""
+            if req_body_size and req_body_size > 0:
+                req_body_str = _fmt_size(req_body_size)
+                if req_mime_short:
+                    req_body_str += f"({req_mime_short})"
+
+            # ── Timing breakdown (dns/connect/ssl/send/wait/receive) ──────────
+            t_dns     = tim.get("dns", -1)
+            t_connect = tim.get("connect", -1)
+            t_ssl     = tim.get("ssl", -1)
+            t_send    = tim.get("send", -1)
+            t_wait    = tim.get("wait", -1)
+            t_receive = tim.get("receive", -1)
+            t_parts: List[str] = []
+            if t_dns >= 0:     t_parts.append(f"dns={t_dns:.0f}ms")
+            if t_connect >= 0: t_parts.append(f"connect={t_connect:.0f}ms")
+            if t_ssl >= 0:     t_parts.append(f"ssl={t_ssl:.0f}ms")
+            if t_send >= 0:    t_parts.append(f"send={t_send:.0f}ms")
+            if t_wait >= 0:    t_parts.append(f"wait={t_wait:.0f}ms")
+            if t_receive >= 0: t_parts.append(f"recv={t_receive:.0f}ms")
+            timing_detail = (" [timing:" + " ".join(t_parts) + "]") if t_parts else ""
+
+            timing_str = f"{int(time_ms)}ms" if time_ms else "?ms"
+
+            # ── Latency flag ─────────────────────────────────────────────────
+            lat_flag = ""
+            if time_ms:
+                ms = float(time_ms)
+                if ms >= 30_000:   lat_flag = " [CRITICAL_LATENCY]"
+                elif ms >= 15_000: lat_flag = " [VERY_SLOW]"
+                elif ms >= 5_000:  lat_flag = " [SLOW]"
+
+            # ── Server IP + classification ────────────────────────────────────
+            ip_str = ""
+            if server_ip:
+                ip_cls = _ip_class(server_ip)
+                ip_str = f" [server_ip:{server_ip}"
+                if ip_cls:
+                    ip_str += f"({ip_cls})"
+                ip_str += "]"
+
+            # ── TLS / Security details ────────────────────────────────────────
+            sec     = entry.get("_securityDetails") or {}
+            tls_str = ""
+            if sec:
+                proto   = sec.get("protocol", "")
+                cipher  = sec.get("cipher", "")
+                subject = sec.get("subjectName", "")
+                issuer  = sec.get("issuer", "")
+                san     = sec.get("sanList") or []
+                tls_parts = []
+                if proto:   tls_parts.append(f"proto={proto}")
+                if cipher:  tls_parts.append(f"cipher={cipher}")
+                if subject: tls_parts.append(f"subject={subject}")
+                if issuer:  tls_parts.append(f"issuer={issuer}")
+                if san:     tls_parts.append(f"san={','.join(san[:3])}")
+                if tls_parts:
+                    tls_str = " [TLS:" + " ".join(tls_parts) + "]"
+
+            # ── Auth flow tag ─────────────────────────────────────────────────
+            auth_tag = ""
+            for pattern, label in _AUTH_RE:
+                if pattern.search(url):
+                    auth_tag = f" [AUTH:{label}]"
+                    break
+
+            # ── CORS preflight ────────────────────────────────────────────────
+            cors_tag = ""
+            if method == "OPTIONS" and (
+                "access-control-request-method" in req_hdrs
+                or "access-control-request-headers" in req_hdrs
+                or "origin" in req_hdrs
+            ):
+                acpn  = resp_hdrs.get("access-control-allow-private-network", "")
+                acao  = resp_hdrs.get("access-control-allow-origin", "")
+                acam  = resp_hdrs.get("access-control-allow-methods", "")
+                cors_tag = " [CORS_PREFLIGHT"
+                if acao: cors_tag += f" allow-origin={acao}"
+                if acam: cors_tag += f" allow-methods={acam}"
+                if acpn: cors_tag += f" allow-private-network={acpn}"
+                cors_tag += "]"
+            elif "origin" in req_hdrs:
+                # Cross-origin non-preflight (flag for visibility)
+                cors_tag = f" [CROSS_ORIGIN origin={req_hdrs['origin']}]"
+
+            # ── WebSocket upgrade ─────────────────────────────────────────────
+            ws_tag = ""
+            if status == 101 or req_hdrs.get("upgrade", "").lower() == "websocket":
+                ws_tag = " [WEBSOCKET_UPGRADE]"
+
+            # ── Redirect ─────────────────────────────────────────────────────
+            redir_tag = ""
+            if 300 <= status < 400:
+                loc = resp_hdrs.get("location", "")
+                redir_tag = f" [REDIRECT→{loc}]" if loc else " [REDIRECT]"
+
+            # ── Initiator (Chrome extension) ─────────────────────────────────
+            init_tag = ""
+            initiator = entry.get("_initiator") or {}
+            if initiator:
+                itype = initiator.get("type", "")
+                if itype == "script":
+                    stack = initiator.get("stack") or {}
+                    frames = (stack.get("callFrames") or [])
+                    if frames:
+                        f0 = frames[0]
+                        init_tag = (f" [INITIATOR:script "
+                                    f"{f0.get('url','?')[:60]}:{f0.get('lineNumber','')}]")
+                    else:
+                        init_tag = " [INITIATOR:script]"
+                elif itype:
+                    init_tag = f" [INITIATOR:{itype}]"
+
+            # ── Security response headers ─────────────────────────────────────
+            sec_hdrs: List[str] = []
+            hsts = resp_hdrs.get("strict-transport-security", "")
+            if hsts:
+                sec_hdrs.append(f"HSTS={hsts[:40]}")
+            csp = resp_hdrs.get("content-security-policy", "")
+            if csp:
+                sec_hdrs.append("CSP=present")
+            xfo = resp_hdrs.get("x-frame-options", "")
+            if xfo:
+                sec_hdrs.append(f"X-Frame-Options={xfo}")
+            corp = resp_hdrs.get("cross-origin-resource-policy", "")
+            if corp:
+                sec_hdrs.append(f"CORP={corp}")
+            coep = resp_hdrs.get("cross-origin-embedder-policy", "")
+            if coep:
+                sec_hdrs.append(f"COEP={coep}")
+            sec_hdr_str = (" [SEC-HEADERS:" + " ".join(sec_hdrs) + "]") if sec_hdrs else ""
+
+            # ── Cache status ─────────────────────────────────────────────────
+            cache_str = ""
+            cc = resp_hdrs.get("cache-control", "")
+            age = resp_hdrs.get("age", "")
+            cf_cache = resp_hdrs.get("cf-cache-status", "")   # Cloudflare
+            x_cache  = resp_hdrs.get("x-cache", "") or resp_hdrs.get("x-cache-status", "")
+            if cf_cache:
+                cache_str = f" [CACHE:CF={cf_cache}]"
+            elif x_cache:
+                cache_str = f" [CACHE:{x_cache}]"
+            elif age:
+                cache_str = f" [CACHE:age={age}s]"
+            elif "no-store" in cc or "no-cache" in cc:
+                cache_str = " [CACHE:no-cache]"
+
+            # ── Network error classification ──────────────────────────────────
+            raw_error = entry.get("_error") or entry.get("error") or ""
+            err_tag   = ""
+            if raw_error:
+                err_label = ""
+                for code, label in _NET_ERR_LABELS:
+                    if code in str(raw_error):
+                        err_label = label
+                        break
+                err_tag = f" [NET_ERR:{raw_error}"
+                if err_label:
+                    err_tag += f" => {err_label}"
+                err_tag += "]"
+
+            # ── Zscaler response headers ──────────────────────────────────────
+            zscaler_hdrs: List[str] = []
+            for hname, hval in resp_hdrs.items():
+                if hname.startswith("x-zscaler") or (
+                    hname == "via" and "zscaler" in hval.lower()
+                ):
+                    zscaler_hdrs.append(f"{hname}: {hval}")
+            zs_str = (" [ZS:" + " | ".join(zscaler_hdrs) + "]") if zscaler_hdrs else ""
+
+            # ── ZPA-specific classification (server IP in 100.64/10) ──────────
+            zpa_str = ""
+            if server_ip and _ZPA_PRIVATE_RE.match(server_ip):
+                zpa_str = f" [ZPA_CONNECTOR_IP:{server_ip}]"
+
+            # ── blockedReason ─────────────────────────────────────────────────
+            blocked = entry.get("_blockedReason") or entry.get("blockedReason") or ""
+            blk_str = f" [BLOCKED:{blocked}]" if blocked else ""
+
+            # ── Status-0 / failed emphasis ────────────────────────────────────
+            status_prefix = "FAILED " if (status == 0 or raw_error) else ""
+
+            # ── Application Insights telemetry body parsing ───────────────────
+            ai_tag = ""
+            if method == "POST" and _APPINSIGHTS_RE.search(url):
+                try:
+                    post_text = post_data.get("text", "") or ""
+                    if post_text:
+                        ai_payload = (json.loads(post_text)
+                                      if post_text.lstrip().startswith("[")
+                                      else [json.loads(post_text)])
+                        ai_snippets: List[str] = []
+                        for item in ai_payload[:15]:
+                            name  = item.get("name") or item.get("baseType") or ""
+                            bd    = item.get("data") or item.get("baseData") or {}
+                            evt   = bd.get("name") or bd.get("message") or bd.get("id") or ""
+                            props = bd.get("properties") or {}
+                            etype = (props.get("error") or props.get("errorType")
+                                     or props.get("exception") or "")
+                            url2  = bd.get("url") or ""
+                            snip  = name
+                            if evt:   snip += f"/{evt}"
+                            if etype: snip += f" err={etype}"
+                            if url2:  snip += f" url={url2[:40]}"
+                            if snip.strip():
+                                ai_snippets.append(snip.strip())
+                        ai_tag = (f" [AI_TELEMETRY:{' | '.join(ai_snippets[:6])}]"
+                                  if ai_snippets else " [AI_TELEMETRY]")
+                except Exception:
+                    ai_tag = " [AI_TELEMETRY]"
+
+            # ── Response body snippet for error responses ─────────────────────
+            body_snip = ""
+            if status >= 400 or status == 0:
+                raw_body = resp_content.get("text", "") or ""
+                if raw_body:
+                    snippet = raw_body[:200].replace("\n", " ").replace("\r", "")
+                    body_snip = f" [RESP_BODY:{snippet}]"
+
+            # ── Cookie counts ─────────────────────────────────────────────────
+            n_req_cookies  = len(req.get("cookies") or [])
+            n_resp_cookies = len(resp.get("cookies") or [])
+            cookie_str = ""
+            if n_req_cookies or n_resp_cookies:
+                cookie_str = f" [cookies:req={n_req_cookies} resp={n_resp_cookies}]"
+
+            # ── Assemble final line ───────────────────────────────────────────
+            size_str = _fmt_size(resp_size)
+            mime_str = f" [{mime_short}]" if mime_short else ""
+            req_body_tag = f" [req-body:{req_body_str}]" if req_body_str else ""
+
+            line = (
+                f"[HAR] {ts} {status_prefix}{method} {url}"
+                f" => {status} {status_text} ({timing_str}){size_str}{mime_str}"
+                f"{req_body_tag}{timing_detail}"
+                f"{lat_flag}{auth_tag}{cors_tag}{ws_tag}{redir_tag}"
+                f"{ip_str}{zpa_str}{tls_str}{sec_hdr_str}{cache_str}"
+                f"{err_tag}{blk_str}{zs_str}{init_tag}{cookie_str}{ai_tag}{body_snip}"
+            )
+            lines.append(line)
+
+        except Exception:
+            continue
+
+    return lines
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 #  LOG COLLECTION
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -286,6 +924,12 @@ class LogCollector:
         self.unified_timeout = unified_timeout
         self.skip_mtime_filter = skip_mtime_filter
         self.max_lines: Optional[int] = max_lines if max_lines and max_lines > 0 else None
+        # Set to True when the target directory is identified as a Cisco DART
+        # bundle. Disables the mtime filter and live log-show/wevtutil queries.
+        self.dart_bundle: bool = False
+        # When sift extracts a DART bundle ZIP into a temp dir, this holds the
+        # temp dir path so it can be cleaned up after analysis.
+        self._dart_tmpdir: Optional[str] = None
         # Absolute time range (overrides hours-based relative window)
         self.time_start: Optional[datetime.datetime] = time_start
         self.time_end: Optional[datetime.datetime] = time_end
@@ -345,6 +989,23 @@ class LogCollector:
                     f"Log directory does not exist: {resolved!r} (from --log-dir)"
                 )
                 return False
+
+            # ── ZIP archive path ────────────────────────────────────────────
+            # When the user passes a path to a .zip file sift extracts it to a
+            # temporary directory and proceeds as if they had pointed at the
+            # extracted folder. This is the primary DART bundle delivery format:
+            # "DARTBundle_hostname_2026-05-04.zip" → temp dir → analysis.
+            if os.path.isfile(resolved) and resolved.lower().endswith(".zip"):
+                extracted = self._extract_zip_bundle(resolved)
+                if extracted is None:
+                    return False
+                self._dart_tmpdir = extracted
+                self.found_log_dir = extracted
+                self._vprint(f"Extracted ZIP bundle → {extracted}")
+                self._check_dart_bundle(extracted)
+                return True
+            # ────────────────────────────────────────────────────────────────
+
             if not os.path.isdir(resolved):
                 self.errors.append(
                     f"Log path is not a directory: {resolved!r} (from --log-dir)"
@@ -358,6 +1019,7 @@ class LogCollector:
                 return False
             self.found_log_dir = resolved
             self._vprint(f"Using {_cfg_product_name()} log directory (--log-dir): {resolved}")
+            self._check_dart_bundle(resolved)
             return True
 
         # Auto-detect: first standard path that exists and is readable
@@ -366,8 +1028,83 @@ class LogCollector:
             if os.path.isdir(candidate) and os.access(candidate, os.R_OK | os.X_OK):
                 self.found_log_dir = candidate
                 self._vprint(f"Found {_cfg_product_name()} log directory (auto-detect): {candidate}")
+                # Auto-detected standard log dir is always live — no DART check needed.
                 return True
         return False
+
+    def _check_dart_bundle(self, directory: str) -> None:
+        """Auto-configure for offline analysis when *directory* is a DART bundle."""
+        if not _is_dart_bundle(directory):
+            return
+        self.dart_bundle = True
+        if not self.skip_mtime_filter:
+            self.skip_mtime_filter = True
+            _log(
+                "  📦 Cisco DART bundle detected — enabling offline analysis mode "
+                "(mtime filter disabled; live log queries will be skipped)"
+            )
+
+    def _extract_zip_bundle(self, zip_path: str) -> Optional[str]:
+        """Extract a ZIP archive to a temporary directory and return the path.
+
+        Handles both flat ZIPs (all files at root) and ZIPs that contain a
+        single top-level directory (the common DART bundle layout). In the
+        latter case the top-level directory is returned so that sub-folder
+        structure (``Cisco Secure Client/``, ``General Information/``) is
+        preserved for DART bundle detection.
+
+        Returns the extracted directory path, or *None* on failure (error is
+        appended to ``self.errors``).
+        """
+        fname = os.path.basename(zip_path)
+        _log(f"  📦 Extracting ZIP bundle: {fname} …")
+        try:
+            if not zipfile.is_zipfile(zip_path):
+                self.errors.append(
+                    f"Not a valid ZIP archive: {fname}"
+                )
+                return None
+
+            tmpdir = tempfile.mkdtemp(prefix="sift_dart_")
+            try:
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    zf.extractall(tmpdir)
+            except Exception as exc:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                self.errors.append(f"Failed to extract {fname}: {exc}")
+                return None
+
+            # If the ZIP unpacks to a single top-level directory, descend
+            # into it — this is the standard DART bundle layout.
+            entries = [
+                e for e in os.listdir(tmpdir)
+                if not e.startswith("__MACOSX")
+            ]
+            if len(entries) == 1:
+                candidate = os.path.join(tmpdir, entries[0])
+                if os.path.isdir(candidate):
+                    _log(f"  → single top-level directory: {entries[0]}/")
+                    return candidate
+
+            return tmpdir
+
+        except Exception as exc:
+            self.errors.append(f"Unexpected error extracting {fname}: {exc}")
+            return None
+
+    def cleanup(self) -> None:
+        """Remove any temporary directory created during ZIP extraction.
+
+        Call this after analysis is complete to avoid leaving multi-GB
+        extracted bundles in /tmp.
+        """
+        if self._dart_tmpdir and os.path.isdir(self._dart_tmpdir):
+            try:
+                shutil.rmtree(self._dart_tmpdir, ignore_errors=True)
+                self._vprint(f"Cleaned up temp bundle dir: {self._dart_tmpdir}")
+            except Exception:
+                pass
+            self._dart_tmpdir = None
 
     @staticmethod
     @staticmethod
@@ -408,6 +1145,65 @@ class LogCollector:
                 out.append(line)
         return out
 
+    @staticmethod
+    def _stream_unified_log_file(
+        filepath: str,
+        max_lines: int = 200_000,
+    ) -> Tuple[str, List[Tuple[str, str]], Optional[str]]:
+        """Stream a pre-exported macOS unified log file and return only lines
+        relevant to Zscaler / Cisco / network stack events.
+
+        The full export can be several GB; this reader avoids loading the entire
+        file by applying a compiled keyword filter as each line is read. Lines
+        from high-volume noise sources (acsockext per-flow records, Spotlight
+        indexing, Bluetooth, WindowServer) are excluded even when they mention
+        network terms.
+
+        Accepts both plain-text and gzip-compressed files (unified_log.log.gz).
+
+        Returns the same ``(filepath, lines, error_or_None)`` tuple that
+        ``_process_single_file`` returns, so callers can treat both uniformly.
+        """
+        result_lines: List[Tuple[str, str]] = []
+        fname = os.path.basename(filepath)
+        try:
+            opener = (
+                gzip.open(filepath, "rt", errors="replace")
+                if filepath.endswith(".gz")
+                else open(filepath, "r", errors="replace")
+            )
+            kept = 0
+            with opener as fh:
+                for raw_line in fh:
+                    line = raw_line.rstrip()
+                    if not line:
+                        continue
+                    if not _UNIFIED_LOG_INCLUDE_RE.search(line):
+                        continue
+                    if _UNIFIED_LOG_EXCLUDE_RE.search(line):
+                        continue
+                    line = _sanitize_binary_line(line)
+                    if not line:
+                        continue
+                    result_lines.append((filepath, line))
+                    kept += 1
+                    if kept >= max_lines:
+                        result_lines.append((
+                            filepath,
+                            f"[INFO] unified_log streaming: reached {max_lines:,}-line cap; "
+                            "remaining lines not scanned. Narrow the time window to see more.",
+                        ))
+                        break
+            return filepath, result_lines, None
+        except PermissionError:
+            return filepath, [], (
+                f"Permission denied reading {fname} "
+                "(grant Full Disk Access or run with sudo)"
+            )
+        except Exception as exc:
+            return filepath, [], f"Could not stream {fname}: {exc}"
+
+    @staticmethod
     def _process_single_file(
         filepath: str, include_debug: bool
     ) -> Tuple[str, List[Tuple[str, str]], Optional[str]]:
@@ -477,8 +1273,30 @@ class LogCollector:
                     result_lines.append((filepath, line))
                 return filepath, result_lines, None
 
-            # macOS .snapshot files
+            # .snapshot files come in two flavors:
+            #   - macOS: ASCII text — `sample` command output (stack traces)
+            #   - Windows: Mini DuMP crash report (binary, starts with `MDMP`)
+            # Reading a Windows minidump as text-with-replace produces garbage
+            # that happens to satisfy random regexes (real seen case:
+            # PAC-001-DSL's `\$\{[^}]+\}` matched a byte sequence in a
+            # minidump and surfaced a CRITICAL false-positive). Sniff the
+            # 4-byte magic header and skip known binary minidump formats.
             if _ext == ".snapshot":
+                try:
+                    with open(filepath, "rb") as bf:
+                        magic = bf.read(4)
+                except OSError:
+                    magic = b""
+                # Known binary minidump / crash-dump magics:
+                #   MDMP  — Windows User-mode minidump (Win 10/11)
+                #   PAGE  — Windows kernel-mode minidump (legacy)
+                #   \x7fELF — Linux core dump
+                #   \xca\xfe\xba\xbe — Mach-O fat (macOS, exotic)
+                if magic.startswith((b"MDMP", b"PAGE", b"\x7fELF",
+                                     b"\xca\xfe\xba\xbe")):
+                    # Binary crash dump — never useful for text regex
+                    # matching, and produces false positives if read.
+                    return filepath, [], None
                 with open(filepath, "r", errors="replace") as f:
                     for line in f:
                         line = line.rstrip()
@@ -505,8 +1323,47 @@ class LogCollector:
             if _ext in (".ztc",):
                 return filepath, [], None
 
+            # HAR (HTTP Archive) — browser network capture exported from DevTools
+            # or proxy tools. JSON-based; each entry becomes a searchable line
+            # formatted as:
+            #   [HAR] <ts> <method> <url> => <status> (<timingMs>ms) [<zscaler-headers>]
+            if _ext == ".har":
+                result_lines.extend(
+                    (filepath, line)
+                    for line in _decode_har_file(filepath)
+                )
+                return filepath, result_lines, None
+
+            # macOS property lists — read via plistlib (handles both binary
+            # and XML plist formats). Common in DART bundles: InstallHistory.plist,
+            # Info.plist, etc. Each top-level item is emitted as a single line.
+            if _ext == ".plist":
+                try:
+                    import plistlib
+                    with open(filepath, "rb") as pf:
+                        data = plistlib.load(pf)
+                    # Flatten top-level list or dict entries to lines
+                    items = data if isinstance(data, list) else (
+                        [data] if isinstance(data, dict) else []
+                    )
+                    for item in items:
+                        if isinstance(item, dict):
+                            line = "  ".join(
+                                f"{k}={v}" for k, v in item.items()
+                                if not isinstance(v, (bytes, bytearray))
+                            )
+                        else:
+                            line = str(item)
+                        line = _sanitize_binary_line(line)
+                        if line:
+                            result_lines.append((filepath, line))
+                    return filepath, result_lines, None
+                except Exception:
+                    # Binary plist unreadable (e.g. encrypted) — skip silently
+                    return filepath, [], None
+
             # Other archives - skip
-            if _ext in (".zip", ".tar", ".plist", ".bin", ".dat"):
+            if _ext in (".zip", ".tar", ".bin", ".dat"):
                 return filepath, [], None
 
             # Text file processing
@@ -678,6 +1535,53 @@ class LogCollector:
         max_workers = min(total_files, max(1, multiprocessing.cpu_count() or 4))
         _log(f"  Processing {total_files} file(s) with {max_workers} parallel worker(s)...")
 
+        # ── Pre-pass: stream large unified_log.log files in-line ────────────
+        # A DART-bundle unified_log.log can be several GB. Loading it into
+        # memory wholesale would OOM the process. We detect it here by name
+        # and size, process it synchronously with the streaming keyword filter,
+        # then remove it from the normal parallel-dispatch queue.
+        _UNIFIED_LOG_NAME_RE = re.compile(
+            r'^(?:unified_log|log_show).*\.log(?:\.gz)?$', re.IGNORECASE
+        )
+        unified_log_files: List[str] = []
+        normal_files: List[str] = []
+        for fp in self.log_files:
+            fn = os.path.basename(fp)
+            if _UNIFIED_LOG_NAME_RE.match(fn):
+                try:
+                    size = os.path.getsize(fp)
+                except OSError:
+                    size = 0
+                if size >= _UNIFIED_LOG_STREAM_THRESHOLD_BYTES:
+                    unified_log_files.append(fp)
+                    continue
+            normal_files.append(fp)
+
+        if unified_log_files:
+            _log(f"  {len(unified_log_files)} large unified_log file(s) → streaming mode "
+                 f"(keyword-filtered, ≤200K lines each)")
+        for fp in unified_log_files:
+            fname_u = os.path.basename(fp)
+            try:
+                fsize = os.path.getsize(fp)
+            except OSError:
+                fsize = 0
+            size_str = (
+                f"{fsize / 1073741824:.2f}GB" if fsize > 1073741824
+                else f"{fsize / 1048576:.1f}MB" if fsize > 1048576
+                else f"{fsize / 1024:.0f}KB"
+            )
+            _log(f"  Streaming {fname_u} ({size_str})...")
+            _fp, streamed_lines, err = LogCollector._stream_unified_log_file(fp)
+            if err:
+                self.errors.append(err)
+                _log(f"    ✗ {fname_u} — {err[:80]}")
+            elif streamed_lines:
+                self.lines.extend(streamed_lines)
+                _log(f"    ✓ {fname_u} → {len(streamed_lines):,} lines (filtered)")
+            else:
+                _log(f"    - {fname_u} → 0 lines after keyword filter")
+
         # Classify files for logging (quick pass, no I/O).
         # .plist, .reg, .ips, .crash, .har, .wer, .dmp/.mdmp, .nettrace,
         # .tracev3 are NOT skipped — they go through the trace parser
@@ -686,7 +1590,7 @@ class LogCollector:
         # _log.zip are special-cased above).
         skip_exts = {".ztc", ".zip", ".tar", ".bin", ".dat"}
         processable = []
-        for fp in self.log_files:
+        for fp in normal_files:
             ext = os.path.splitext(fp)[1].lower()
             fname = os.path.basename(fp)
             if ext in (".ztc",):
@@ -827,6 +1731,17 @@ class LogCollector:
 
     def _collect_macos_unified_logs(self) -> None:
         """Query macOS unified log system for product and network-related events."""
+        # When analysing an offline DART bundle the pre-exported unified_log.log
+        # has already been read (and keyword-filtered) by collect_file_logs().
+        # Skip the live 'log show' query — it would query the *analyst's* machine,
+        # not the target user's device, producing irrelevant results.
+        if self.dart_bundle:
+            _log(
+                "  📦 DART bundle mode: skipping live 'log show' query "
+                "(pre-exported unified_log.log was read from the bundle)"
+            )
+            return
+
         start_str = self.cutoff_str_for_syslog
         end_str = self.end_str_for_syslog
 
@@ -917,6 +1832,15 @@ class LogCollector:
 
     def _collect_windows_event_logs(self) -> None:
         """Query Windows Event Log via wevtutil, including WLAN-AutoConfig and DNS Client."""
+        # In DART bundle mode the .evtx files from the bundle have already been
+        # decoded by _process_single_file → _decode_evtx_file. Skip the live
+        # wevtutil query to avoid mixing in events from the analyst's machine.
+        if self.dart_bundle:
+            _log(
+                "  📦 DART bundle mode: skipping live wevtutil query "
+                "(*.evtx files were decoded from the bundle)"
+            )
+            return
         try:
             # Build time filter for the analysis window.
             # If an absolute time range is set, use ISO 8601 absolute timestamps;

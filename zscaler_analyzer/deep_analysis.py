@@ -238,6 +238,14 @@ class WifiAnalysis:
     scan_frequency_per_min: float = 0
     power_state_transitions: int = 0
 
+    # Storm metrics (per-minute peaks across the trace)
+    eap_restart_total: int = 0           # EapHost event 4001 (auth restart) total
+    eap_restart_peak_per_min: int = 0    # max count of event 4001 in any one-minute window
+    eap_restart_peak_minute: str = ""    # ISO timestamp of the peak minute (UTC if available)
+    roam_decision_total: int = 0         # WLAN-AutoConfig event 20025 total
+    roam_decision_peak_per_min: int = 0  # max count of event 20025 in any one-minute window
+    roam_decision_peak_minute: str = ""
+
     # Anomalies & findings
     anomalies: List[str] = field(default_factory=list)
     recommendations: List[str] = field(default_factory=list)
@@ -501,6 +509,55 @@ def _analyze_wifi(trace: TraceAnalysis) -> WifiAnalysis:
         wifi.recommendations.append(
             "Disable WiFi power management: Device Manager → WiFi adapter → "
             "Power Management → uncheck 'Allow the computer to turn off this device'"
+        )
+
+    # ── EAP-restart / roam storm peak-per-minute analysis ──────────────────
+    # An EAP-host event 4001 (auth restart) or WLAN-AutoConfig event 20025
+    # (roam decision) firing >20× or >50× respectively in a single minute is
+    # a driver-side reconnect storm, not normal RADIUS/roam behavior. Bin by
+    # absolute timestamp where available; fall back to relative_sec otherwise.
+    def _peak_per_min(events):
+        if not events:
+            return 0, ""
+        from collections import Counter
+        buckets = Counter()
+        labels = {}
+        for ev in events:
+            if ev.timestamp is not None:
+                key = ev.timestamp.strftime("%Y-%m-%d %H:%M UTC")
+            else:
+                # relative-only fallback: bucket by integer minute from trace start
+                key = f"trace+{int(ev.relative_sec // 60)}min"
+            buckets[key] += 1
+            labels[key] = key
+        if not buckets:
+            return 0, ""
+        top_key, top_count = max(buckets.items(), key=lambda kv: kv[1])
+        return top_count, labels[top_key]
+
+    eap_restart_evts = [
+        ev for ev in trace.events
+        if ev.provider == "EapHost" and ev.event_id == 4001
+    ]
+    roam_decision_evts = [
+        ev for ev in trace.events
+        if ev.provider == "WLAN-AutoConfig" and ev.event_id == 20025
+    ]
+
+    wifi.eap_restart_total = len(eap_restart_evts)
+    wifi.eap_restart_peak_per_min, wifi.eap_restart_peak_minute = _peak_per_min(eap_restart_evts)
+    wifi.roam_decision_total = len(roam_decision_evts)
+    wifi.roam_decision_peak_per_min, wifi.roam_decision_peak_minute = _peak_per_min(roam_decision_evts)
+
+    if wifi.eap_restart_peak_per_min > 20:
+        wifi.anomalies.append(
+            f"EAP-restart storm: {wifi.eap_restart_peak_per_min} EAP auth restarts "
+            f"in one minute ({wifi.eap_restart_peak_minute}) — driver-side reconnect loop"
+        )
+    if wifi.roam_decision_peak_per_min > 50:
+        wifi.anomalies.append(
+            f"Roam-decision storm: {wifi.roam_decision_peak_per_min} roam decisions "
+            f"in one minute ({wifi.roam_decision_peak_minute}) — Wi-Fi adapter thrashing"
         )
 
     return wifi
@@ -841,12 +898,14 @@ def _scan_for_decodable_params(trace: TraceAnalysis) -> List[DecodableParameter]
             parts = name.split(".")
             for part in parts:
                 if len(part) > 20 and re.match(r"^[A-Za-z0-9+/=]+$", part):
+                    # cyberchef_link was removed when in-process decoding replaced
+                    # CyberChef redirects. The property on DecodableParameter still
+                    # returns "" for template back-compat — no kwarg needed here.
                     params.append(DecodableParameter(
                         context="DNS query (possible tunneling)",
                         name=name[:40],
                         raw_value=part,
                         encoding_type="Base64",
-                        cyberchef_link=cyberchef_decode_base64(part),
                     ))
 
     # Scan TLS SNI for interesting patterns (only well-formed, unusually long names)
@@ -859,7 +918,6 @@ def _scan_for_decodable_params(trace: TraceAnalysis) -> List[DecodableParameter]
                 name=sni[:40],
                 raw_value=sni,
                 encoding_type="URL-encoded",
-                cyberchef_link=cyberchef_decode_url(sni),
             ))
 
     # Scan SSID names from WiFi
@@ -1143,6 +1201,25 @@ def trace_findings_to_findings(
                     bridge_findings, "TRACE-WIFI-ROAM", trace_src,
                     f"{w.roaming_events} WiFi roaming events in "
                     f"{deep.trace_duration_sec:.0f}s trace",
+                )
+            # WLAN-001 — EAP-restart / roam storm (driver-side reconnect loop)
+            if w.eap_restart_peak_per_min > 20:
+                _add_trace_finding(
+                    bridge_findings, "WLAN-001", trace_src,
+                    f"{w.eap_restart_peak_per_min} EAP-TLS authentication restarts "
+                    f"in one minute ({w.eap_restart_peak_minute}); "
+                    f"{w.eap_restart_total} total across trace — "
+                    f"driver-side 802.1X reconnect storm",
+                )
+            elif w.roam_decision_peak_per_min > 50:
+                # Only fire on roam storm if EAP storm didn't already fire
+                # (the two usually correlate; avoid double-firing)
+                _add_trace_finding(
+                    bridge_findings, "WLAN-001", trace_src,
+                    f"{w.roam_decision_peak_per_min} roam decisions in one minute "
+                    f"({w.roam_decision_peak_minute}); "
+                    f"{w.roam_decision_total} total across trace — "
+                    f"adapter thrashing between APs",
                 )
 
         if deep.wifi_health_score >= 0 and deep.wifi_health_score < 50:
