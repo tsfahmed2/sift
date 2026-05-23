@@ -398,7 +398,7 @@
       • ZIA wedges into SERVER_DOWN_ERROR and stays there (see ZIA-017).
       • TWLP flow registration fails for Zscaler infra hosts.
 
-    Confirmed in Endpoint B''s Windows 11 bundle: 1,435 events over 23 hours, corresponding to an 11-hour ZIA outage. Burst threshold of 10 in 5 min ensures sustained issue, not transient adapter blip during a network change.
+    Confirmed in a Windows 11 field bundle: 1,435 events over 23 hours, corresponding to an 11-hour ZIA outage. Burst threshold of 10 in 5 min ensures sustained issue, not transient adapter blip during a network change.
 
     '
   wide_context: true
@@ -451,7 +451,7 @@
 
     Root-cause family: transient network state during transition. Each event
     represents one bind attempt; clusters of N events approximate the
-    duration of the transient. Confirmed correlation in Endpoint E's 2026-05-20
+    duration of the transient. Confirmed correlation in a 2026-05-20 field bundle
     bundle:
 
       time window     events   nearby event
