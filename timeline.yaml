@@ -375,7 +375,7 @@ timeline_events:
     default_outcome: REDIRECT
   - pattern: (?P<outcome>token\s+(?:refresh(?:ed)?|expired|invalid|rejected))[^\n]{0,80}?(?:for\s+(?P<subject>[\w.-]+))?
     description: 'Auth {outcome}: {subject}'
-  - pattern: HTTP/\d\.\d\s+(?P<outcome>401|403)[^\n]{0,80}?(?P<subject>https?://[^\s\"'>]+|[\w.-]+\.[a-z]{2,})?
+  - pattern: HTTP/\d\.\d\s+(?P<outcome>401|403)[^\n]{0,80}?(?:zscaler|zpa|zia|saml|sso|login\.microsoftonline|okta|anyconnect|cisco)[^\n]{0,80}?(?P<subject>https?://[^\s\"'>]+|[\w.-]+\.[a-z]{2,})?
     description: 'HTTP {outcome}: {subject}'
   - pattern: (?:User|Client)\s+(?P<outcome>authenticated|login\s+success)(?:\s+as\s+(?P<subject>[\w.@-]+))?
     description: 'Auth {outcome}: {subject}'

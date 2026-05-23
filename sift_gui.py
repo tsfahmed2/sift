@@ -814,9 +814,75 @@ class DetectionEditorPanel(tk.Frame):
                                 highlightcolor=Theme.ACCENT)
         self._f_fixes.pack(fill="x")
 
+        # ── Log sources (top-level field; one regex per line) ─────────────
+        tk.Label(parent, text="Log sources", font=Theme.FONT_SM, fg=Theme.ACCENT,
+                 bg=Theme.BG_CARD).grid(row=8, column=0, padx=12, pady=(10, 0), sticky="nw")
+        lsf = tk.Frame(parent, bg=Theme.BG_CARD)
+        lsf.grid(row=8, column=1, padx=12, pady=(10, 0), sticky="ew")
+        tk.Label(lsf, text="One file pattern per line — used by reporters",
+                 font=Theme.FONT_SM, fg=Theme.FG_DIM, bg=Theme.BG_CARD).pack(anchor="w")
+        self._f_log_sources = tk.Text(lsf, font=Theme.FONT_MONO, height=3, width=60,
+                                      bg=Theme.BG_INPUT, fg=Theme.FG,
+                                      insertbackground=Theme.FG, relief="flat", wrap="none",
+                                      highlightthickness=1,
+                                      highlightbackground=Theme.BORDER,
+                                      highlightcolor=Theme.ACCENT)
+        self._f_log_sources.pack(fill="x")
+
+        # ── Match sources (engine-level scoping; defaults to log_sources) ─
+        tk.Label(parent, text="Match sources", font=Theme.FONT_SM, fg=Theme.ACCENT,
+                 bg=Theme.BG_CARD).grid(row=9, column=0, padx=12, pady=(10, 0), sticky="nw")
+        msf = tk.Frame(parent, bg=Theme.BG_CARD)
+        msf.grid(row=9, column=1, padx=12, pady=(10, 0), sticky="ew")
+        tk.Label(msf, text="Engine-level filter — leave empty to use Log sources",
+                 font=Theme.FONT_SM, fg=Theme.FG_DIM, bg=Theme.BG_CARD).pack(anchor="w")
+        self._f_match_sources = tk.Text(msf, font=Theme.FONT_MONO, height=3, width=60,
+                                        bg=Theme.BG_INPUT, fg=Theme.FG,
+                                        insertbackground=Theme.FG, relief="flat", wrap="none",
+                                        highlightthickness=1,
+                                        highlightbackground=Theme.BORDER,
+                                        highlightcolor=Theme.ACCENT)
+        self._f_match_sources.pack(fill="x")
+
+        # ── Platforms (windows / macos / linux) ───────────────────────────
+        tk.Label(parent, text="Platforms", font=Theme.FONT_SM, fg=Theme.ACCENT,
+                 bg=Theme.BG_CARD).grid(row=10, column=0, padx=12, pady=(10, 0), sticky="nw")
+        pf2 = tk.Frame(parent, bg=Theme.BG_CARD)
+        pf2.grid(row=10, column=1, padx=12, pady=(10, 0), sticky="ew")
+        self._f_plat_windows = tk.BooleanVar(value=False)
+        self._f_plat_macos = tk.BooleanVar(value=False)
+        self._f_plat_linux = tk.BooleanVar(value=False)
+        tk.Checkbutton(pf2, text="windows", variable=self._f_plat_windows,
+                       font=Theme.FONT_SM, fg=Theme.FG, bg=Theme.BG_CARD,
+                       selectcolor=Theme.BG_INPUT, activebackground=Theme.BG_CARD,
+                       activeforeground=Theme.FG).pack(side="left", padx=(0, 14))
+        tk.Checkbutton(pf2, text="macos", variable=self._f_plat_macos,
+                       font=Theme.FONT_SM, fg=Theme.FG, bg=Theme.BG_CARD,
+                       selectcolor=Theme.BG_INPUT, activebackground=Theme.BG_CARD,
+                       activeforeground=Theme.FG).pack(side="left", padx=(0, 14))
+        tk.Checkbutton(pf2, text="linux", variable=self._f_plat_linux,
+                       font=Theme.FONT_SM, fg=Theme.FG, bg=Theme.BG_CARD,
+                       selectcolor=Theme.BG_INPUT, activebackground=Theme.BG_CARD,
+                       activeforeground=Theme.FG).pack(side="left")
+        tk.Label(pf2, text="(leave all unchecked = applies to every platform)",
+                 font=Theme.FONT_SM, fg=Theme.FG_DIM, bg=Theme.BG_CARD).pack(side="left", padx=(12, 0))
+
+        # ── Advanced-blocks summary (read-only) ───────────────────────────
+        # Surfaces which DSL blocks the detection has that the form CAN'T
+        # edit (enrich, evidence, verification, recovery, burst, correlate,
+        # unresolved, state_machine, wide_context, extract_domains). The
+        # full deep-copy round-trip in _collect_form() preserves them on
+        # save — this label just makes the unseen state visible.
+        tk.Label(parent, text="Advanced", font=Theme.FONT_SM, fg=Theme.ACCENT,
+                 bg=Theme.BG_CARD).grid(row=11, column=0, padx=12, pady=(10, 0), sticky="nw")
+        self._f_advanced_var = tk.StringVar(value="")
+        tk.Label(parent, textvariable=self._f_advanced_var, font=Theme.FONT_SM,
+                 fg=Theme.FG_DIM, bg=Theme.BG_CARD, anchor="w", justify="left",
+                 wraplength=620).grid(row=11, column=1, padx=12, pady=(10, 0), sticky="ew")
+
         # Buttons
         btn_row = tk.Frame(parent, bg=Theme.BG_CARD)
-        btn_row.grid(row=8, column=0, columnspan=2, padx=12, pady=(14, 12), sticky="ew")
+        btn_row.grid(row=12, column=0, columnspan=2, padx=12, pady=(14, 12), sticky="ew")
 
         _styled_button(btn_row, "Save Detection", self._save_current).pack(side="left")
         _styled_button(btn_row, "Delete", self._delete_current,
@@ -1062,17 +1128,46 @@ class DetectionEditorPanel(tk.Frame):
         self._f_fixes.delete("1.0", "end")
         self._f_fixes.insert("1.0", "\n".join(det.get("fixes", []) or []))
 
-        # Surface a hint when this detection has burst/correlate logic
-        # the simple textarea can't fully represent.
+        # ── Source scoping ────────────────────────────────────────────────
+        log_sources = det.get("log_sources", []) or []
+        self._f_log_sources.delete("1.0", "end")
+        self._f_log_sources.insert("1.0", "\n".join(log_sources))
+
+        # detect.match.sources — engine-level filter. Show ONLY when it
+        # differs from log_sources (otherwise leave empty so the user
+        # knows it falls back to log_sources).
         detect_block = det.get("detect", {}) or {}
+        match_block = detect_block.get("match", {}) or {}
+        match_sources = match_block.get("sources", []) or []
+        self._f_match_sources.delete("1.0", "end")
+        if match_sources and list(match_sources) != list(log_sources):
+            self._f_match_sources.insert("1.0", "\n".join(match_sources))
+
+        # Platforms — checkbox row
+        plats = [str(p).lower() for p in (det.get("platforms", []) or [])]
+        self._f_plat_windows.set("windows" in plats)
+        self._f_plat_macos.set("macos" in plats)
+        self._f_plat_linux.set("linux" in plats)
+
+        # ── Advanced-blocks summary (read-only) ───────────────────────────
+        # Lists EVERY non-form-editable thing the detection carries, so
+        # the user can see at a glance what's preserved-but-hidden.
+        adv_bits: List[str] = []
         non_match_ops = [k for k in detect_block.keys() if k != "match"]
-        if non_match_ops:
-            self._form_status.set(
-                f"ℹ This detection uses {', '.join(non_match_ops)} — "
-                "non-`match` DSL operators are preserved on save but not "
-                "shown here. Edit the YAML directly for those."
+        for op in non_match_ops:
+            adv_bits.append(f"detect.{op}")
+        for k in ("enrich", "evidence", "verification", "recovery",
+                  "wide_context", "extract_domains", "references"):
+            if det.get(k):
+                adv_bits.append(k)
+        if adv_bits:
+            self._f_advanced_var.set(
+                "Preserved on save but not shown here (edit YAML to change): "
+                + ", ".join(adv_bits)
             )
+            self._form_status.set("")  # superseded by the advanced row
         else:
+            self._f_advanced_var.set("(none)")
             self._form_status.set("")
         self._pattern_status.set("")
 
@@ -1129,6 +1224,42 @@ class DetectionEditorPanel(tk.Frame):
             det["min_count"] = mc
         else:
             det.pop("min_count", None)
+
+        # ── Source scoping ────────────────────────────────────────────────
+        log_sources = [
+            s.strip() for s in
+            self._f_log_sources.get("1.0", "end").strip().split("\n")
+            if s.strip()
+        ]
+        if log_sources:
+            det["log_sources"] = log_sources
+        else:
+            det.pop("log_sources", None)
+
+        # detect.match.sources — explicit override only. Empty textarea
+        # means "fall back to log_sources" so we drop the key in that case.
+        match_sources = [
+            s.strip() for s in
+            self._f_match_sources.get("1.0", "end").strip().split("\n")
+            if s.strip()
+        ]
+        if match_sources:
+            det.setdefault("detect", {})
+            det["detect"].setdefault("match", {})
+            det["detect"]["match"]["sources"] = match_sources
+        elif "detect" in det and "match" in det["detect"]:
+            det["detect"]["match"].pop("sources", None)
+
+        # ── Platforms (omit when no boxes ticked) ─────────────────────────
+        plats: List[str] = []
+        if self._f_plat_windows.get(): plats.append("windows")
+        if self._f_plat_macos.get():   plats.append("macos")
+        if self._f_plat_linux.get():   plats.append("linux")
+        if plats:
+            det["platforms"] = plats
+        else:
+            det.pop("platforms", None)
+
         return det
 
     def _validate_patterns(self):
@@ -2026,8 +2157,37 @@ class SiftApp(tk.Tk):
                        fg=Theme.FG, bg=Theme.BG_CARD, selectcolor=Theme.BG_INPUT,
                        activebackground=Theme.BG_CARD, activeforeground=Theme.FG,
                        command=self._on_mode_change).pack(side="left", padx=(0, 16))
-        tk.Radiobutton(mode_row, text="Trace file only (.etl / .pcap / .evtx)",
+        tk.Radiobutton(mode_row, text="Trace file only (.har / .etl / .pcap / .evtx / …)",
                        variable=self.mode_var, value="trace_only", font=Theme.FONT_SM,
+                       fg=Theme.FG, bg=Theme.BG_CARD, selectcolor=Theme.BG_INPUT,
+                       activebackground=Theme.BG_CARD, activeforeground=Theme.FG,
+                       command=self._on_mode_change).pack(side="left", padx=(0, 16))
+        # Multi-bundle modes (compare = side-by-side diff, trend = over-time)
+        tk.Radiobutton(mode_row, text="Compare bundles (fleet diff)",
+                       variable=self.mode_var, value="compare", font=Theme.FONT_SM,
+                       fg=Theme.FG, bg=Theme.BG_CARD, selectcolor=Theme.BG_INPUT,
+                       activebackground=Theme.BG_CARD, activeforeground=Theme.FG,
+                       command=self._on_mode_change).pack(side="left", padx=(0, 16))
+        tk.Radiobutton(mode_row, text="Trend (same device, multiple bundles)",
+                       variable=self.mode_var, value="trend", font=Theme.FONT_SM,
+                       fg=Theme.FG, bg=Theme.BG_CARD, selectcolor=Theme.BG_INPUT,
+                       activebackground=Theme.BG_CARD, activeforeground=Theme.FG,
+                       command=self._on_mode_change).pack(side="left")
+        # Second mode row — diff modes that take exactly 2 bundles each.
+        diff_row = tk.Frame(card, bg=Theme.BG_CARD)
+        diff_row.pack(fill="x", pady=(4, 8))
+        tk.Radiobutton(diff_row, text="Fix verify (BEFORE vs AFTER)",
+                       variable=self.mode_var, value="fix_verify", font=Theme.FONT_SM,
+                       fg=Theme.FG, bg=Theme.BG_CARD, selectcolor=Theme.BG_INPUT,
+                       activebackground=Theme.BG_CARD, activeforeground=Theme.FG,
+                       command=self._on_mode_change).pack(side="left", padx=(0, 16))
+        tk.Radiobutton(diff_row, text="Config diff (2 bundles)",
+                       variable=self.mode_var, value="config_diff", font=Theme.FONT_SM,
+                       fg=Theme.FG, bg=Theme.BG_CARD, selectcolor=Theme.BG_INPUT,
+                       activebackground=Theme.BG_CARD, activeforeground=Theme.FG,
+                       command=self._on_mode_change).pack(side="left", padx=(0, 16))
+        tk.Radiobutton(diff_row, text="Evidence diff (what's different in the logs)",
+                       variable=self.mode_var, value="evidence_diff", font=Theme.FONT_SM,
                        fg=Theme.FG, bg=Theme.BG_CARD, selectcolor=Theme.BG_INPUT,
                        activebackground=Theme.BG_CARD, activeforeground=Theme.FG,
                        command=self._on_mode_change).pack(side="left")
@@ -2045,6 +2205,18 @@ class SiftApp(tk.Tk):
                   bg=Theme.ACCENT, fg="#fff", activebackground=Theme.ACCENT_HVR,
                   activeforeground="#fff", relief="flat", bd=0, padx=16, pady=4,
                   cursor="hand2", command=self._browse).pack(side="right")
+        # Compare/Trend modes need to add folders too. Tk's filedialog can
+        # multi-select files OR pick one folder, never both in one dialog.
+        # This second button is only shown in compare/trend modes (toggled
+        # by _on_mode_change) so single-bundle workflow stays uncluttered.
+        self._add_folder_btn = tk.Button(
+            self.folder_frame, text="+ Folder", font=Theme.FONT,
+            bg=Theme.BG_CARD, fg=Theme.FG,
+            activebackground=Theme.BG_CARD, activeforeground=Theme.FG,
+            relief="flat", bd=1, highlightbackground=Theme.BORDER,
+            padx=12, pady=4, cursor="hand2",
+            command=self._add_bundle_folder)
+        # Not packed by default — _on_mode_change shows it when needed.
 
         # Local device info (hidden initially)
         self.local_frame = tk.Frame(card, bg=Theme.BG_CARD)
@@ -2137,6 +2309,29 @@ class SiftApp(tk.Tk):
         # (always True) so older code paths that reference it still work.
         self.timeline_var = tk.BooleanVar(value=True)
 
+        # ── Sidecar outputs (post-detection scoring + SIEM export) ─────
+        tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
+        _label_sm(card, "Sidecar outputs (saved next to the main report):").pack(anchor="w")
+        chk_side = tk.Frame(card, bg=Theme.BG_CARD); chk_side.pack(fill="x", pady=(2, 0))
+        self.triage_var = tk.BooleanVar(value=False)
+        _checkbox(chk_side, "Triage / 'Fix Order' ranking",
+                  self.triage_var).pack(side="left", padx=(0, 16))
+        self.anomaly_var = tk.BooleanVar(value=False)
+        _checkbox(chk_side, "Temporal anomaly detection",
+                  self.anomaly_var).pack(side="left", padx=(0, 16))
+
+        cef_row = tk.Frame(card, bg=Theme.BG_CARD); cef_row.pack(fill="x", pady=(4, 0))
+        _label(cef_row, "CEF for SIEM:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.cef_path_var = tk.StringVar(value="")
+        ttk.Entry(cef_row, textvariable=self.cef_path_var,
+                  width=50).grid(row=0, column=1, sticky="w")
+        tk.Button(cef_row, text="Browse…", font=Theme.FONT_SM,
+                  bg=Theme.BG_CARD, fg=Theme.FG, relief="flat", bd=1,
+                  highlightbackground=Theme.BORDER,
+                  command=self._browse_cef_output).grid(row=0, column=2, sticky="w", padx=(6, 0))
+        _label_sm(cef_row, "(empty = skip; otherwise writes ArcSight CEF to this path)").grid(
+            row=0, column=3, sticky="w", padx=(8, 0))
+
         # Log collection
         tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
         _label_sm(card, "Log collection:").pack(anchor="w")
@@ -2150,7 +2345,7 @@ class SiftApp(tk.Tk):
 
         # Trace files (ETL, pcap, etc.)
         tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
-        _label_sm(card, "Network / client trace files (.etl, .pcap, .pcapng, .evtx, .cab):").pack(anchor="w")
+        _label_sm(card, "Trace files (.har, .etl, .pcap, .pcapng, .evtx, .cab, .plist, .ips, .crash, .reg, .nettrace):").pack(anchor="w")
         trace_row = tk.Frame(card, bg=Theme.BG_CARD); trace_row.pack(fill="x", pady=(2, 0))
         self.trace_files_var = tk.StringVar(value="")
         self.trace_files_entry = ttk.Entry(trace_row, textvariable=self.trace_files_var, width=60)
@@ -2160,6 +2355,32 @@ class SiftApp(tk.Tk):
                   highlightbackground=Theme.BORDER,
                   command=self._browse_trace_files).pack(side="left")
         _label_sm(trace_row, "(separate multiple files with ;)").pack(side="left", padx=(8, 0))
+
+        # Zscaler API enrichment — pulls live ZIA / ZPA / ZDX policy at
+        # report-generation time and cross-references it against observed
+        # routing decisions in the bundle. Credentials live in
+        # ~/.sift/config.yaml; the dialog edits that file.
+        tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
+        _label_sm(card, "Zscaler API enrichment:").pack(anchor="w")
+        api_row = tk.Frame(card, bg=Theme.BG_CARD); api_row.pack(fill="x", pady=(2, 0))
+        self.zia_enrich_var = tk.BooleanVar(value=False)
+        _checkbox(
+            api_row,
+            "Enrich report with live ZIA / ZPA / ZDX policy data (--zia-enrich)",
+            self.zia_enrich_var,
+        ).pack(side="left")
+        tk.Button(
+            api_row,
+            text="Configure API credentials…",
+            font=Theme.FONT_SM,
+            bg=Theme.BG_CARD, fg=Theme.FG, relief="flat", bd=1,
+            highlightbackground=Theme.BORDER,
+            command=self._open_zscaler_api_dialog,
+        ).pack(side="left", padx=(12, 0))
+        _label_sm(
+            card,
+            "Credentials are saved to ~/.sift/config.yaml. Only sections you fill in are used.",
+        ).pack(anchor="w", padx=(0, 0), pady=(2, 0))
 
         # Diagnostics
         tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
@@ -2275,6 +2496,13 @@ class SiftApp(tk.Tk):
     # ── Mode toggle ─────────────────────────────────────────────────────
     def _on_mode_change(self):
         mode = self.mode_var.get()
+        # Hide the compare/trend-only button by default; the compare/trend
+        # branch below will re-show it. Done here so every mode-switch
+        # cleanly resets the button-row state.
+        try:
+            self._add_folder_btn.pack_forget()
+        except (AttributeError, tk.TclError):
+            pass
         if mode == "folder":
             self.local_frame.pack_forget()
             self.folder_frame.pack(fill="x")
@@ -2306,16 +2534,89 @@ class SiftApp(tk.Tk):
                 count = len([f for f in trace_val.split(";") if f.strip()])
                 self.file_count_var.set(f"{count} trace file(s) selected")
             else:
-                self.file_count_var.set("Select trace files below in Options → Trace files")
+                self.file_count_var.set("Select trace/HAR files below in Options → Trace files")
+        elif mode in ("compare", "trend", "fix_verify", "config_diff", "evidence_diff"):
+            # Re-use the folder picker but the entry holds a `;`-separated
+            # list of bundle paths (.zip files or unpacked dirs).
+            # compare/trend: 2+ bundles. fix_verify/config_diff/evidence_diff: exactly 2.
+            self.local_frame.pack_forget()
+            self.folder_frame.pack(fill="x")
+            self.syslog_var.set(False)
+            self.syslog_chk.configure(state="disabled")
+            # Show the dedicated "+ Folder" button so users can add unpacked
+            # bundles too (Tk's askopenfilenames is files-only).
+            self._add_folder_btn.pack(side="right", padx=(0, 8))
+            cur = self.dir_var.get().strip()
+            hints = {
+                "compare":       "Pick 2+ bundles to diff",
+                "trend":         "Pick 2+ bundles from the same device, oldest first",
+                "fix_verify":    "Pick exactly 2 bundles: BEFORE-fix first, AFTER-fix second",
+                "config_diff":   "Pick exactly 2 bundles to compare configuration",
+                "evidence_diff": "Pick exactly 2 bundles to compare matched-line evidence",
+            }
+            if cur and cur != "No folder selected" and ";" in cur:
+                n = len([s for s in cur.split(";") if s.strip()])
+                self.file_count_var.set(
+                    f"{n} bundle(s) selected — Browse… for zips, "
+                    f"+ Folder for unpacked dirs")
+            else:
+                self.file_count_var.set(
+                    hints.get(mode, "Pick bundles") +
+                    " · Browse… for zips, + Folder for unpacked dirs")
 
     # ── Browse ──────────────────────────────────────────────────────────
     def _browse(self):
+        mode = self.mode_var.get()
+        if mode in ("compare", "trend"):
+            # Multi-file picker for zip bundles. For unpacked directories,
+            # the dedicated "+ Folder" button is shown next to this one.
+            files = filedialog.askopenfilenames(
+                title=f"Select {product_name()} bundle .zip(s) — use '+ Folder' for dirs",
+                filetypes=[("Zip bundles", "*.zip"), ("All files", "*.*")],
+            )
+            if files:
+                self._merge_into_bundle_list(list(files))
+            return
         d = filedialog.askdirectory(title=f"Select {product_name()} Diagnostic Bundle Folder")
         if d:
             self.selected_dir = d
             self.dir_var.set(d)
             count = sum(1 for f in Path(d).rglob("*") if f.suffix in (".log", ".zip"))
             self.file_count_var.set(f"Found {count} log file(s)")
+
+    def _add_bundle_folder(self):
+        """Append an unpacked bundle directory to the compare/trend list.
+
+        Tk's filedialog can multi-select files (`askopenfilenames`) or pick
+        ONE folder (`askdirectory`), never both in a single dialog. So this
+        button is one-folder-per-click; users repeat to add more."""
+        d = filedialog.askdirectory(
+            title=f"Add unpacked {product_name()} bundle folder")
+        if d:
+            self._merge_into_bundle_list([d])
+
+    def _merge_into_bundle_list(self, new_paths):
+        """Append paths to the `;`-separated bundle list in dir_var,
+        de-duplicating while preserving insertion order. Refreshes the
+        per-mode hint label so the user sees the current count."""
+        cur = self.dir_var.get().strip()
+        merged = []
+        if cur and cur != "No folder selected":
+            merged = [p for p in cur.split(";") if p.strip()]
+        merged.extend(new_paths)
+        seen = set()
+        uniq = [p for p in merged if not (p in seen or seen.add(p))]
+        self.dir_var.set(";".join(uniq))
+        self.file_count_var.set(f"{len(uniq)} bundle(s) selected")
+
+    def _browse_cef_output(self):
+        path = filedialog.asksaveasfilename(
+            title="Save CEF (Common Event Format) log as…",
+            defaultextension=".cef",
+            filetypes=[("CEF log", "*.cef"), ("All files", "*.*")],
+        )
+        if path:
+            self.cef_path_var.set(path)
 
     # ── Log to text widget ──────────────────────────────────────────────
     # Cap the live log view so the Tk Text widget can't grow without
@@ -2405,6 +2706,309 @@ class SiftApp(tk.Tk):
         return "info"
 
     # ── Build subprocess command ────────────────────────────────────────
+    # ── Zscaler API credentials dialog ──────────────────────────────────
+    def _open_zscaler_api_dialog(self):
+        """Modal Toplevel for entering ZIA / ZPA / ZDX API credentials.
+
+        Reads existing values from ~/.sift/config.yaml on open. Save writes
+        the same file. Test Connection calls zia_client.fetch_policy and
+        surfaces the result in the status label without leaving the dialog.
+        """
+        # Import lazily so the GUI still launches if zia_client is missing
+        try:
+            from zscaler_analyzer import zia_client as _zia
+        except Exception as exc:
+            from tkinter import messagebox
+            messagebox.showerror(
+                "API support unavailable",
+                f"Could not load zia_client module:\n{exc}",
+                parent=self,
+            )
+            return
+
+        existing = _zia.load_config()
+        oneapi_cfg = existing.get("oneapi", {}) or {}
+        zia_cfg = existing.get("zia", {}) or {}
+        zpa_cfg = existing.get("zpa", {}) or {}
+        zdx_cfg = existing.get("zdx", {}) or {}
+
+        dlg = tk.Toplevel(self)
+        dlg.title("Zscaler API Credentials")
+        dlg.configure(bg=Theme.BG_CARD)
+        # Resizable so users can stretch the dialog when the status area
+        # surfaces long error bodies (e.g. JSON 401 responses from the
+        # token endpoint).
+        dlg.resizable(True, True)
+        dlg.transient(self)
+        dlg.grab_set()
+
+        # Local helper: label + entry in a single row with consistent styling.
+        # `show` controls masking ('*' for secrets).
+        def _row(parent, label, current, show=None, width=42):
+            row = tk.Frame(parent, bg=Theme.BG_CARD)
+            row.pack(fill="x", padx=12, pady=2)
+            tk.Label(
+                row, text=label, font=Theme.FONT_SM, bg=Theme.BG_CARD,
+                fg=Theme.FG_DIM, width=18, anchor="w",
+            ).pack(side="left")
+            var = tk.StringVar(value=str(current or ""))
+            ent = ttk.Entry(row, textvariable=var, width=width, show=(show or ""))
+            ent.pack(side="left", padx=(4, 0), ipady=2, fill="x", expand=True)
+            return var, ent
+
+        # Local helper: section header.
+        def _section(title, hint=""):
+            tk.Frame(dlg, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 0))
+            tk.Label(
+                dlg, text=title, font=Theme.FONT_LG, bg=Theme.BG_CARD,
+                fg=Theme.FG_HEADING, anchor="w",
+            ).pack(fill="x", padx=12, pady=(8, 0))
+            if hint:
+                tk.Label(
+                    dlg, text=hint, font=Theme.FONT_SM, bg=Theme.BG_CARD,
+                    fg=Theme.FG_DIM, anchor="w", justify="left", wraplength=520,
+                ).pack(fill="x", padx=12, pady=(0, 4))
+
+        # ── OneAPI (recommended) ───────────────────────────────────────
+        _section(
+            "OneAPI (recommended) — OAuth2 client credentials",
+            "Created in the Zscaler One portal → Administration → API Clients. "
+            "A single client_id + secret (Zscaler may call it the API key) covers "
+            "ZIA + ZPA + ZDX through api.zsapi.net. If your tenant uses a vanity "
+            "domain (e.g. `geico` → geico.zslogin.net), enter just the prefix.",
+        )
+        oneapi_vanity_var,  _ = _row(dlg, "Vanity domain (optional)", oneapi_cfg.get("vanity_domain", ""))
+        oneapi_cid_var,     _ = _row(dlg, "Client ID", oneapi_cfg.get("client_id", ""))
+        oneapi_sec_var,     _ = _row(dlg, "Client secret / API key", oneapi_cfg.get("client_secret", ""), show="*")
+        oneapi_cust_var,    _ = _row(dlg, "Customer ID (ZPA, optional)", oneapi_cfg.get("customer_id", ""))
+
+        # ── ZIA (legacy, alternative) ──────────────────────────────────
+        _section(
+            "ZIA — Zscaler Internet Access (legacy admin API)",
+            "Only fill these in if you do NOT have OneAPI credentials. Older "
+            "tenants used a separate admin username + password + API key set "
+            "from ZIA Admin Portal → Administration → API Key Management.",
+        )
+        zia_cloud_var,    _ = _row(dlg, "Cloud", zia_cfg.get("cloud", "zscalerthree.net"))
+        zia_user_var,     _ = _row(dlg, "Admin username", zia_cfg.get("username", ""))
+        zia_key_var,      _ = _row(dlg, "API key", zia_cfg.get("api_key", ""), show="*")
+        zia_pass_var,     _ = _row(dlg, "Admin password", zia_cfg.get("password", ""), show="*")
+
+        # ── ZPA ────────────────────────────────────────────────────────
+        _section(
+            "ZPA — Zscaler Private Access",
+            "Create an API client in the ZPA Admin Portal → Administration → "
+            "API Clients. Assign it a role with View-only permissions.",
+        )
+        zpa_cloud_var,    _ = _row(dlg, "Cloud", zpa_cfg.get("cloud", "private.zscaler.com"))
+        zpa_cid_var,      _ = _row(dlg, "Client ID", zpa_cfg.get("client_id", ""))
+        zpa_sec_var,      _ = _row(dlg, "Client secret", zpa_cfg.get("client_secret", ""), show="*")
+        zpa_cust_var,     _ = _row(dlg, "Customer ID", zpa_cfg.get("customer_id", ""))
+
+        # ── ZDX ────────────────────────────────────────────────────────
+        _section(
+            "ZDX — Zscaler Digital Experience",
+            "Optional. Used to correlate Sift findings against ZDX alerts "
+            "and per-app experience scores in the analysis window.",
+        )
+        zdx_cid_var,      _ = _row(dlg, "Client ID", zdx_cfg.get("client_id", ""))
+        zdx_sec_var,      _ = _row(dlg, "Client secret", zdx_cfg.get("client_secret", ""), show="*")
+
+        # ── Status line ────────────────────────────────────────────────
+        # Scrollable Text widget instead of a fixed-height Label so long
+        # error bodies (e.g. multi-line JSON responses from the token
+        # endpoint) are fully readable. status_var keeps the existing
+        # `.set(...)` interface; a trace pushes new values into the Text.
+        tk.Frame(dlg, bg=Theme.BORDER, height=1).pack(fill="x", pady=(10, 4))
+        status_var = tk.StringVar(value="")
+        status_frame = tk.Frame(dlg, bg=Theme.BG_CARD)
+        status_frame.pack(fill="both", expand=True, padx=12, pady=(0, 4))
+        status_lbl = tk.Text(
+            status_frame, height=4, wrap="word", font=Theme.FONT_SM,
+            bg=Theme.BG_CARD, fg=Theme.FG_DIM, bd=0, relief="flat",
+            highlightthickness=0, padx=0, pady=0, insertwidth=0,
+            cursor="arrow",
+        )
+        status_lbl.pack(side="left", fill="both", expand=True)
+        _status_scroll = tk.Scrollbar(status_frame, command=status_lbl.yview)
+        _status_scroll.pack(side="right", fill="y")
+        status_lbl.configure(yscrollcommand=_status_scroll.set)
+        # Block keystrokes (so the widget acts read-only) but keep selection
+        # and copy working so users can grab the error text for tickets.
+        def _block_edit(event):
+            if event.state & 0x4 and event.keysym.lower() in ("c", "a"):
+                return  # allow Ctrl-C / Cmd-C copy, Ctrl-A / Cmd-A select-all
+            if event.keysym in ("Left", "Right", "Up", "Down",
+                                "Home", "End", "Prior", "Next"):
+                return  # arrow / paging keys
+            return "break"
+        status_lbl.bind("<Key>", _block_edit)
+        status_lbl.bind("<<Paste>>", lambda e: "break")
+
+        def _status_sync(*_):
+            status_lbl.delete("1.0", "end")
+            status_lbl.insert("1.0", status_var.get())
+            status_lbl.see("1.0")
+        status_var.trace_add("write", _status_sync)
+
+        # ── Footer buttons ─────────────────────────────────────────────
+        footer = tk.Frame(dlg, bg=Theme.BG_CARD)
+        footer.pack(fill="x", padx=12, pady=(4, 12))
+
+        def _gather() -> dict:
+            return {
+                # OneAPI takes priority at fetch time when populated. Saving
+                # both blocks is fine — the client picks OneAPI when it can.
+                "oneapi": {
+                    "client_id":     oneapi_cid_var.get().strip(),
+                    "client_secret": oneapi_sec_var.get(),
+                    "vanity_domain": oneapi_vanity_var.get().strip(),
+                    "customer_id":   oneapi_cust_var.get().strip(),
+                },
+                "zia": {
+                    "cloud":    zia_cloud_var.get().strip(),
+                    "username": zia_user_var.get().strip(),
+                    "api_key":  zia_key_var.get().strip(),
+                    "password": zia_pass_var.get(),
+                },
+                "zpa": {
+                    "cloud":         zpa_cloud_var.get().strip(),
+                    "client_id":     zpa_cid_var.get().strip(),
+                    "client_secret": zpa_sec_var.get(),
+                    "customer_id":   zpa_cust_var.get().strip(),
+                },
+                "zdx": {
+                    "client_id":     zdx_cid_var.get().strip(),
+                    "client_secret": zdx_sec_var.get(),
+                },
+            }
+
+        def _do_save():
+            try:
+                cfg = _gather()
+                _zia.save_config(cfg)
+                status_var.set(f"Saved to {_zia.config_path()}")
+                status_lbl.configure(fg=Theme.ACCENT)
+                # Auto-enable the enrich checkbox once credentials are saved —
+                # users almost always want that.
+                if hasattr(self, "zia_enrich_var"):
+                    self.zia_enrich_var.set(True)
+            except Exception as exc:
+                status_var.set(f"Save failed: {exc}")
+                status_lbl.configure(fg=Theme.CRITICAL)
+
+        def _do_test():
+            """Save first, probe configured auth methods so we can surface the
+            actual error, then call fetch_policy for the data summary."""
+            status_var.set("Testing — auth + fetching policy…")
+            status_lbl.configure(fg=Theme.FG_DIM)
+            dlg.update_idletasks()
+            try:
+                cfg = _gather()
+                _zia.save_config(cfg)
+
+                # Probe each configured auth method directly. fetch_policy()
+                # swallows per-service auth failures, which is why this dialog
+                # used to show a generic "No credentials configured" message
+                # even when credentials were in fact present but failing auth.
+                probes = []  # (label, ok: bool, detail: str)
+                oneapi = _zia.OneAPIAuth.from_config(cfg)
+                if oneapi is not None:
+                    ok = oneapi.get_token() is not None
+                    detail = (f"token issued from {oneapi.token_url}" if ok
+                              else (oneapi.last_error or "token fetch failed"))
+                    probes.append(("OneAPI", ok, detail))
+                else:
+                    zia_client = _zia.ZIAClient.from_config(cfg)
+                    if zia_client is not None:
+                        ok = zia_client.login()
+                        probes.append(("ZIA (legacy)", ok,
+                                       "session cookie issued" if ok
+                                       else "authenticatedSession returned non-200"))
+                        if ok:
+                            zia_client.logout()
+
+                if not probes:
+                    status_var.set(
+                        "No credentials configured — fill in OneAPI or the "
+                        "legacy ZIA section, then Test again."
+                    )
+                    status_lbl.configure(fg=Theme.CRITICAL)
+                    return
+
+                if not any(ok for _, ok, _ in probes):
+                    err = "; ".join(f"{name}: {msg}"
+                                    for name, ok, msg in probes if not ok)
+                    status_var.set(f"Auth failed — {err}")
+                    status_lbl.configure(fg=Theme.CRITICAL)
+                    return
+
+                # At least one auth succeeded — fetch the full policy for the summary
+                policy = _zia.fetch_policy(verbose=False)
+                if policy is None:
+                    status_var.set(
+                        "Auth succeeded but no policy data was returned. "
+                        "Check that the API account has read access to the "
+                        "policy sections."
+                    )
+                    status_lbl.configure(fg=Theme.CRITICAL)
+                    return
+                # Build a summary of what came back
+                bits = []
+                if getattr(policy, "url_rules", None):
+                    bits.append(f"{len(policy.url_rules)} ZIA URL rules")
+                if getattr(policy, "ssl_exemptions", None):
+                    bits.append(f"{len(policy.ssl_exemptions)} SSL exemptions")
+                if getattr(policy, "fw_rules", None):
+                    bits.append(f"{len(policy.fw_rules)} firewall rules")
+                if getattr(policy, "zpa_segments", None):
+                    bits.append(f"{len(policy.zpa_segments)} ZPA segments")
+                if getattr(policy, "zpa_health", None):
+                    bits.append("ZPA connector health loaded")
+                if getattr(policy, "zdx_correlation", None):
+                    bits.append("ZDX correlation loaded")
+                if bits:
+                    status_var.set("OK — " + ", ".join(bits))
+                    status_lbl.configure(fg=Theme.ACCENT)
+                else:
+                    status_var.set(
+                        "Auth succeeded but no data was returned. Check that the "
+                        "API account has read access to the policy sections."
+                    )
+                    status_lbl.configure(fg=Theme.CRITICAL)
+            except Exception as exc:
+                status_var.set(f"Test failed: {exc}")
+                status_lbl.configure(fg=Theme.CRITICAL)
+
+        tk.Button(
+            footer, text="Save", font=Theme.FONT,
+            bg=Theme.ACCENT, fg="#fff", activebackground=Theme.ACCENT_HVR,
+            activeforeground="#fff", relief="flat", bd=0, padx=18, pady=4,
+            cursor="hand2", command=_do_save,
+        ).pack(side="left")
+        tk.Button(
+            footer, text="Test Connection", font=Theme.FONT,
+            bg=Theme.BG_CARD, fg=Theme.FG, relief="flat", bd=1,
+            highlightbackground=Theme.BORDER, padx=14, pady=4,
+            cursor="hand2", command=_do_test,
+        ).pack(side="left", padx=(8, 0))
+        tk.Button(
+            footer, text="Close", font=Theme.FONT,
+            bg=Theme.BG_CARD, fg=Theme.FG, relief="flat", bd=1,
+            highlightbackground=Theme.BORDER, padx=14, pady=4,
+            cursor="hand2", command=dlg.destroy,
+        ).pack(side="right")
+
+        # Center the dialog over the parent window
+        dlg.update_idletasks()
+        try:
+            w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
+            px = self.winfo_rootx() + (self.winfo_width()  - w) // 2
+            py = self.winfo_rooty() + (self.winfo_height() - h) // 2
+            dlg.geometry(f"+{max(px, 0)}+{max(py, 0)}")
+        except Exception:
+            pass
+
     def _build_cmd(self, log_dir: str, output_path: str) -> List[str]:
         """Build the CLI command to run the analyzer."""
         cmd = _get_self_cmd()
@@ -2415,9 +3019,25 @@ class SiftApp(tk.Tk):
         if len(cmd) == 1:
             cmd.append("--cli")
 
+        # Multi-bundle modes short-circuit the single-bundle flow on the
+        # analyzer side. `log_dir` here is a `;`-separated list of bundle
+        # paths produced by the multi-file picker in _browse(); we
+        # expand it onto the CLI flag.
+        mode = self.mode_var.get()
+        _MULTI_BUNDLE_FLAG = {
+            "compare":       "--compare",
+            "trend":         "--trend",
+            "fix_verify":    "--fix-verify",
+            "config_diff":   "--config-diff",
+            "evidence_diff": "--evidence-diff",
+        }
+        if mode in _MULTI_BUNDLE_FLAG:
+            paths = [p.strip() for p in log_dir.split(";") if p.strip()]
+            cmd.extend([_MULTI_BUNDLE_FLAG[mode]] + paths +
+                       ["--output", output_path])
         # Use --analyze-dir for browsed folders (offline mode: skips mtime
         # filter and system log query) and --log-dir for local device scan.
-        if self.mode_var.get() == "local":
+        elif mode == "local":
             cmd.extend(["--log-dir", log_dir, "--output", output_path])
         else:
             cmd.extend(["--analyze-dir", log_dir, "--output", output_path])
@@ -2500,6 +3120,14 @@ class SiftApp(tk.Tk):
             diag_dir = output_path.replace(".html", "_diagnostic")
             cmd.extend(["--diagnostic", diag_dir])
 
+        # Zscaler API enrichment — pulls live ZIA/ZPA/ZDX policy at report
+        # time so the report can cross-reference observed routing decisions
+        # against the actual tenant policy. Credentials come from
+        # ~/.sift/config.yaml; the GUI's "Configure API credentials…"
+        # button edits that file.
+        if getattr(self, "zia_enrich_var", None) and self.zia_enrich_var.get():
+            cmd.append("--zia-enrich")
+
         # Trace files (ETL, pcap, etc.)
         trace_files = self.trace_files_var.get().strip()
         if trace_files:
@@ -2507,6 +3135,20 @@ class SiftApp(tk.Tk):
                 tf = tf.strip()
                 if tf and os.path.isfile(tf):
                     cmd.extend(["--trace-file", tf])
+
+        # Sidecar outputs — only meaningful for the single-bundle flow.
+        # The multi-bundle / diff modes produce their own dedicated reports
+        # and don't go through the standard report renderer that consumes
+        # these flags.
+        if mode not in _MULTI_BUNDLE_FLAG:
+            if getattr(self, "triage_var", None) and self.triage_var.get():
+                cmd.append("--triage")
+            if getattr(self, "anomaly_var", None) and self.anomaly_var.get():
+                cmd.append("--anomaly")
+            cef_path = (getattr(self, "cef_path_var", None) and
+                        self.cef_path_var.get().strip())
+            if cef_path:
+                cmd.extend(["--cef-output", cef_path])
 
         return cmd
 
@@ -2526,16 +3168,24 @@ class SiftApp(tk.Tk):
         return cmd
 
     def _browse_trace_files(self):
-        """Open file dialog to select trace files (ETL, pcap, etc.)."""
+        """Open file dialog to select trace/capture files."""
         from tkinter import filedialog
         files = filedialog.askopenfilenames(
-            title="Select Trace File(s)",
+            title="Select Trace / Capture File(s)",
             filetypes=[
-                ("All trace files", "*.etl *.pcap *.pcapng *.cap *.evtx *.cab"),
+                ("All supported trace files",
+                 "*.har *.etl *.pcap *.pcapng *.cap *.evtx *.cab "
+                 "*.plist *.ips *.crash *.reg *.wer *.nettrace *.tracev3"),
+                ("HAR (Browser HTTP Archive)", "*.har"),
                 ("ETL (Windows Event Trace)", "*.etl"),
                 ("PCAP/PCAPNG (Packet Capture)", "*.pcap *.pcapng *.cap"),
                 ("EVTX (Windows Event Log)", "*.evtx"),
                 ("CAB (Diagnostic Bundle)", "*.cab"),
+                ("Plist (macOS config/prefs)", "*.plist"),
+                ("IPS/Crash (macOS crash report)", "*.ips *.crash"),
+                ("REG (Windows registry export)", "*.reg"),
+                ("WER (Windows Error Report)", "*.wer"),
+                ("NetTrace (.nettrace)", "*.nettrace"),
                 ("All files", "*.*"),
             ],
         )
@@ -2558,7 +3208,7 @@ class SiftApp(tk.Tk):
             if not trace_paths:
                 messagebox.showwarning("No Trace Files",
                     "Select one or more trace files first.\n\n"
-                    "Use Options → Trace files → Browse to pick .etl, .pcap, .evtx, etc.")
+                    "Use Options → Trace files → Browse to pick .har, .etl, .pcap, .evtx, etc.")
                 return
             missing = [f for f in trace_paths if not os.path.isfile(f)]
             if missing:
@@ -2622,7 +3272,50 @@ class SiftApp(tk.Tk):
                 os.path.expanduser("~"), "Desktop", _output_folder
             )
 
-        # ── Folder analysis ──
+        # ── Multi-bundle modes (compare / trend / fix_verify / config_diff /
+        #    evidence_diff) ──────────────────────────────────────────────────
+        elif mode in ("compare", "trend", "fix_verify", "config_diff", "evidence_diff"):
+            raw = self.dir_var.get().strip()
+            if not raw or raw == "No folder selected":
+                messagebox.showwarning(
+                    f"No bundles for {mode}",
+                    "Use Browse… to add bundle .zip files (or unpacked directories).")
+                return
+            paths = [p.strip() for p in raw.split(";") if p.strip()]
+            # compare/trend = 2+ bundles. The 3 diff modes = exactly 2.
+            requires_exactly_two = mode in ("fix_verify", "config_diff", "evidence_diff")
+            if requires_exactly_two and len(paths) != 2:
+                messagebox.showwarning(
+                    f"{mode} needs exactly 2 bundles",
+                    f"{mode} mode takes exactly two bundles. You picked {len(paths)}.\n\n"
+                    + ("Pick BEFORE-fix first, then AFTER-fix." if mode == "fix_verify"
+                       else "Pick the two bundles to compare."))
+                return
+            if not requires_exactly_two and len(paths) < 2:
+                messagebox.showwarning(
+                    f"Need 2+ bundles for {mode}",
+                    f"{mode.title()} mode requires at least two bundles.\n\n"
+                    f"You picked {len(paths)}. Click Browse… and add more.")
+                return
+            missing = [p for p in paths if not (
+                os.path.isdir(p) or
+                (os.path.isfile(p) and p.lower().endswith(".zip"))
+            )]
+            if missing:
+                messagebox.showwarning(
+                    "Bundles Not Found",
+                    "These bundle paths weren't found, or aren't .zip / directory:\n\n"
+                    + "\n".join(f"  • {m}" for m in missing[:5]))
+                return
+            log_dir = ";".join(paths)  # _build_cmd expands this back to a list
+            source_label = f"{len(paths)} bundle(s) ({mode})"
+            # Output next to the FIRST bundle (its directory). This is also
+            # where the user is most likely to look for the result.
+            first = paths[0]
+            base_dir = os.path.dirname(first) if os.path.isfile(first) else first
+            output_dir = os.path.join(base_dir, "analysis_output")
+
+        # ── Folder analysis (single bundle) ──
         else:
             if not self.selected_dir or not os.path.isdir(self.selected_dir):
                 messagebox.showwarning("No Folder", "Select a diagnostic bundle folder first.")
@@ -2636,6 +3329,11 @@ class SiftApp(tk.Tk):
             bundle_name = "trace"
         elif is_local:
             bundle_name = os.path.basename(log_dir.rstrip("/\\")) or "local"
+        elif mode in ("compare", "trend", "fix_verify", "config_diff", "evidence_diff"):
+            # `log_dir` is a `;`-joined list of bundle paths — name the
+            # output by mode + bundle count rather than a meaningless basename.
+            n = len([p for p in log_dir.split(";") if p.strip()])
+            bundle_name = f"{mode}_{n}bundles"
         else:
             bundle_name = os.path.basename(log_dir.rstrip("/\\")) or "folder"
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")

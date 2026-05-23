@@ -32,7 +32,7 @@ a = Analysis(
         (os.path.join('zscaler_analyzer', 'templates'), os.path.join('zscaler_analyzer', 'templates')),
     ],
     hiddenimports=[
-        'yaml', 'sqlite3', 'jinja2',
+        'yaml', 'sqlite3', 'jinja2', 'certifi',
         'zscaler_analyzer',
         'zscaler_analyzer.cli',
         'zscaler_analyzer.collectors',

@@ -183,6 +183,9 @@ log_file_patterns:
   - "system.log*"
   - "*.logarchive"
   - "unified_log*.txt*"
+  # macOS unified-log dumps from DART bundles use a .log extension
+  # (needed for MAC-036 Apple cert-pinning detection — 2026-05-22)
+  - "unified_log*.log*"
   - "log_show*.txt*"
   # ZSA diagnostic bundle files
   - "ZSATray_*.log*"
@@ -414,6 +417,11 @@ categories:
     description: "High latency, MTU/fragmentation issues, rate limiting, and throughput degradation."
     members:
       - "Performance"
+  - group: "User Experience Impact"
+    icon: "\U0001f40c"
+    description: "Issues that produce a directly perceivable bad user experience — slow app sign-ins, missing UI elements, repeated retries, or features the user expects to work but don't. Severity ranking here reflects how often a normal user would notice, not infrastructure risk."
+    members:
+      - "Bad UX"
 
 # ── Bundle detection (for batch analysis) ─────────────────────────────────────
 bundle_indicators:

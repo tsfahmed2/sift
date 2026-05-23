@@ -229,3 +229,14 @@ gap_exclusion_patterns:
   # ── Round 15: final macOS/cross-platform gaps ──
   - 'WGTun manager.*tun provider'  # WireGuard tunnel manager, macOS VPN
   - 'UDP Proxy.*writeUdpDatagramToSocket.*Exception'  # UDP proxy transient I/O error
+  # ── Round 16: benign patterns user-flagged as noise (2026-05-17) ──
+  # NET-018 and WIN-011 already covered the first two but were downgraded
+  # to LOW with high burst thresholds; listing here ensures the gap-finder
+  # also stays quiet at normal volumes. Patterns 3 and 4 had no detection.
+  - 'startIcmpProbers skipped'                # By design — ICMP probing disabled in profile
+  - 'isLBZenabled=0, isICMPProbingEnabled=0'  # ICMP-probing-disabled config readout
+  - 'PHM probe HTTP Response code=407'        # Expected — unauthenticated proxy health probe
+  - 'PHM.*[Rr]esponse code\s*=\s*407'         # variant phrasing
+  - 'HTTP Response code=407.*PHM'             # variant ordering
+  - 'pSmBiosTable is null or invalid'         # WIN-011 — benign SMBIOS read race
+  - 'Both client and server sockets are closed'  # NET-018 — benign TCP cleanup race at normal vol
