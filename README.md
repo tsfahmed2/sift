@@ -1,7 +1,6 @@
 [ARCHITECTURE.md](https://github.com/user-attachments/files/27289428/ARCHITECTURE.md)
 # Sift — Architecture
 
-*Last refreshed: 2026-04-29 — reflects build5 / manifest v2.5.*
 
 Sift is a log-bundle diagnostics engine. You hand it a folder of
 device logs and trace artifacts; it produces a single self-contained
@@ -209,16 +208,6 @@ event tables and the raw-log-samples JSON payload — move to sibling
 `.js` files alongside the HTML. The main report holds a placeholder
 "Load …" button per heavy block; clicking the button injects the
 sidecar via `<script>` tag, which populates the placeholder DOM.
-
-This was added 2026-04-29 after a 100 MB report was traced to three
-single tables (40 MB + 13 MB + 13 MB) of trace events. Same bundle now
-produces a 5-10 MB main report plus 5-15 sidecar `.js` files.
-Threshold is 256 KB — anything below stays inline.
-
-`<script>`-tag injection (not `fetch()`) is used so the loader works
-on `file://` URLs in every browser; `fetch()` is blocked from
-`file://` in Chrome by default.
-
 ---
 
 ## 3. One bundle's life through the system
@@ -399,30 +388,10 @@ chart:
 The GUI exposes the same flag via the "Memory/perf trace" checkbox
 (see §5 — instruments both processes).
 
-The periodic and RSS-jump tracemalloc snapshots were added 2026-04-29
-after a Steve Nahra investigation showed the GUI's tracer was only
-capturing snapshots at named phase boundaries. Between phases the RSS
-climbed from 236 MB to 7.9 GB — invisible to tracemalloc. The
-periodic snapshots fill the gap.
-
 ---
 
 ## 8. What changed (recent)
 
-- **2026-04-29**: Sidecar offload for HTML reports (handles 100 MB → 5 MB main reports). GUI memory tracing wired through the existing diagnostic checkbox. Periodic + RSS-jump tracemalloc snapshots added to `diagnostic.py`. ZIA-009 + ZIA-010 detections shipped (echo-timeout-storm + aggressive forwarding-profile-config). VPN-004 patched (six over-broad patterns removed). Parser bridges for tshark and python-evtx code paths fixed the "0 events" bug class. `tools/audit_detection_patterns.py` lint added. `tests/test_trace_parsers.py` added with universal `assert_unified_output_present` contract. Detection Editor rewritten DSL-native (was reading the obsolete legacy `patterns:` field).
-
-- **2026-04-28**: PAC scanner runaway guard (`_MAX_PAC_BODY_LINES=50000` + multi-line end heuristic). Content-key dedupe in collectors. Streaming zip decompression. CSC-011/012/013 detections added (DPD failure, tunnel-termination storm, generalized reconnect storm). 6 macOS-specific detections added (MAC-040..045). Multiple false-positive sweeps documented in `AUDIT_DETECTIONS.md`.
-
 - **Pre-2026-04-28**: Migration to DSL engine completed (legacy `patterns:` field retired). Detection Editor introduced. Network-state snapshot (NET-030..039). `categories.yaml` introduced.
 
 ---
-
-## See also
-
-- `HANDOFF.md` — current state, recent additions, open items, closed case files.
-- `detections/AUTHORING_GUIDE.md` — how to write a new detection.
-- `detections/README.md` — per-file detection map and DSL schema reference.
-- `DSL_DESIGN.md` — full grammar of the DSL.
-- `QUICK_START_TESTS.md` — running the test suite.
-- `AUDIT_DETECTIONS.md` — detection-quality changelog.
-- `CLAUDE.md` — behavioral guidelines for LLM-assisted work in this repo.
