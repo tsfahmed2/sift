@@ -28,6 +28,7 @@ are missing.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import ssl
 import time
@@ -92,6 +93,12 @@ def save_config(cfg: Dict, path: Optional[Path] = None) -> None:
             else:
                 lines.append(f"  {vals}")
         p.write_text("\n".join(lines) + "\n")
+    # Restrict to owner read/write only (0600) — file contains credentials.
+    # No-op on Windows (os.chmod has no effect on ACLs there), but harmless.
+    try:
+        os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        pass
 
 
 def _parse_simple_yaml(text: str) -> Dict:
@@ -138,9 +145,32 @@ def _make_ssl_context() -> ssl.SSLContext:
     if os.environ.get("SIFT_INSECURE_SKIP_VERIFY", "").strip().lower() in (
         "1", "true", "yes", "on",
     ):
-        print("[sift] WARNING: SSL verification disabled via "
-              "SIFT_INSECURE_SKIP_VERIFY — do not use in production",
-              file=sys.stderr)
+        # Refuse to disable TLS verification if real credentials are configured.
+        # Allowing CERT_NONE alongside live credentials creates a MitM window
+        # around every OAuth2 token exchange and session auth call.
+        cfg = load_config()
+        _has_creds = any([
+            cfg.get("oneapi", {}).get("client_secret"),
+            cfg.get("zia", {}).get("password"),
+            cfg.get("zia", {}).get("api_key"),
+            cfg.get("zpa", {}).get("client_secret"),
+            cfg.get("zdx", {}).get("client_secret"),
+        ])
+        if _has_creds:
+            raise RuntimeError(
+                "[sift] SIFT_INSECURE_SKIP_VERIFY=1 is set but credentials are "
+                "present in the config file. Disabling TLS verification while "
+                "live credentials are configured is unsafe. Unset "
+                "SIFT_INSECURE_SKIP_VERIFY, or remove credentials before using "
+                "this flag for local/debug-only testing."
+            )
+        print(
+            "\n[sift] *** WARNING: SSL verification fully disabled via "
+            "SIFT_INSECURE_SKIP_VERIFY ***\n"
+            "       All HTTPS traffic is vulnerable to interception.\n"
+            "       Never use this in a production or credential-bearing context.\n",
+            file=sys.stderr,
+        )
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -1174,39 +1204,4 @@ def run_setup_wizard(config_file: Optional[Path] = None) -> None:
     if not zdx_client_id:
         zdx_client_id = zdx_cfg.get("client_id", "")
 
-    zdx_client_secret = getpass.getpass(f"  Client secret (leave blank to keep existing): ")
-    if not zdx_client_secret:
-        zdx_client_secret = zdx_cfg.get("client_secret", "")
-
-    # ── Write ──────────────────────────────────────────────────────────────────
-    cfg = {
-        "zia": {
-            "cloud":    cloud,
-            "username": username,
-            "api_key":  api_key,
-            "password": password,
-        },
-        "zpa": {
-            "cloud":         zpa_cloud,
-            "client_id":     client_id,
-            "client_secret": client_secret,
-        },
-        "zdx": {
-            "client_id":     zdx_client_id,
-            "client_secret": zdx_client_secret,
-        },
-    }
-
-    save_config(cfg, p)
-    print(f"\nConfig saved to {p}")
-
-    # ── Test ───────────────────────────────────────────────────────────────────
-    test = input("\nTest ZIA connection now? [y/N]: ").strip().lower()
-    if test == "y":
-        print("  Connecting...", end=" ", flush=True)
-        zia = ZIAClient.from_config(cfg)
-        if zia and zia.login():
-            print("OK")
-            zia.logout()
-        else:
-            print("FAILED — check credentials and try again")
+    zdx_client_secret = getpass.getpass(f"  Client secret (leave blank

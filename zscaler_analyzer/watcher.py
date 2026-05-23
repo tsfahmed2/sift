@@ -153,11 +153,27 @@ def parse_notify_spec(spec: str) -> Notifier:
     """Turn a CLI string into a Notifier.
 
     Forms:
-      slack:https://hooks.slack.com/services/...
+      slack:https://hooks.slack.com/services/...   # URL inline (avoid — ends up in shell history)
+      slack:env                                     # read URL from SIFT_SLACK_WEBHOOK env var
       email:user@host.com,other@host.com
+
+    Preferred usage for Slack to avoid leaking the webhook URL into shell
+    history and process listings:
+      export SIFT_SLACK_WEBHOOK="https://hooks.slack.com/services/..."
+      sift watch --notify slack:env
     """
     if spec.startswith("slack:"):
-        return SlackWebhookNotifier(spec[len("slack:"):])
+        raw = spec[len("slack:"):]
+        if raw.strip().lower() == "env":
+            url = os.environ.get("SIFT_SLACK_WEBHOOK", "").strip()
+            if not url:
+                raise ValueError(
+                    "slack:env specified but SIFT_SLACK_WEBHOOK environment "
+                    "variable is not set."
+                )
+        else:
+            url = raw
+        return SlackWebhookNotifier(url)
     if spec.startswith("email:"):
         recips = [r.strip() for r in spec[len("email:"):].split(",") if r.strip()]
         if not recips:
@@ -300,21 +316,4 @@ def watch_folder(
                     try:
                         notifier.send(n)
                     except Exception as e:
-                        log(f"[watcher] notifier {type(notifier).__name__} failed: {e}")
-
-                state[device] = {
-                    "last_bundle": bundle_path,
-                    "last_analyzed_at": datetime.datetime.now().isoformat(),
-                    "last_finding_ids": sorted(result.finding_ids) if not result.error else state.get(device, {}).get("last_finding_ids", []),
-                }
-                _save_state(state)
-                seen_paths.add(bundle_path)
-
-            if once:
-                return
-        except KeyboardInterrupt:
-            log("[watcher] interrupted, exiting")
-            return
-        except Exception as e:
-            log(f"[watcher] loop error: {e}")
-        time.sleep(poll_seconds)
+                        l
