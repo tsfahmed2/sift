@@ -1,6 +1,6 @@
 # Sift — Architecture
 
-*Last refreshed: 2026-04-29 — reflects build5 / manifest v2.5.*
+*Last refreshed: 2026-05-01 — reflects build5 / manifest v2.7.*
 
 Sift is a log-bundle diagnostics engine. You hand it a folder of
 device logs and trace artifacts; it produces a single self-contained
@@ -218,6 +218,56 @@ Threshold is 256 KB — anything below stays inline.
 on `file://` URLs in every browser; `fetch()` is blocked from
 `file://` in Chrome by default.
 
+### 2.7 Optional analysis modules (sidecar outputs + multi-bundle modes)
+
+Layered on top of the canonical six-phase pipeline are six standalone
+modules that don't change the main report — they consume the same
+`Finding` / `LogCollector` / `IssueDetector` interfaces and emit their
+own outputs. Each is gated by a CLI flag (and, for the first three, a
+GUI checkbox in Options → Sidecar outputs).
+
+| Module | CLI flag | Output | What it does |
+|---|---|---|---|
+| `triage.py` | `--triage [--triage-json PATH] [--triage-top N]` | `<report>_triage.html` + optional JSON | Ranks findings by combined severity + hit-count + recency + root-cause status + downstream cause-effect chain depth. Each entry carries the *reasons* its score was what it was. |
+| `anomaly.py` | `--anomaly` | `<report>_anomalies.html` | Per-finding rate-spike (z-score over time-binned counts) + periodic-pattern (recurring intervals) detection. No ML, no scipy. |
+| `cef.py` | `--cef-output PATH` | A `.cef` log file | One ArcSight CEF record per finding with severity mapped 0–10 and syslog-style prefix. SIEM-ready. |
+| `compare.py` | `--compare BUNDLE BUNDLE [...]` | A standalone fleet-diff HTML | Analyzes 2+ bundles, side-by-side matrix showing common / unique / partial findings per device. Uses `analyze_bundle()` per bundle (which calls `find_log_dir()` → `collect_file_logs()` → `filter_lines_by_timestamp()` → `IssueDetector.detect()`). |
+| `trends.py` | `--trend BUNDLE BUNDLE [...]` | A standalone trend HTML | Multi-bundle stacked-bar SVG of finding counts evolving over time across N bundles from one device. Depends on `compare.analyze_bundle`. |
+| `watcher.py` | `--watch DIR --notify slack:URL\|email:user@host [--watch-poll N] [--watch-once]` | Slack webhook / email push | Polls a folder for new bundles, analyzes each, diffs vs the last bundle from the same device, emits `WatchDiff` (new / resolved / persistent finding IDs). Persists state in `~/.zscaler_analyzer/watch_state.json`. |
+
+**Why sidecar HTML rather than threaded through the unified renderer?**
+Keeps the modules drop-in compatible with build5 without touching
+`generate_unified_report`. Each sidecar opens standalone with a dark
+theme (claude-code's original styling) and is auto-generated next to
+the main report.
+
+**Compare/trend modes short-circuit the single-bundle flow** in
+`cli.py::main()` — when either flag is set, the CLI skips collection /
+detection / report generation and routes to `write_fleet_report` /
+`write_trend_report` instead. The GUI surfaces these as Target radio
+modes ("Compare bundles (fleet diff)" and "Trend (same device,
+multiple bundles)") with a multi-bundle picker — `Browse…` for `.zip`
+files plus a dedicated `+ Folder` button for unpacked dirs (Tk's
+`filedialog` can't multi-select files+folders in one call).
+
+### 2.8 GUI helper tools
+
+Two standalone scripts under `tools/` — not part of the main analyzer
+pipeline:
+
+- **`tools/audit_timestamps.py`** — scans a bundle, runs every line
+  through Sift's regex set, and dumps every parse that lands more than
+  1 hour past `now`. Output groups by source file (worst offenders
+  first) and includes a "by pattern" breakdown so you immediately see
+  which regex is misfiring. Built to find the UINT32_MAX
+  (`4294967295`) misparse-as-Unix-epoch that anchored a window in 2106.
+
+- **`tools/extract_zscaler_ips.py`** — extracts every Zscaler IP and
+  hostname the client contacted from a folder of logs, deduplicates to
+  /24 subnets, and outputs as plain text or AnyConnect profile XML.
+  With `--profile <existing>.xml`, diffs against the user's current
+  bypass list and shows only the *missing* subnets that need adding.
+
 ---
 
 ## 3. One bundle's life through the system
@@ -407,6 +457,8 @@ periodic snapshots fill the gap.
 ---
 
 ## 8. What changed (recent)
+
+- **2026-05-01 (manifest v2.6 / v2.7)**: Bundle-end-anchored hours filter (offline mode now actually filters by time). All five timestamp parsers (`_extract_timestamp` / `_extract_ts`) reject parses > `now+1h` (caught a UINT32_MAX `4294967295` misparse-as-Unix-epoch that anchored a window in 2106). GUI Text-widget churn fix (filter `[DEBUG]` / `[dsl]` / `[detector]` / `[GUI]` lines + queue backpressure + tighter line cap — addresses macOS Tcl/Tk btree C-side leak). Auto-skip Sift's own output (`analysis_output/`, `*_diagnostic*/`, `report_*_*_<ts>.html|.txt|_debug.log|_trace.txt`, `phase_log*.txt`, `tracemalloc_top*.txt`, `rss_timeline*.csv|.html`, `source_stats*.csv`). `dsl_events` list released after `_bucket_events_by_basename`. `--hours` accepts fractional values (GUI exposes sec/min/hour/day unit selector). Grafana-style state-timeline render (always renders, uses analysis window as x-axis, sticky last-state extension). Legacy `ZSCALER_*` aliases renamed (`PROCESS_NAMES`, `LOG_FILE_PATTERNS`, `get_log_dirs_for_platform`). Windows event-log channel list, System log providers, generic Application providers, and macOS unified-log generic predicates moved into `product.yaml` under `system_log_queries.{macos_unified, windows_event_log}` (Intune-specific MDM channel removed from defaults). ZPA-003 broadened with three new patterns (sustained read-side timeouts, UPM event signature, all-brokers-cycling). CSC-014 (AnyConnect Socket-Filter Code-Sign Failure) added in v2.6 then reverted in v2.7. `tools/audit_timestamps.py` + `tools/extract_zscaler_ips.py` added. **Six new optional analysis modules ported from a parallel claude-code branch:** `triage.py` + `--triage` (Fix Order ranking with explanations), `anomaly.py` + `--anomaly` (rate-spike + periodic-pattern detection), `cef.py` + `--cef-output` (ArcSight CEF SIEM export), `compare.py` + `--compare` (fleet diff matrix HTML), `trends.py` + `--trend` (multi-bundle stacked-bar SVG over time), `watcher.py` + `--watch --notify` (folder watch with Slack/email push). GUI surfaces all six: new Sidecar outputs row in Options (Triage / Anomaly checkboxes + CEF path), two new Target radio modes (Compare / Trend) with multi-bundle picker (Browse… for `.zip` + dedicated `+ Folder` button for unpacked dirs). Detection Editor exposes `log_sources`, `detect.match.sources`, `platforms` checkboxes, plus a read-only "Advanced" line listing every preserved-but-hidden block.
 
 - **2026-04-29**: Sidecar offload for HTML reports (handles 100 MB → 5 MB main reports). GUI memory tracing wired through the existing diagnostic checkbox. Periodic + RSS-jump tracemalloc snapshots added to `diagnostic.py`. ZIA-009 + ZIA-010 detections shipped (echo-timeout-storm + aggressive forwarding-profile-config). VPN-004 patched (six over-broad patterns removed). Parser bridges for tshark and python-evtx code paths fixed the "0 events" bug class. `tools/audit_detection_patterns.py` lint added. `tests/test_trace_parsers.py` added with universal `assert_unified_output_present` contract. Detection Editor rewritten DSL-native (was reading the obsolete legacy `patterns:` field).
 

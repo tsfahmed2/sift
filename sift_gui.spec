@@ -30,7 +30,7 @@ a = Analysis(
     binaries=[],
     datas=detection_files + template_data,
     hiddenimports=[
-        'yaml', 'sqlite3', 'tkinter', 'jinja2',
+        'yaml', 'sqlite3', 'tkinter', 'jinja2', 'certifi',
         'zscaler_analyzer',
         'zscaler_analyzer.cli',
         'zscaler_analyzer.collectors',
