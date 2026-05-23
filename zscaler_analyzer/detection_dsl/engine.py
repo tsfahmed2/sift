@@ -1526,6 +1526,41 @@ def evaluate_detect(detect_spec: Dict[str, Any],
 #  Adapters — bridge the legacy data shapes to Event
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ── DART (Cisco AnyConnect) block-format timestamp parser ──────────────────────
+# Cisco's DART bundles use a multi-line record format where the timestamp lives
+# on its own line at the start of each block, separated from the event-bearing
+# `Description :` line by several intermediate lines:
+#
+#     Date        : 04/28/2026
+#     Time        : 08:55:01
+#     Type        : Information
+#     Source      : csc_vpnagent
+#
+#     Description : Tunnel level reconnect reason code 6:
+#     ...
+#     ******************************************
+#
+# The default per-line timestamp extractor (used elsewhere in the engine)
+# inspects only the matched line and finds no timestamp on the `Description`
+# line, so events from DART logs end up with `timestamp=None`. That silently
+# breaks any `correlate:` or `burst:` operator that needs a `within:` window
+# evaluation across DART events. The fix is to stamp DART events at ingest
+# time, by stashing the most recent `Date:` + `Time:` block header and
+# propagating that timestamp forward through every subsequent line in the
+# same source until a new Date/Time header replaces it. Non-DART logs are
+# untouched — the line-based extractor still does its job downstream.
+_DART_SOURCE_RE = re.compile(
+    r'(?:AnyConnectVPN|CiscoSecureClient)[^/\\]*\.(?:txt|log)$',
+    re.IGNORECASE,
+)
+_DART_DATE_RE = re.compile(r'^\s*Date\s+:\s+(\d{2}/\d{2}/\d{4})\s*$')
+_DART_TIME_RE = re.compile(r'^\s*Time\s+:\s+(\d{2}:\d{2}:\d{2})\s*$')
+
+
+def _is_dart_source(src: Optional[str]) -> bool:
+    return bool(src) and bool(_DART_SOURCE_RE.search(src))
+
+
 def lines_to_events(line_tuples: Iterable[Tuple[str, str]],
                     skip_subs: Tuple[str, ...] = ()) -> List[Event]:
     """Convert the legacy `(source, line)` stream to Event objects.
@@ -1538,18 +1573,50 @@ def lines_to_events(line_tuples: Iterable[Tuple[str, str]],
     before reaching DSL detect/enrich. Without this, detections
     written in the DSL form would still be exposed to config-dump
     spam that the legacy pipeline filters out.
+
+    DART block-format handling: when the source filename matches
+    AnyConnectVPN*.txt or CiscoSecureClient*.txt, the timestamp from
+    the block header (Date + Time lines) is propagated forward to
+    every subsequent event in the same source until a new header
+    replaces it. This is the only path by which `correlate:` and
+    `burst:` operators can see DART event times — without it those
+    operators silently treat DART events as un-timestamped and skip
+    them in `within:` windows.
     """
-    if skip_subs:
-        out: List[Event] = []
-        i = 0
-        for src, line in line_tuples:
-            if any(s in line for s in skip_subs):
-                continue
-            out.append(Event(source=src, text=line, index=i))
-            i += 1
-        return out
-    return [Event(source=src, text=line, index=i)
-            for i, (src, line) in enumerate(line_tuples)]
+    out: List[Event] = []
+    # Per-source DART block parser state. Two fields per source:
+    #   'date' — most recently seen Date:    string (cleared once paired)
+    #   'ts'   — most recently completed full datetime, applied to every
+    #            subsequent event in that source until a new pair lands
+    dart_state: Dict[str, Dict[str, Any]] = {}
+    i = 0
+    for src, line in line_tuples:
+        if skip_subs and any(s in line for s in skip_subs):
+            continue
+        ts: Optional[datetime.datetime] = None
+        if _is_dart_source(src):
+            st = dart_state.setdefault(src, {"date": None, "ts": None})
+            m_date = _DART_DATE_RE.match(line)
+            if m_date:
+                st["date"] = m_date.group(1)
+            else:
+                m_time = _DART_TIME_RE.match(line)
+                if m_time and st["date"] is not None:
+                    try:
+                        st["ts"] = datetime.datetime.strptime(
+                            f'{st["date"]} {m_time.group(1)}',
+                            "%m/%d/%Y %H:%M:%S",
+                        )
+                    except (ValueError, TypeError):
+                        pass
+                    # Whether or not the parse succeeded, the Date is
+                    # spent — a subsequent Time without a fresh Date
+                    # shouldn't re-stamp using stale date.
+                    st["date"] = None
+            ts = st["ts"]
+        out.append(Event(source=src, text=line, timestamp=ts, index=i))
+        i += 1
+    return out
 
 
 @dataclass
