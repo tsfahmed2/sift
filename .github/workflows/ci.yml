@@ -5,6 +5,10 @@ on:
     branches: [main, master]
   pull_request:
 
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
 jobs:
   test:
     name: Python ${{ matrix.python-version }} (${{ matrix.os }})
@@ -22,10 +26,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -42,6 +46,10 @@ jobs:
         run: |
           python - <<'PY'
           import re, subprocess, sys
+          try:
+              sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+          except (AttributeError, OSError):
+              pass
 
           MAX_LEGACY_HIGH_CRIT = 0  # tightened to zero CRITICAL/HIGH multi-flag rules
           proc = subprocess.run(
