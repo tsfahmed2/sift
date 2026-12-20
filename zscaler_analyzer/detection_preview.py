@@ -11,10 +11,10 @@ or .zip files, optionally each with a sidecar `<bundle>.meta.json`
 describing the expected findings:
 
     corpus/
-      device-a_2026-05-01.zip
-      device-a_2026-05-01.meta.json    ← {"expected_findings": ["CSC-009", ...]}
-      device-b_2026-04-28/
-      device-b_2026-04-28.meta.json
+      laptop-a_2026-05-01.zip
+      laptop-a_2026-05-01.meta.json    ← {"expected_findings": ["CSC-009", ...]}
+      laptop-b_2026-04-28/
+      laptop-b_2026-04-28.meta.json
 
 `expected_findings` is optional. When present, the preview reports
 precision (false positives) and recall (false negatives) per bundle.
@@ -92,32 +92,18 @@ def discover_corpus(corpus_dir: str) -> List[CorpusBundle]:
 
 def _analyze_with_yamls(bundle_path: str, yaml_dir: str, work_dir: str,
                          log: Callable[[str], None]) -> Set[str]:
-    """Run a bundle through the standard analysis pipeline but with
-    detections loaded from `yaml_dir` instead of the default location.
-    Returns the set of finding IDs that fired."""
-    # Override the detection-source dir for the duration of this call. The
-    # loader reads from `_get_active_detections_dir()`, which honors the
-    # SIFT_DETECTIONS_DIR env var first.
+    """Run a bundle through the standard analysis pipeline with detections
+    loaded from `yaml_dir` instead of the default location."""
+    from .loaders import reload_product_context
+    from .compare import analyze_bundle
+
     saved = os.environ.get("SIFT_DETECTIONS_DIR")
-    os.environ["SIFT_DETECTIONS_DIR"] = os.path.abspath(yaml_dir)
     try:
-        # Force a fresh load of ISSUE_DEFINITIONS for the new YAML dir.
-        # The loader caches lazily; reimporting forces re-evaluation.
-        import importlib
-        from . import loaders, analysis
-        importlib.reload(loaders)
-        importlib.reload(analysis)
-        from .compare import analyze_bundle as _analyze_bundle
-        importlib.reload(__import__("zscaler_analyzer.compare", fromlist=["compare"]))
-        # Re-import after reload so we pick up the new IssueDetector binding.
-        from .compare import analyze_bundle
+        reload_product_context(detections_dir=os.path.abspath(yaml_dir))
         result = analyze_bundle(bundle_path, work_dir, hours=24*365, log=log)
         return {f.id for f in result.findings}
     finally:
-        if saved is None:
-            os.environ.pop("SIFT_DETECTIONS_DIR", None)
-        else:
-            os.environ["SIFT_DETECTIONS_DIR"] = saved
+        reload_product_context(detections_dir=saved)
 
 
 # ── Diff per bundle ─────────────────────────────────────────────────────────
@@ -140,7 +126,7 @@ class PreviewBundleDiff:
 
     # Precision/recall are only meaningful when the bundle has expected_findings.
     def metrics(self) -> Optional[Dict[str, float]]:
-        if not self.bundle.expected_findings:
+        if self.bundle.expected_findings is None:
             return None
         exp = self.bundle.expected_findings
         old_tp = len(exp & self.old_ids)

@@ -75,7 +75,7 @@ def audit_file(path: str, future_cutoff: datetime.datetime) -> List[Tuple[int, i
     `path` whose first matching pattern produces a future-dated timestamp."""
     hits: List[Tuple[int, int, datetime.datetime, str]] = []
     try:
-        with open(path, "r", errors="replace") as f:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
             for ln, line in enumerate(f, 1):
                 # Same first-match-wins behavior as _extract_timestamp.
                 for idx in range(len(_TS_PATTERNS)):

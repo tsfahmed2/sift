@@ -133,9 +133,11 @@ def _decode_pcap_pure_python(filepath: str, max_packets: int = 5000) -> List[str
     lines: List[str] = []
     fname = os.path.basename(filepath)
 
+    # Cap in-memory PCAP read (64 MiB is ample for max_packets=5000 summary frames)
+    _MAX_PCAP_BYTES = 64 * 1024 * 1024
     try:
         with open(filepath, "rb") as f:
-            data = f.read()
+            data = f.read(_MAX_PCAP_BYTES)
     except Exception as e:
         return [f"[WARN] Cannot read pcap {fname}: {e}"]
 
@@ -578,7 +580,7 @@ def _decode_pcap_via_tshark(filepath: str, max_packets: int = 5000) -> List[str]
              "-T", "fields", "-e", "frame.number", "-e", "frame.time",
              "-e", "ip.src", "-e", "ip.dst", "-e", "_ws.col.Protocol",
              "-e", "_ws.col.Info", "-E", "header=y", "-E", "separator=|", "-E", "quote=n"],
-            capture_output=True, text=True, timeout=120)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         if result.returncode == 0 and result.stdout:
             for raw in result.stdout.splitlines():
                 raw = raw.strip()
@@ -588,7 +590,7 @@ def _decode_pcap_via_tshark(filepath: str, max_packets: int = 5000) -> List[str]
         else:
             result2 = subprocess.run(
                 ["tshark", "-r", filepath, "-c", str(max_packets)],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
             if result2.stdout:
                 for raw in result2.stdout.splitlines():
                     if raw.strip():
@@ -771,7 +773,7 @@ def _decode_evtx_file(filepath: str, max_events: int = 10000) -> List[str]:
         try:
             result = subprocess.run(
                 ['wevtutil', 'qe', filepath, '/lf:true', '/f:text', '/c:' + str(max_events)],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
             if result.returncode == 0 and result.stdout:
                 for raw in result.stdout.splitlines():
                     if raw.strip(): lines.append(raw.strip())
@@ -797,10 +799,11 @@ def _decode_evtx_file(filepath: str, max_events: int = 10000) -> List[str]:
 
 
 def _is_windows_eventlog_csv(filepath: str) -> bool:
-    """Detect if a CSV is a PowerShell-exported Windows Event Log."""
+    """Detect if a CSV is a PowerShell-exported Windows Event Log (UTF-8 or UTF-16)."""
     try:
-        with open(filepath, 'r', errors='replace') as f:
-            header = f.readline(4096).lower()
+        from .utils import read_text_auto_encoding
+        head = read_text_auto_encoding(filepath, max_bytes=8192)
+        header = (head.splitlines()[0] if head else "").lower()
         markers = ('providername', 'timecreated', 'logname', 'leveldisplayname', 'processid')
         return sum(1 for m in markers if m in header) >= 2
     except Exception:
@@ -808,11 +811,14 @@ def _is_windows_eventlog_csv(filepath: str) -> bool:
 
 
 def _decode_eventlog_csv(filepath: str, max_events: int = 20000) -> List[str]:
-    """Parse a PowerShell-exported Event Log CSV into readable lines."""
+    """Parse a PowerShell-exported Event Log CSV into readable lines (UTF-8 or UTF-16)."""
+    import io
+    from .utils import read_text_auto_encoding
     lines: List[str] = []
     basename = os.path.basename(filepath)
     try:
-        with open(filepath, 'r', errors='replace', newline='') as f:
+        text_body = read_text_auto_encoding(filepath)
+        with io.StringIO(text_body, newline="") as f:
             reader = csv.DictReader(f)
             if not reader.fieldnames:
                 return [f"[INFO] Empty CSV: {basename}"]
@@ -869,7 +875,7 @@ def _decode_logarchive(dirpath: str, max_lines: int = 10000) -> List[str]:
         try:
             result = subprocess.run(
                 ['log', 'show', '--archive', dirpath, '--style', 'syslog', '--info'],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
             if result.returncode == 0 and result.stdout:
                 for raw in result.stdout.splitlines():
                     raw = raw.strip()
@@ -897,134 +903,136 @@ def _decode_sqlite_rows(filepath: str, max_rows: int = 2000) -> List[str]:
     is_upm_db = "upm" in basename and "event" in basename
 
     try:
-        conn = sqlite3.connect(f"file:{filepath}?mode=ro", uri=True)
-        conn.text_factory = lambda b: b.decode('utf-8', errors='replace')
-        cursor = conn.cursor()
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        tables = [row[0] for row in cursor.fetchall()]
+        import contextlib
+        from .utils import open_sqlite_readonly
+        with contextlib.closing(open_sqlite_readonly(filepath)) as conn:
+            conn.text_factory = lambda b: b.decode('utf-8', errors='replace')
+            cursor = conn.cursor()
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tables = [row[0] for row in cursor.fetchall()]
 
-        # ── UPM Device Events frequency analysis ─────────────────────────
-        if is_upm_db and "EVENTS" in tables:
-            lines.append(f"[SQLITE_ANALYSIS] Analyzing UPM device events database: {os.path.basename(filepath)}")
-            try:
-                # Get total event count
-                cursor.execute("SELECT COUNT(*) FROM EVENTS")
-                total_events = cursor.fetchone()[0]
-                lines.append(f"[SQLITE_ANALYSIS] total_events={total_events}")
+            # ── UPM Device Events frequency analysis ─────────────────────────
+            if is_upm_db and "EVENTS" in tables:
+                lines.append(f"[SQLITE_ANALYSIS] Analyzing UPM device events database: {os.path.basename(filepath)}")
+                try:
+                    # Get total event count
+                    cursor.execute("SELECT COUNT(*) FROM EVENTS")
+                    total_events = cursor.fetchone()[0]
+                    lines.append(f"[SQLITE_ANALYSIS] total_events={total_events}")
 
-                # Get column names
-                cursor.execute("SELECT * FROM EVENTS LIMIT 1")
-                col_names = [desc[0] for desc in cursor.description] if cursor.description else []
+                    # Get column names
+                    cursor.execute("SELECT * FROM EVENTS LIMIT 1")
+                    col_names = [desc[0] for desc in cursor.description] if cursor.description else []
 
-                # Frequency analysis by EVENT_NAME
-                if "EVENT_NAME" in col_names:
-                    cursor.execute(
-                        "SELECT EVENT_NAME, COUNT(*) as cnt FROM EVENTS "
-                        "GROUP BY EVENT_NAME ORDER BY cnt DESC"
-                    )
-                    event_counts = cursor.fetchall()
-
-                    # Load storm thresholds from product config
-                    try:
-                        from .product_config import storm_thresholds as _cfg_storm_thresholds, storm_default_threshold
-                        _STORM_THRESHOLDS = _cfg_storm_thresholds()
-                        _DEFAULT_STORM_THRESHOLD = storm_default_threshold()
-                    except (ImportError, Exception):
-                        _STORM_THRESHOLDS = {}
-                        _DEFAULT_STORM_THRESHOLD = 100
-
-                    for event_name, count in event_counts:
-                        threshold = _STORM_THRESHOLDS.get(event_name, _DEFAULT_STORM_THRESHOLD)
-                        exceeded = count >= threshold
-                        lines.append(
-                            f"[SQLITE_ANALYSIS] event={event_name} count={count} "
-                            f"threshold={threshold} threshold_exceeded={exceeded}"
+                    # Frequency analysis by EVENT_NAME
+                    if "EVENT_NAME" in col_names:
+                        cursor.execute(
+                            "SELECT EVENT_NAME, COUNT(*) as cnt FROM EVENTS "
+                            "GROUP BY EVENT_NAME ORDER BY cnt DESC"
                         )
+                        event_counts = cursor.fetchall()
 
-                    # Time-range analysis for top events (detect bursts)
-                    if "EVENT_TIME" in col_names:
-                        for event_name, count in event_counts[:10]:  # top 10 events
-                            if count < 5:
-                                continue
-                            try:
-                                cursor.execute(
-                                    "SELECT MIN(EVENT_TIME), MAX(EVENT_TIME) FROM EVENTS "
-                                    "WHERE EVENT_NAME = ?", (event_name,)
-                                )
-                                row = cursor.fetchone()
-                                if row and row[0] and row[1]:
-                                    min_time, max_time = row[0], row[1]
-                                    lines.append(
-                                        f"[SQLITE_ANALYSIS] event={event_name} "
-                                        f"first_seen={min_time} last_seen={max_time} count={count}"
-                                    )
-                            except Exception:
-                                pass
+                        # Load storm thresholds from product config
+                        try:
+                            from .product_config import storm_thresholds as _cfg_storm_thresholds, storm_default_threshold
+                            _STORM_THRESHOLDS = _cfg_storm_thresholds()
+                            _DEFAULT_STORM_THRESHOLD = storm_default_threshold()
+                        except (ImportError, Exception):
+                            _STORM_THRESHOLDS = {}
+                            _DEFAULT_STORM_THRESHOLD = 100
 
-                    # Metrics extraction for timeout events
-                    if "ZEVENT_METRICS" in col_names:
-                        for event_name, count in event_counts[:5]:
-                            if "timeout" in event_name.lower() or "fail" in event_name.lower():
+                        for event_name, count in event_counts:
+                            threshold = _STORM_THRESHOLDS.get(event_name, _DEFAULT_STORM_THRESHOLD)
+                            exceeded = count >= threshold
+                            lines.append(
+                                f"[SQLITE_ANALYSIS] event={event_name} count={count} "
+                                f"threshold={threshold} threshold_exceeded={exceeded}"
+                            )
+
+                        # Time-range analysis for top events (detect bursts)
+                        if "EVENT_TIME" in col_names:
+                            for event_name, count in event_counts[:10]:  # top 10 events
+                                if count < 5:
+                                    continue
                                 try:
                                     cursor.execute(
-                                        "SELECT ZEVENT_METRICS FROM EVENTS "
-                                        "WHERE EVENT_NAME = ? AND ZEVENT_METRICS IS NOT NULL "
-                                        "LIMIT 5", (event_name,)
+                                        "SELECT MIN(EVENT_TIME), MAX(EVENT_TIME) FROM EVENTS "
+                                        "WHERE EVENT_NAME = ?", (event_name,)
                                     )
-                                    for mrow in cursor:
-                                        if mrow[0]:
-                                            metrics_str = str(mrow[0])[:300]
-                                            lines.append(
-                                                f"[SQLITE_ANALYSIS] event={event_name} "
-                                                f"metrics={metrics_str}"
-                                            )
+                                    row = cursor.fetchone()
+                                    if row and row[0] and row[1]:
+                                        min_time, max_time = row[0], row[1]
+                                        lines.append(
+                                            f"[SQLITE_ANALYSIS] event={event_name} "
+                                            f"first_seen={min_time} last_seen={max_time} count={count}"
+                                        )
                                 except Exception:
                                     pass
 
-                # Generate synthetic detection lines for pattern matching
-                for event_name, count in event_counts:
-                    threshold = _STORM_THRESHOLDS.get(event_name, _DEFAULT_STORM_THRESHOLD)
-                    if count >= threshold:
-                        lines.append(
-                            f"[SQLITE_ANALYSIS] STORM_DETECTED event={event_name} "
-                            f"count={count} threshold={threshold}"
-                        )
-                    # Also emit individual event names so patterns can match
-                    if count > 0:
-                        lines.append(
-                            f"[SQLITE_ANALYSIS] UPM_EVENT {event_name} total_occurrences={count}"
-                        )
+                        # Metrics extraction for timeout events
+                        if "ZEVENT_METRICS" in col_names:
+                            for event_name, count in event_counts[:5]:
+                                if "timeout" in event_name.lower() or "fail" in event_name.lower():
+                                    try:
+                                        cursor.execute(
+                                            "SELECT ZEVENT_METRICS FROM EVENTS "
+                                            "WHERE EVENT_NAME = ? AND ZEVENT_METRICS IS NOT NULL "
+                                            "LIMIT 5", (event_name,)
+                                        )
+                                        for mrow in cursor:
+                                            if mrow[0]:
+                                                metrics_str = str(mrow[0])[:300]
+                                                lines.append(
+                                                    f"[SQLITE_ANALYSIS] event={event_name} "
+                                                    f"metrics={metrics_str}"
+                                                )
+                                    except Exception:
+                                        pass
 
-            except Exception as e:
-                lines.append(f"[SQLITE_ANALYSIS] Error analyzing EVENTS table: {e}")
+                    # Generate synthetic detection lines for pattern matching
+                    for event_name, count in event_counts:
+                        threshold = _STORM_THRESHOLDS.get(event_name, _DEFAULT_STORM_THRESHOLD)
+                        if count >= threshold:
+                            lines.append(
+                                f"[SQLITE_ANALYSIS] STORM_DETECTED event={event_name} "
+                                f"count={count} threshold={threshold}"
+                            )
+                        # Also emit individual event names so patterns can match
+                        if count > 0:
+                            lines.append(
+                                f"[SQLITE_ANALYSIS] UPM_EVENT {event_name} total_occurrences={count}"
+                            )
 
-        # ── Standard row extraction (for all tables) ─────────────────────
-        rows_left = max_rows
-        for table in tables:
-            if rows_left <= 0:
-                break
-            # For UPM DBs, skip EVENTS table in raw extraction (already analyzed)
-            if is_upm_db and table == "EVENTS":
-                continue
-            try:
-                cursor.execute(f"SELECT * FROM [{table}] LIMIT ?", (rows_left,))
-                col_names = [desc[0] for desc in cursor.description] if cursor.description else []
-                if col_names:
-                    lines.append(f"[Table: {table}] Columns: {', '.join(col_names)}")
-                for row in cursor:
-                    parts = []
-                    for i, val in enumerate(row):
-                        col = col_names[i] if i < len(col_names) else f"col{i}"
-                        if val is not None:
-                            sval = str(val)[:500]
-                            if any(ord(c) < 32 and c not in '\t\n' for c in sval[:50]):
-                                sval = f"<binary {len(str(val))} bytes>"
-                            parts.append(f"{col}={sval}")
-                    lines.append(f"[{table}] {' | '.join(parts)}")
-                    rows_left -= 1
-            except Exception:
-                continue
-        conn.close()
+                except Exception as e:
+                    lines.append(f"[SQLITE_ANALYSIS] Error analyzing EVENTS table: {e}")
+
+            # ── Standard row extraction (for all tables) ─────────────────────
+            rows_left = max_rows
+            for table in tables:
+                if rows_left <= 0:
+                    break
+                # For UPM DBs, skip EVENTS table in raw extraction (already analyzed)
+                if is_upm_db and table == "EVENTS":
+                    continue
+                try:
+                    safe_table = '"' + str(table).replace('"', '""') + '"'
+                    cursor.execute(f"SELECT * FROM {safe_table} LIMIT ?", (rows_left,))
+                    col_names = [desc[0] for desc in cursor.description] if cursor.description else []
+                    if col_names:
+                        lines.append(f"[Table: {table}] Columns: {', '.join(col_names)}")
+                    for row in cursor:
+                        parts = []
+                        for i, val in enumerate(row):
+                            col = col_names[i] if i < len(col_names) else f"col{i}"
+                            if val is not None:
+                                sval = str(val)[:500]
+                                if any(ord(c) < 32 and c not in '\t\n' for c in sval[:50]):
+                                    sval = f"<binary {len(str(val))} bytes>"
+                                parts.append(f"{col}={sval}")
+                        lines.append(f"[{table}] {' | '.join(parts)}")
+                        rows_left -= 1
+                except Exception:
+                    continue
     except Exception as e:
         lines.append(f"[INFO] Could not read database {os.path.basename(filepath)}: {e}")
     return lines
@@ -1042,7 +1050,9 @@ def _decompress_log_zip(filepath: str, include_debug: bool = False) -> List[str]
     cuts peak RSS during the collection phase by tens of MB per file.
     """
     import io
+    _MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024  # 512 MiB cap per rotated log zip
     lines: List[str] = []
+    bytes_read = 0
     try:
         import zipfile
         with zipfile.ZipFile(filepath, "r") as zf:
@@ -1059,6 +1069,13 @@ def _decompress_log_zip(filepath: str, include_debug: bool = False) -> List[str]
                             newline=None,  # universal newlines
                         )
                         for line in text_stream:
+                            bytes_read += len(line)
+                            if bytes_read > _MAX_DECOMPRESSED_BYTES:
+                                lines.append(
+                                    f"[INFO] Truncated {os.path.basename(filepath)} "
+                                    f"at {_MAX_DECOMPRESSED_BYTES // (1024 * 1024)} MB decompressed limit"
+                                )
+                                return lines
                             line = line.rstrip()
                             if not line:
                                 continue

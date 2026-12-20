@@ -300,8 +300,8 @@
       - zdxcloud\.net.*timeout
       - zdxcloud.*dns.*resolv
       - zdxcloud.*NXDOMAIN
-      - ZDX.*dns.*fail
-      - DNS Time.*\d{5,}ms
+      - \bZDX\b[^\n]{0,60}?DNS\s+resolution\s+(?:failed|failure|error)
+      - (?:ZDX|zdxcloud\.net)[^\n]{0,80}?DNS\s+Time[:=\s]+\d{5,}\s*ms
       sources:
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
@@ -314,27 +314,45 @@
   name: ZDX Policy 429 Rate Limiting
   severity: CRITICAL
   category: ZIA
-  description: 'ZDX policy endpoint is returning HTTP 429 (Too Many Requests). This creates a feedback loop: tunnel disconnects trigger ZDX policy retries, which hit the rate limit, making ZDX unavailable
-    for all users sharing the rate-limit bucket.'
+  description: |
+    ZDX policy endpoint is returning HTTP 429 (Too Many Requests). This creates a feedback loop: tunnel disconnects trigger ZDX policy retries, which hit the rate limit, making ZDX unavailable for all users sharing the rate-limit bucket.
+
+    Confirmed signature in UPMServiceController log:
+      ERR ZTCM: createTPGSession: policy download failed with host = smres.zdxcloud.net, Returned code:429
+      ERR ZTCM: createTPGSession: metrics upload failed with host = smres.zdxcloud.net. Returned code:429
+
+    The 429 may also surface in the UPM device-events DB as zdx_upload_failure events with ZEVENT_METRICS containing "eCode":"429","reason":"Too Many Requests".
+  # v3.7.24: added UPMServiceController log source — that's where the actual
+  # ZTCM `Returned code:429` lines live. Sift was only reading ZSATunnel
+  # logs, so it missed 464 of these on the reference bundle 2026-05-26.
   log_sources:
   - ZSATunnel.*\.log
   - ZscalerTunnel.*\.log
+  - com\.zscaler\.UPMServiceController.*\.log
+  - com\.zscaler\.UPMServiceController.*_log\.zip
   detect:
     match:
       any_of:
       - (?:status|code|response|http).*429.*(?:rate|throttle|too[ -]?many)
       - zdx.*(?:policy|endpoint).*(?:429|rate[ -]?limit|throttl)
-      - HTTP/[0-9.]+ 429\b
+      - (?:zdx|zdxcloud|ZTCM)[^\n]{0,100}?HTTP/[0-9.]+\s+429\b
       - rate[ -]?limited.*(?:zdx|policy)
       - zdx.*policy.*(?:fail|denied|rejected)
-      - zdx.*throttl
+      - \bzdx(?:cloud)?\b[^\n]{0,60}?(?:throttl(?:ed|ing)|rate[ -]?limit)
+      # ZTCM-layer 429 signature (UPMServiceController log)
+      - 'ERR\s+ZTCM:.*Returned code:429'
+      - 'zdx_upload_failure.*"eCode":\s*"?429'
+      - 'zdx_policy_download_failure.*"eCode":\s*"?429'
       sources:
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
+      - com\.zscaler\.UPMServiceController.*\.log
+      - com\.zscaler\.UPMServiceController.*_log\.zip
   fixes:
   - Fix the root cause of tunnel instability first (PAC-001, AnyConnect conflicts) to reduce retry storms.
   - Contact Zscaler support to increase the ZDX rate-limit bucket for your tenant if the rate limit persists after root cause fixes.
   - Monitor ZDX event counts in ZDeviceEvents logs — should drop significantly once tunnel is stable.
+  - 'If the 429s appear only in ZTCM lines with host = smres.zdxcloud.net, it''s the metrics/policy uploader being throttled — affects ZDX dashboard visibility for this device but not user-facing connectivity.'
 - id: ZIA-001
   name: ZIA SSL Inspection Certificate Error
   severity: HIGH
@@ -346,11 +364,11 @@
   detect:
     match:
       any_of:
-      - ssl.*inspect.*fail
+      - SSL\s+inspection[^\n]{0,60}?(?:failed|failure|error)
       - certificate.*untrusted.*zscaler
       - zscaler.*root.*ca.*not.*trusted
       - tls.*intercept.*fail
-      - ssl.*bump.*fail
+      - SSL\s+bump[^\n]{0,60}?(?:failed|failure|error|certificate)
       - certificate.*verify.*fail.*zscaler
       sources:
       - ZSATunnel.*\.log
@@ -402,11 +420,12 @@
     match:
       any_of:
       - SERVER_DOWN_ERROR
+      - zcc_zia_state_flap_down
       - ZIA.*state.*transition
-      - ZIA.*flap
+      - \bZIA\b[^\n]{0,60}?(?:state|tunnel|connection)\s+flap(?:ping|ped)?
       - ZIA.*status.*change.*rapid
-      - ZPHM.*unhealthy
-      - ZPHM.*probe.*fail
+      - \bZPHM\b[^\n]{0,80}?(?:gateway|proxy|SME|probe|state)[^\n]{0,40}?unhealthy
+      - \bZPHM\b[^\n]{0,80}?probe[^\n]{0,40}?(?:failed|failure|error|timeout)
       - gateway.*health.*fail
       - ZIA state changed.*From:CONNECTED.*To:CONNECTING
       - ZIA state changed.*From:CONNECTED.*To:SERVER_DOWN
@@ -507,13 +526,13 @@
   detect:
     match:
       any_of:
-      - policy.*deny
+      - \bZIA\b[^\n]{0,60}?policy[^\n]{0,40}?(?:deny|denied)
       - access.*denied.*policy
-      - url.*blocked
+      - (?:ZIA|Zscaler)[^\n]{0,60}?URL[^\n]{0,40}?blocked
       - blocked.*by.*policy
-      - action.*block
+      - (?:ZIA|policy)[^\n]{0,60}?action\s*[:=]\s*block(?:ed)?
       - policy.*rule.*match.*deny
-      - http.*403.*zscaler
+      - HTTP/[0-9.]+\s+403\b[^\n]{0,80}?zscaler
       sources:
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
@@ -687,64 +706,154 @@
   name: ZDX Metrics Upload Failure (ZTCM)
   severity: MEDIUM
   category: ZDX
-  description: The Zscaler Tunnel Connection Manager (ZTCM) failed to upload ZDX metrics data to the Transparent Proxy Gateway (TPG) host. This commonly manifests as timeout errors (code -4) when the ZDX
-    metrics endpoint is unreachable. High volumes indicate the device cannot report digital experience data back to the ZDX cloud, impacting fleet visibility in the ZDX dashboard.
+  description: |
+    The Zscaler Tunnel Connection Manager (ZTCM) failed to upload ZDX metrics data to the Transparent Proxy Gateway (TPG) host. This commonly manifests as timeout errors (code -4) when the ZDX metrics endpoint is unreachable. High volumes indicate the device cannot report digital experience data back to the ZDX cloud, impacting fleet visibility in the ZDX dashboard.
+
+    Confirmed signature (UPMServiceController log):
+      ERR ZTCM: createTPGSession: metrics upload failed with host = smres.zdxcloud.net. Returned code:-4
+
+    Return-code dictionary observed in the field (the reference bundle 2026-05-26): 429 (rate-limited — covered by ZDX-002), -12 (client-side internal error), -4 (response was the proxy CONNECT-200 line, not metrics data — proxy handshake confusion), -2 (connection failure), 500/504 (server errors), 200/204 (counterintuitive — server returned but body wasn't metrics-shaped). Volume on the reference bundle: 560 ZTCM errors total, 200 metrics-upload-fail.
+  # v3.7.24: added UPMServiceController log source — Sift was only checking
+  # ZSATunnel logs, but ZTCM errors live in com.zscaler.UPMServiceController_*.log.
+  # Missed 560 events on the reference bundle 2026-05-26.
   log_sources:
   - ZSATunnel.*\.log
   - ZscalerTunnel.*\.log
+  - com\.zscaler\.UPMServiceController.*\.log
+  - com\.zscaler\.UPMServiceController.*_log\.zip
   detect:
-    match:
-      any_of:
-      - ZTCM.*uploadDataToHost.*failed
-      - ZTCM.*createTPGSession.*(?:failed|error)
-      - ZTCM.*metrics upload failed
-      sources:
-      - ZSATunnel.*\.log
-      - ZscalerTunnel.*\.log
+    burst:
+      match:
+        any_of:
+        - ZTCM.*uploadDataToHost.*failed
+        - 'ZTCM:\s*createTPGSession:.*(?:failed|error)'
+        - 'ZTCM:.*metrics upload failed'
+        - 'ZTCM:.*Returned code:-?(?:2|4|12|500|504)\b'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+        - com\.zscaler\.UPMServiceController.*\.log
+        - com\.zscaler\.UPMServiceController.*_log\.zip
+      window: 1h
+      threshold: 50
   fixes:
   - Verify the TPG host IP is reachable — timeouts indicate network path issues to the ZDX metrics endpoint.
   - Check if tunnel is established and forwarding traffic (ZTCM metrics use the Zscaler tunnel).
   - If correlated with DISC-001 or NET-024, resolve the connectivity/IPC issue first.
+  - 'If most return codes are -4 and the response string is `HTTP/1.1 200 Connection Established Proxy-Agent: Zscaler/6.2`, this is a proxy CONNECT-response leaking past the session boundary — file a TAC case with the response-string evidence.'
+  - 'If the 429 share is dominant, this is rate-limiting (see ZDX-002).'
 - id: ZDX-008
   name: UPM Policy Download Failure
   severity: HIGH
   category: ZDX
-  description: The Zscaler Unified Policy Manager (UPM) failed to download or refresh its policy configuration. Common causes include HTTP 429 rate-limiting from the cloud, connectivity drops, and authentication
-    failures. Without a current policy, ZDX probes may use stale configurations or fail to start new monitoring apps.
+  description: |
+    The Zscaler Unified Policy Manager (UPM) failed to download or refresh its policy configuration. Common causes include HTTP 429 rate-limiting from the cloud, connectivity drops, and authentication failures. Without a current policy, ZDX probes may use stale configurations or fail to start new monitoring apps.
+
+    Confirmed signature (UPMServiceController log + UPM device-events DB):
+      ERR ZTCM: createTPGSession: policy download failed with host = smres.zdxcloud.net, Returned code:429
+      ERR ZTCM: createTPGSession: policy download failed with host = smres.zdxcloud.net, Returned code:-2
+
+    In the UPM device-events DB the same condition surfaces as zdx_policy_download_failure events with ZEVENT_METRICS containing "eCode":"-2" (transport failure) or "eCode":"429" (rate-limited). Volume on the reference bundle 2026-05-26: 739 events.
+  # v3.7.24: added ZTCM-specific patterns + UPMServiceController log source.
+  # Sift was only catching ZPD-pattern lines in ZSATunnel logs; missed 739
+  # events on the reference bundle.
   log_sources:
   - ZSATunnel.*\.log
   - ZscalerTunnel.*\.log
+  - com\.zscaler\.UPMServiceController.*\.log
+  - com\.zscaler\.UPMServiceController.*_log\.zip
   detect:
-    match:
-      any_of:
-      - ZPD.*Failed to download.*policy
-      - downloadPolicy.*failed
-      - UPM policy.*(?:fail|error|expired)
-      sources:
-      - ZSATunnel.*\.log
-      - ZscalerTunnel.*\.log
+    burst:
+      match:
+        any_of:
+        - ZPD.*Failed to download.*policy
+        - downloadPolicy.*failed
+        - UPM policy.*(?:fail|error|expired)
+        - 'ZTCM:\s*createTPGSession:.*policy download failed'
+        - 'zdx_policy_download_failure\s+sent successfully'
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+        - com\.zscaler\.UPMServiceController.*\.log
+        - com\.zscaler\.UPMServiceController.*_log\.zip
+      window: 24h
+      threshold: 50
   fixes:
   - If HTTP 429, the device is being rate-limited — wait and retry, or check if ZCC is in a restart loop.
   - Verify authentication is valid (check AUTH-001) — expired tokens prevent policy download.
   - Check connectivity to the Zscaler cloud (DISC-001, NET-024) — policy download requires tunnel access.
+  - 'If `Returned code:-2` dominates, this is a connection-level failure to smres.zdxcloud.net — DNS or routing issue, not policy/auth.'
+- id: ZDX-009
+  name: UPM RUM Module Disabled (PV Mismatch)
+  severity: MEDIUM
+  category: ZDX
+  platforms:
+  - macos
+  - windows
+  description: |
+    The UPM Real User Monitoring (RUM) module is repeatedly disabling itself
+    with a `soft pv mismatch` reason. PV = private value (the versioned
+    identifier UPM uses to negotiate config compatibility with the backend).
+    When the device's PV doesn't match what the backend expects, RUM disables
+    its data collection and retries on the next cycle. Each disable is a
+    discrete state transition.
+
+    Operational impact: RUM telemetry is what feeds ZDX endpoint-experience
+    dashboards (page-load times, app-load times, end-user friction signals).
+    When RUM is disabled, the ZDX dashboard has no telemetry from this device
+    — silent observability loss, not user-facing connectivity.
+
+    Confirmed on the reference bundle (2026-05-26): 100 disable events in the
+    UPM device-events DB.
+  log_sources:
+  - com\.zscaler\.UPMServiceController.*\.log
+  - com\.zscaler\.UPMServiceController.*_log\.zip
+  - upm_device_events\.db
+  detect:
+    burst:
+      match:
+        any_of:
+        - 'ZSAUpm.*ZCC event:\s*upm_rum_disabled_soft_pv_mismatch'
+        - 'upm_rum_disabled_soft_pv_mismatch\s+sent successfully to events DB'
+        - 'RUM.*disabled.*(?:pv|private value).*mismatch'
+        sources:
+        - com\.zscaler\.UPMServiceController.*\.log
+        - com\.zscaler\.UPMServiceController.*_log\.zip
+      window: 24h
+      threshold: 5
+  fixes:
+  - 'Check ZCC and ZDX backend versions — a sustained PV mismatch suggests the client is on an old build that the backend no longer accepts for RUM data.'
+  - 'Verify ZCC is at the latest published build for the tenant. The PV is negotiated via the ZDX policy download path; if ZDX-008 is also firing, fix that first.'
+  - 'No user-facing impact — this is observability-only. ZDX dashboards for this device will be missing RUM signals while the disable persists.'
 - id: ZIA-008
   name: ZPHM Ephemeral Port Exhaustion
   severity: HIGH
   category: ZIA
   description: |
     The Zscaler Proxy Health Monitor (ZPHM) is unable to bind to a source port when probing ZEN gateways — all ephemeral ports in the OS-assigned range are consumed. This is a secondary indicator of a proxy connection storm (see NET-026): when a client application floods the ZSA local proxy with connection attempts to an unreachable destination (e.g., a container VM IP in 172.16.0.0/12), each stuck connection holds a source port for its full 75-second timeout. At ~23 new connections/minute this saturates the ~29-socket concurrent-stuck ceiling and begins consuming all available ports. ZPHM can no longer probe ZEN health, so the ZEN list goes stale — the client may connect to a degraded or geographically suboptimal enforcement node. Prolonged port exhaustion will eventually prevent new user traffic from being proxied.
+  # v3.7.24: switched from per-line `detect.match` to `detect.burst` so a
+  # single port-exhaustion EPISODE produces one finding, not 2,847 (the
+  # raw count observed on the reference bundle 2026-05-26 was a single underlying
+  # condition reported once per ~30s ZPHM probe — see
+  # feedback_detection_precision: real transitions, not steady-state polls).
+  # Threshold tuned to 20 events in 5 min — port exhaustion drives ~10
+  # failed probes/min, so 20-in-5min is a sustained-state floor that
+  # excludes incidental single failures.
   log_sources:
   - ZSATunnel.*\.log
   - ZscalerTunnel.*\.log
   detect:
-    match:
-      any_of:
-      - ZPHM.*Source port not available
-      - Source port not available
-      - ZPHM.*(?:bind|socket).*(?:fail|error|unavailable)
-      sources:
-      - ZSATunnel.*\.log
-      - ZscalerTunnel.*\.log
+    burst:
+      match:
+        any_of:
+        - ZPHM.*Source port not available
+        - Source port not available
+        - ZPHM.*(?:bind|socket).*(?:fail|error|unavailable)
+        sources:
+        - ZSATunnel.*\.log
+        - ZscalerTunnel.*\.log
+      window: 5m
+      threshold: 20
   fixes:
   - Identify the storm source driving port exhaustion — run `netstat -an | grep SYN_SENT` and look for repeated stuck connections to the same destination IP:port. Cross-reference with NET-026 (Proxy CONNECT
     Storm to Container/VM Private IP).
@@ -843,6 +952,7 @@
   name: Aggressive ZIA Forwarding-Profile Timeouts (Pre-Storm Risk)
   severity: MEDIUM
   category: Configuration
+  ignore_skip_substrings: true
   platforms:
   - macos
   - windows
@@ -960,7 +1070,7 @@
 
     Distinct from ZIA-011 (DTLS latency spike): ZIA-011 measures keepalive round-trip; ZIA-013 measures whether the echo probe can connect at all. They can occur together (path is both slow *and* dropping packets) or separately (echo broken with healthy keepalive = control path issue specific to echo server, e.g. firewall rule).
 
-    Confirmed across multiple field bundles (357 failures over 24 h in one capture, 155 over 1.5 h in another).
+    Confirmed across two bundles from one user (357 failures over 24 h in bundle 2, 155 over 1.5 h in bundle 4).
 
     '
   wide_context: true
@@ -992,7 +1102,7 @@
   - windows
   description: 'ZCC''s Private Health Monitor logged `WAR ZPHM Bad health using ping` repeatedly. ZPHM uses ICMP/echo probes to verify the path to ZPA brokers and SMEs. Sustained "bad health" results in broker re-rotation, SME failover, and ultimately a SERVER_DOWN_ERROR if no path passes.
 
-    Detection: burst of 5+ in 5 min. Observed across multiple field bundles — typically clusters during the worst latency / SERVER_DOWN windows.
+    Detection: burst of 5+ in 5 min. Observed across two bundles from one user — typically clusters during the worst latency / SERVER_DOWN windows.
 
     '
   wide_context: true
@@ -1024,7 +1134,7 @@
 
     Direct user-visible effect: packets that should go through Z-Tunnel get dropped at the kernel level. The user sees random connection failures, timeouts, "DNS not responding" — without any clear indication ZCC is the cause. Sustained (1000+ events) means a substantial fraction of traffic is being silently dropped.
 
-    Observed in a Windows 11 field bundle: 3,152 events across 23 hours.
+    Observed in a Windows 11 bundle: 3,152 events across 23 hours.
 
     '
   wide_context: true
@@ -1057,7 +1167,7 @@
   - windows
   description: 'ZCC logged `Changing ZIA state from: SERVER_DOWN_ERROR to SERVER_DOWN_ERROR` 50 or more times in a 30-minute window. The state machine is re-entering the same broken state without progress — this is *wedged*, distinct from ZIA-003 (rapid flapping between ON and SERVER_DOWN_ERROR).
 
-    User-visible effect: ZIA is broken but ZCC doesn''t recover on its own. The longer the wedge persists, the more critical it is. Observed in a Windows field bundle: 847 same-to-same transitions over 11 hours overnight (02:18 → 13:24) — half a work day of broken ZIA.
+    User-visible effect: ZIA is broken but ZCC doesn''t recover on its own. The longer the wedge persists, the more critical it is. Observed in a Windows bundle: 847 same-to-same transitions over 11 hours overnight (02:18 → 13:24) — half a work day of broken ZIA.
 
     Sift today flags this under ZIA-003 ("flapping") which is misleading — the user thinks ZCC was recovering between flaps when it never actually recovered.
 
@@ -1095,7 +1205,7 @@
 
     Common offenders: a local web server (Apache `httpd`, nginx, Caddy) bound to `0.0.0.0:80`, a Docker container with port 80 mapped to the host, a developer Node/React/Python dev server on 80, or another security agent installing its own listener on 80. Whatever it is, it accepted the connection ZCC was expecting to make to itself.
 
-    Confirmed in a field bundle: 165 conflict events on 2026-04-29 → 168 ZFHM Bad Health events → 11k+ "Dropping packet with result code: -4". Real cascading impact: ZIA is healthy on the wire but ZCC flags it as down.
+    Confirmed in one bundle: 165 conflict events on 2026-04-29 → 168 ZFHM Bad Health events → 11k+ "Dropping packet with result code: -4". Real cascading impact: ZIA is healthy on the wire but ZCC flags it as down.
 
     '
   wide_context: true

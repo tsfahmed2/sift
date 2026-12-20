@@ -111,7 +111,7 @@ def parse_profile_exclusions(filepath):
     """
     excluded = set()
     try:
-        with open(filepath, "r", errors="replace") as f:
+        with open(filepath, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
     except Exception as e:
         print(f"  [ERROR] Could not read profile: {filepath}: {e}", file=sys.stderr)
@@ -270,7 +270,7 @@ def read_file_lines(filepath):
     ext = os.path.splitext(filepath)[1].lower()
     try:
         if ext == ".gz":
-            with gzip.open(filepath, "rt", errors="replace") as f:
+            with gzip.open(filepath, "rt", encoding="utf-8", errors="replace") as f:
                 return f.readlines()
         elif ext == ".zip":
             lines = []
@@ -305,7 +305,7 @@ def read_file_lines(filepath):
                         pass
             return lines
         else:
-            with open(filepath, "r", errors="replace") as f:
+            with open(filepath, "r", encoding="utf-8", errors="replace") as f:
                 return f.readlines()
     except Exception as e:
         print(f"  [WARN] Could not read {filepath}: {e}", file=sys.stderr)
@@ -630,7 +630,7 @@ def main():
 
     # ── CSV output ────────────────────────────────────────────────────
     if args.csv_output:
-        with open(args.csv_output, "w", newline="") as f:
+        with open(args.csv_output, "w", encoding="utf-8", newline="") as f:
             writer = csv.writer(f)
             header = ["Type", "Value", "Subnet", "Zscaler_Owned", "Source_Files"]
             if excluded_networks:

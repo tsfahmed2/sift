@@ -1,6 +1,6 @@
 # Detection Authoring Guide
 
-*Last refreshed: 2026-05-13 — reflects manifest v2.9 / 221 detections / 344 cause-effect pairs.*
+*Last refreshed: 2026-12-20 — reflects manifest v3.1.2 / 286 detections / 482 cause-effect pairs.*
 
 This guide is for the person who has just opened a Sift report, spotted a
 real-world failure pattern not yet covered, and wants to add it. It walks
@@ -39,7 +39,7 @@ that from happening.
 
 Sift originally had two parallel detection paths — a legacy regex
 scanner driven by a top-level `patterns:` field, and a newer DSL engine
-driven by a `detect:` block. **The migration is complete.** All 221
+driven by a `detect:` block. **The migration is complete.** All 286
 current detections use only the DSL. Never reintroduce top-level
 `patterns:` in a new YAML — the engine's CLI validator now requires a
 `detect:` block on every detection.
@@ -79,15 +79,19 @@ fires exactly once, when the resolution window closes without recovery.
     - ZSATunnel.*\.log
   detect:
     unresolved:
-      trigger:
-        any_of:
-          - 'ZIA state changed.*To:RECONNECTING'
-      recovery:
-        any_of:
-          - 'ZIA state changed.*To:CONNECTED'
-      window_seconds: 120          # if CONNECTED not seen within 2 min → finding
-      sources:
-        - ZSATunnel.*\.log
+      condition:
+        match:
+          any_of:
+            - 'ZIA state changed.*To:RECONNECTING'
+          sources:
+            - ZSATunnel.*\.log
+      resolved_by:
+        match:
+          any_of:
+            - 'ZIA state changed.*To:CONNECTED'
+          sources:
+            - ZSATunnel.*\.log
+      resolved_within: 120s          # if CONNECTED not seen within 2 min → finding
   fixes:
     - 'IMMEDIATE: Check whether ZSATunnel.log shows a final "To:CONNECTED"
       entry after the trigger. If it does not, the tunnel stalled.'

@@ -75,11 +75,15 @@ class ConfigSnapshot:
 # ── Snapshot extraction ─────────────────────────────────────────────────────
 
 def _snapshot_bundle(bundle_path: str, work_dir: str,
-                     log: Callable[[str], None]) -> ConfigSnapshot:
+                     log: Callable[[str], None],
+                     *,
+                     redact: bool = False) -> ConfigSnapshot:
     """Run only the collector + enterprise auto-detect (no detection scan)
     so the snapshot is much cheaper than a full analysis run."""
     label = _label_for(bundle_path)
     snap = ConfigSnapshot(label=label, source_path=bundle_path)
+    collector: Optional[LogCollector] = None
+    sysinfo = None
     try:
         log_dir = _resolve_log_dir(bundle_path, work_dir)
         log(f"  [{label}] collecting logs from {log_dir}")
@@ -102,13 +106,9 @@ def _snapshot_bundle(bundle_path: str, work_dir: str,
             raise RuntimeError(f"No log directory inside {log_dir!r}")
         collector.collect_file_logs()
         all_lines = list(collector.lines) + list(collector.unified_lines)
-        # text-only view for the auto-detect helpers
         text_lines = [t[1] if isinstance(t, tuple) else t for t in all_lines]
         log(f"  [{label}] {len(text_lines)} log line(s); auto-detecting config")
 
-        # Use a fresh EnterpriseConfig per bundle so cross-bundle bleed
-        # isn't a risk. The module-level get_enterprise_config() returns a
-        # shared singleton — we mutate a fresh local instance instead.
         ent = EnterpriseConfig()
         if text_lines:
             cloud = auto_detect_cloud_instance(text_lines)
@@ -132,6 +132,16 @@ def _snapshot_bundle(bundle_path: str, work_dir: str,
             fwd = auto_extract_forwarding_profiles(text_lines)
             if fwd:
                 ent.forwarding_profiles = fwd
+
+        if redact:
+            from .redaction import Redactor
+            red = Redactor()
+            red.redact_run(sysinfo=sysinfo, collector=collector, enterprise_config=ent)
+            if sysinfo is not None:
+                snap.hostname = getattr(sysinfo, "hostname", "") or ""
+            elif snap.hostname:
+                snap.hostname = red.redact_text(snap.hostname)
+            snap.label = red.redact_text(snap.label)
 
         # Copy into snapshot, sorting list fields for stable diffs.
         snap.zscaler_cloud   = ent.zscaler_cloud
@@ -163,6 +173,9 @@ def _snapshot_bundle(bundle_path: str, work_dir: str,
     except Exception as exc:
         snap.error = str(exc)
         log(f"  [{label}] ERROR: {exc}")
+    finally:
+        if collector is not None:
+            collector.cleanup()
     return snap
 
 
@@ -315,14 +328,16 @@ def write_config_diff_report(
     bundle_a: str, bundle_b: str, output_path: str,
     log: Optional[Callable[[str], None]] = None,
     title: str = "Configuration Diff",
+    *,
+    redact: bool = False,
 ) -> Tuple[ConfigSnapshot, ConfigSnapshot]:
     log = log or (lambda m: None)
     work_root = tempfile.mkdtemp(prefix="zsa_config_diff_")
     try:
         log(f"[1/2] snapshotting {bundle_a}")
-        a = _snapshot_bundle(bundle_a, work_root, log)
+        a = _snapshot_bundle(bundle_a, work_root, log, redact=redact)
         log(f"[2/2] snapshotting {bundle_b}")
-        b = _snapshot_bundle(bundle_b, work_root, log)
+        b = _snapshot_bundle(bundle_b, work_root, log, redact=redact)
         html = render_config_diff_html(a, b, title=title)
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as fh:

@@ -390,40 +390,58 @@ def _minimal_x509_walk(der: bytes) -> Tuple[str, str, str, str]:
 
 def decode_gzip(raw: bytes) -> DecodeResult:
     try:
-        data = gzip.decompress(raw)
-    except OSError as e:
+        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        data = decomp.decompress(raw, _MAX_DECODE_INPUT + 1)
+        over_cap = bool(decomp.unconsumed_tail) or len(data) > _MAX_DECODE_INPUT
+        if not over_cap:
+            tail = decomp.flush(_MAX_DECODE_INPUT + 1 - len(data))
+            data += tail
+            over_cap = len(data) > _MAX_DECODE_INPUT
+        if over_cap:
+            data = data[:_MAX_DECODE_INPUT]
+    except (OSError, zlib.error) as e:
         return DecodeResult(encoding="gzip", ok=False,
                             note=f"Not valid gzip: {e}")
+    cap_suffix = " (capped at 1 MiB)" if over_cap else ""
     try:
         text = data.decode("utf-8")
         if _looks_printable(text):
             body, trunc = _truncate(text)
             return DecodeResult(encoding="gzip", ok=True, decoded=body,
-                                note=f"Inflated to UTF-8 ({len(data)} bytes).",
-                                raw_truncated_at=trunc)
+                                note=f"Inflated to UTF-8 ({len(data)} bytes{cap_suffix}).",
+                                raw_truncated_at=trunc or (_MAX_DECODE_INPUT if over_cap else 0))
     except UnicodeDecodeError:
         pass
     return DecodeResult(encoding="gzip", ok=True, decoded=_binary_summary(data),
-                        note=f"Inflated to binary ({len(data)} bytes).")
+                        note=f"Inflated to binary ({len(data)} bytes{cap_suffix}).")
 
 
 def decode_zlib(raw: bytes) -> DecodeResult:
     try:
-        data = zlib.decompress(raw)
+        decomp = zlib.decompressobj()
+        data = decomp.decompress(raw, _MAX_DECODE_INPUT + 1)
+        over_cap = bool(decomp.unconsumed_tail) or len(data) > _MAX_DECODE_INPUT
+        if not over_cap:
+            tail = decomp.flush(_MAX_DECODE_INPUT + 1 - len(data))
+            data += tail
+            over_cap = len(data) > _MAX_DECODE_INPUT
+        if over_cap:
+            data = data[:_MAX_DECODE_INPUT]
     except zlib.error as e:
         return DecodeResult(encoding="zlib", ok=False,
                             note=f"Not valid zlib: {e}")
+    cap_suffix = " (capped at 1 MiB)" if over_cap else ""
     try:
         text = data.decode("utf-8")
         if _looks_printable(text):
             body, trunc = _truncate(text)
             return DecodeResult(encoding="zlib", ok=True, decoded=body,
-                                note=f"Inflated to UTF-8 ({len(data)} bytes).",
-                                raw_truncated_at=trunc)
+                                note=f"Inflated to UTF-8 ({len(data)} bytes{cap_suffix}).",
+                                raw_truncated_at=trunc or (_MAX_DECODE_INPUT if over_cap else 0))
     except UnicodeDecodeError:
         pass
     return DecodeResult(encoding="zlib", ok=True, decoded=_binary_summary(data),
-                        note=f"Inflated to binary ({len(data)} bytes).")
+                        note=f"Inflated to binary ({len(data)} bytes{cap_suffix}).")
 
 
 # ──────────────────────────────────────────────────────────────────────────────

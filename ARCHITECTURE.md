@@ -171,6 +171,52 @@ to pull surrounding context for a finding's matches; the report uses
 it both for inline evidence panels and the lazy-loaded "Browse
 evidence" side panel.
 
+### 2.4a Clock and power state — `power_model.py`
+
+Runs between detection and correlation. It answers two questions the
+rest of the pipeline cannot:
+
+1. **Which clock are the client logs written in?** The logs label every
+   line with the device's UTC offset, but the time in front of the label
+   may be UTC. `calibrate` checks sleep/wake notifications in the logs
+   against the same events in the client's event database (Unix epochs)
+   and reports `utc`, `local`, or `unverified`. Nothing is assumed, and
+   no timestamp is shifted.
+2. **When was the machine asleep?** `PowerTimeline` holds the suspend
+   intervals (sleep notification → wake notification, or a line that
+   proves the machine was up) and the wake windows inside them.
+   `annotate_findings` sets `power_context` on each finding (timed hits
+   per power state) and `sleep_time` when at least 90% of them fall in a
+   suspend or the 10 s after it.
+
+All product strings (log names, notification lines, database schema) are
+in `power_state:` in `product.yaml`. The report gets a "Clock and power
+state" section; the JSON gets `power_model`, and `sleep_time` /
+`power_context` per finding.
+
+### 2.4b Model connection — `assistant_tools.py`, `llm.py`, `mcp_server.py`
+
+A language model can read a run in two ways. Both use the same read-only
+tools, defined once in `assistant_tools.py` (`Workspace`): `get_summary`,
+`list_findings`, `get_finding`, and, when log access is allowed,
+`list_sources` and `search_logs`.
+
+- **Sift calls a model** (`llm.py`, `--llm-analyze`). Two wire formats:
+  `anthropic` (Messages API) and `openai` (chat completions, which local
+  and most other servers also speak). The model calls the tools until it
+  answers; the answer is written as `<report>_llm.md`. `--llm-send`
+  decides what it may read: `findings` (default, no log lines) or `logs`.
+- **A model client drives Sift** (`mcp_server.py`, MCP over stdio). Adds
+  `analyze_bundle` and `load_report`. `--no-logs` withholds log lines.
+
+Nothing is sent to a model unless one of these is started. Log text is
+untrusted: the tools cannot write or execute, and the system prompt tells
+the model to treat log content as data.
+
+Another product is selected with `--product-dir DIR` (or
+`SIFT_PRODUCT_DIR`): DIR holds that product's `product.yaml` and
+`detections/`.
+
 ### 2.5 Correlation layer — `analysis.py::RootCauseCorrelator`
 
 Given a list of `Finding` objects, builds a directed graph where
@@ -181,6 +227,7 @@ correlator:
 1. Marks findings whose **all** incoming edges have firing causes as **secondary** (effect of something else).
 2. Marks findings with no firing causes as **root_cause** candidates.
 3. CRITICAL-severity findings are always promoted to root-cause status regardless of edges.
+4. Findings tagged `sleep_time` by the power model (§2.4a) go to their own `sleep_time` list. They are neither root causes nor promoted.
 
 Output is two sets: `root_causes` and `secondary_ids`, both passed to
 the renderer for the **Investigations** section. The graph is acyclic
@@ -300,6 +347,10 @@ pipeline:
    ├── trace findings bridged from deep_analysis.py
    └── output: Finding objects with hits + matched_lines + enrich data
 
+5b. power_model.build + annotate_findings              (power_model.py)
+   ├── client-log clock checked against the event database
+   └── findings tagged sleep_time when their hits fall in a suspend
+
 6. RootCauseCorrelator                                  (analysis.py)
    ├── 280+ cause-effect edges loaded
    ├── findings classified into root_causes + secondary_ids
@@ -342,6 +393,7 @@ startup and cached via `product_config.py`. Defines:
 - Traffic identification keywords
 - `skip_substrings` — substrings that exclude lines from detection scanning (forwarding-profile JSON dumps, "Printing sanitized config:", etc.)
 - `limits` — `max_lines_per_source` for the per-source-line-index deque cap
+- `power_state` — client log names, sleep/wake notification lines, lines that prove the machine was up, and the event-database schema used by `power_model.py`
 
 ### `categories.yaml`
 
@@ -449,7 +501,7 @@ The GUI exposes the same flag via the "Memory/perf trace" checkbox
 (see §5 — instruments both processes).
 
 The periodic and RSS-jump tracemalloc snapshots were added 2026-04-29
-after a field user investigation showed the GUI's tracer was only
+after an investigation showed the GUI's tracer was only
 capturing snapshots at named phase boundaries. Between phases the RSS
 climbed from 236 MB to 7.9 GB — invisible to tracemalloc. The
 periodic snapshots fill the gap.
@@ -458,6 +510,19 @@ periodic snapshots fill the gap.
 
 ## 8. What changed (recent)
 
+- **2026-05-01 (manifest v2.6 / v2.7)**: Bundle-end-anchored hours filter (offline mode now actually filters by time). All five timestamp parsers (`_extract_timestamp` / `_extract_ts`) reject parses > `now+1h` (caught a UINT32_MAX `4294967295` misparse-as-Unix-epoch that anchored a window in 2106). GUI Text-widget churn fix (filter `[DEBUG]` / `[dsl]` / `[detector]` / `[GUI]` lines + queue backpressure + tighter line cap — addresses macOS Tcl/Tk btree C-side leak). Auto-skip Sift's own output (`analysis_output/`, `*_diagnostic*/`, `report_*_*_<ts>.html|.txt|_debug.log|_trace.txt`, `phase_log*.txt`, `tracemalloc_top*.txt`, `rss_timeline*.csv|.html`, `source_stats*.csv`). `dsl_events` list released after `_bucket_events_by_basename`. `--hours` accepts fractional values (GUI exposes sec/min/hour/day unit selector). Grafana-style state-timeline render (always renders, uses analysis window as x-axis, sticky last-state extension). Legacy `ZSCALER_*` aliases renamed (`PROCESS_NAMES`, `LOG_FILE_PATTERNS`, `get_log_dirs_for_platform`). Windows event-log channel list, System log providers, generic Application providers, and macOS unified-log generic predicates moved into `product.yaml` under `system_log_queries.{macos_unified, windows_event_log}` (Intune-specific MDM channel removed from defaults). ZPA-003 broadened with three new patterns (sustained read-side timeouts, UPM event signature, all-brokers-cycling). CSC-014 (AnyConnect Socket-Filter Code-Sign Failure) added in v2.6 then reverted in v2.7. `tools/audit_timestamps.py` + `tools/extract_zscaler_ips.py` added. **Six optional analysis modules:** `triage.py` + `--triage` (Fix Order ranking with explanations), `anomaly.py` + `--anomaly` (rate-spike + periodic-pattern detection), `cef.py` + `--cef-output` (ArcSight CEF SIEM export), `compare.py` + `--compare` (fleet diff matrix HTML), `trends.py` + `--trend` (multi-bundle stacked-bar SVG over time), `watcher.py` + `--watch --notify` (folder watch with Slack/email push). GUI surfaces all six: new Sidecar outputs row in Options (Triage / Anomaly checkboxes + CEF path), two new Target radio modes (Compare / Trend) with multi-bundle picker (Browse… for `.zip` + dedicated `+ Folder` button for unpacked dirs). Detection Editor exposes `log_sources`, `detect.match.sources`, `platforms` checkboxes, plus a read-only "Advanced" line listing every preserved-but-hidden block.
+
+- **2026-04-29**: Sidecar offload for HTML reports (handles 100 MB → 5 MB main reports). GUI memory tracing wired through the existing diagnostic checkbox. Periodic + RSS-jump tracemalloc snapshots added to `diagnostic.py`. ZIA-009 + ZIA-010 detections shipped (echo-timeout-storm + aggressive forwarding-profile-config). VPN-004 patched (six over-broad patterns removed). Parser bridges for tshark and python-evtx code paths fixed the "0 events" bug class. `tools/audit_detection_patterns.py` lint added. `tests/test_trace_parsers.py` added with universal `assert_unified_output_present` contract. Detection Editor rewritten DSL-native (was reading the obsolete legacy `patterns:` field).
+
+- **2026-04-28**: PAC scanner runaway guard (`_MAX_PAC_BODY_LINES=50000` + multi-line end heuristic). Content-key dedupe in collectors. Streaming zip decompression. CSC-011/012/013 detections added (DPD failure, tunnel-termination storm, generalized reconnect storm). 6 macOS-specific detections added (MAC-040..045). Multiple false-positive sweeps across the detection catalog.
+
 - **Pre-2026-04-28**: Migration to DSL engine completed (legacy `patterns:` field retired). Detection Editor introduced. Network-state snapshot (NET-030..039). `categories.yaml` introduced.
 
 ---
+
+## See also
+
+- `CHANGELOG.md` — release history and v3.8.1 updates.
+- `CONTRIBUTING.md` — development setup and quality gates.
+- `detections/AUTHORING_GUIDE.md` — how to write a new detection.
+- `detections/README.md` — per-file detection map and DSL schema reference.

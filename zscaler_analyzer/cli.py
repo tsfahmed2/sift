@@ -26,16 +26,19 @@ names, branding, detection categories, etc.) comes from product.yaml and
 detections/*.yaml.
 """
 
+from __future__ import annotations
+
 import os
 import re
 import sys
+import shutil
 import argparse
 import datetime
 import multiprocessing
 import cProfile
 import pstats
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .constants import (
     VERSION, SEV_CRITICAL, SEV_HIGH, SEV_MEDIUM, SEV_LOW, SEV_INFO, SEVERITY_ORDER,
@@ -169,11 +172,36 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--report-dir", default=None, metavar="PATH",
-        help="Directory for auto-timestamped reports when --output is not set (default: same directory as this script)",
+        help="Directory for auto-timestamped reports when --output is not set (default: current working directory)",
     )
     parser.add_argument(
         "--text", action="store_true",
         help="Also generate a plain-text (.txt) report",
+    )
+    parser.add_argument(
+        "--markdown", default=None, metavar="PATH",
+        help="Export a concise ticket-ready Markdown (.md) report for Jira/Slack/GitHub",
+    )
+    parser.add_argument(
+        "--summary", action="store_true",
+        help="Print a concise Markdown diagnostic summary to stdout after analysis",
+    )
+    parser.add_argument(
+        "--redact", action="store_true",
+        help="Deterministically pseudonymize PII (usernames, emails, IPs, MACs, tokens, local paths) "
+             "across HTML/JSON/Markdown reports and LLM requests",
+    )
+    parser.add_argument(
+        "--ignore", default=None, metavar="PATH",
+        help="YAML baseline/suppression file listing known-benign finding IDs (with reason and optional expires date)",
+    )
+    parser.add_argument(
+        "--product", default=None, metavar="NAME",
+        help="Select a named product rulepack (searches ~/.sift/products/, examples/, and sift.products entry points)",
+    )
+    parser.add_argument(
+        "--llm-preset", default=None, choices=("executive", "tac", "fix-verify"),
+        help="Prebuilt investigation prompt template for --llm-analyze",
     )
     parser.add_argument(
         "--json-output", default=None, metavar="PATH",
@@ -299,6 +327,38 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Emit findings as ArcSight CEF (one record per finding) to PATH. "
              "Suitable for syslog-style ingestion into Splunk / QRadar / ArcSight.",
     )
+    # ── Other products and model-assisted review ───────────────────────────
+    parser.add_argument(
+        "--product-dir", default=None, metavar="DIR",
+        help="Analyze another product: DIR holds its product.yaml and a "
+             "detections/ folder. Same as setting SIFT_PRODUCT_DIR.",
+    )
+    parser.add_argument(
+        "--llm-analyze", action="store_true", default=False,
+        help="After the run, ask a language model to review it and write the "
+             "answer next to the report as <report>_llm.md. Nothing is sent to "
+             "a model without this flag.",
+    )
+    parser.add_argument(
+        "--llm-provider", choices=["anthropic", "openai"], default="anthropic",
+        help="Wire format of the model endpoint. 'openai' also covers local and "
+             "other OpenAI-compatible servers (default: anthropic).",
+    )
+    parser.add_argument("--llm-model", default=None, metavar="NAME",
+                        help="Model name, as the endpoint expects it (required with --llm-analyze).")
+    parser.add_argument(
+        "--llm-base-url", default=None, metavar="URL",
+        help="Model endpoint, for a gateway or local server. The key is read "
+             "from SIFT_LLM_API_KEY, else ANTHROPIC_API_KEY / OPENAI_API_KEY.",
+    )
+    parser.add_argument(
+        "--llm-send", choices=["findings", "logs"], default="findings",
+        help="What the model may read: 'findings' (no log lines) or 'logs' "
+             "(findings, sample lines, and search over the collected log lines). "
+             "Default: findings.",
+    )
+    parser.add_argument("--llm-question", default=None, metavar="TEXT",
+                        help="Question to ask instead of the default review.")
     # ── Multi-bundle modes (short-circuit single-bundle flow) ───────────────
     parser.add_argument(
         "--compare", nargs="+", default=None, metavar="BUNDLE",
@@ -398,11 +458,54 @@ def _build_parser() -> argparse.ArgumentParser:
 #  MAIN
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _open_report_hint(path: str) -> str:
+    """Return a platform-appropriate command hint for opening a report."""
+    if sys.platform == "win32":
+        return f'start "" "{path}"'
+    if sys.platform == "darwin":
+        return f'open "{path}"'
+    return f'xdg-open "{path}"'
+
+
+def _open_in_browser(path: str) -> None:
+    """Open a local report path in the default browser via a valid file:// URI."""
+    try:
+        import webbrowser
+        from pathlib import Path as _Path
+        webbrowser.open(_Path(path).resolve().as_uri())
+    except Exception:
+        pass
+
+
 def _run_detection_validation() -> int:
     """Validate all YAML detection files and cause-effect pairs. Returns 0 on success."""
     import re as _re
     errors = []
     warnings = []
+
+    # 0. DSL schema lint (schema.py DetectionValidator: DSL0xx codes incl.
+    #    regex compilability, correlate shape, where-clause field resolution).
+    #    Previously only reachable via `python -m zscaler_analyzer.detection_dsl`,
+    #    so --validate-detections silently skipped every DSL0xx check.
+    try:
+        from .detection_dsl.schema import lint_yaml_file
+        from .paths import list_detection_yaml_files
+        _dsl_err = _dsl_warn = 0
+        _skip = {"cause_effects.yaml", "categories.yaml", "detections_manifest.yaml",
+                 "bypass_sequences.yaml", "trace_detections.yaml", "logfiles.yaml",
+                 "trace_events.yaml"}  # structural / non-detection files
+        for _yf in list_detection_yaml_files():
+            if os.path.basename(_yf) in _skip:
+                continue
+            for issue in lint_yaml_file(_yf):
+                line = f"[{issue.code}] {os.path.basename(_yf)} {issue.detection_id or ''} {issue.field_path}: {issue.message}"
+                if getattr(issue, "severity", "error") == "error":
+                    errors.append(line); _dsl_err += 1
+                else:
+                    warnings.append(line); _dsl_warn += 1
+        print(f"  ✓  DSL schema lint: {_dsl_err} error(s), {_dsl_warn} warning(s)")
+    except Exception as _exc:
+        warnings.append(f"DSL schema lint unavailable: {_exc}")
 
     # 1. Check issue definitions loaded
     if not ISSUE_DEFINITIONS:
@@ -457,6 +560,27 @@ def _run_detection_validation() -> int:
             except _re.error as e:
                 errors.append(f"{did}: pattern[{i}] invalid regex: {e}")
 
+    # 4b. Check for collisions with product.yaml skip_substrings
+    try:
+        from .product_config import skip_substrings as _get_skip_subs
+        from .analysis import _collect_any_of_patterns
+        _skips = _get_skip_subs()
+        for defn in ISSUE_DEFINITIONS:
+            if defn.get("ignore_skip_substrings"):
+                continue
+            did = defn.get("id", "UNKNOWN")
+            pats: List[str] = []
+            _collect_any_of_patterns(defn.get("detect") or {}, pats)
+            if pats:
+                for sk in _skips:
+                    if all(sk in p for p in pats):
+                        warnings.append(
+                            f"{did}: all patterns require skip_substrings entry {sk!r} "
+                            f"without setting `ignore_skip_substrings: true` (rule would never fire)"
+                        )
+    except Exception:
+        pass
+
     # 5. Validate cause-effect pairs reference existing IDs
     pairs = RootCauseCorrelator.CAUSE_EFFECT_PAIRS
     print(f"  ✓  Loaded {len(pairs)} cause-effect pairs")
@@ -494,9 +618,193 @@ def _run_detection_validation() -> int:
         return 0
 
 
+def _record_recent_run(bundle_path: str, report_path: str, summary: str) -> None:
+    """Persist the last 20 analysis runs in ~/.sift/recent_runs.json for GUI quick access."""
+    try:
+        import json as _json
+        rec_file = Path(os.path.expanduser("~/.sift/recent_runs.json"))
+        rec_file.parent.mkdir(parents=True, exist_ok=True)
+        existing: List[Dict[str, str]] = []
+        if rec_file.is_file():
+            existing = _json.loads(rec_file.read_text(encoding="utf-8"))
+            if not isinstance(existing, list):
+                existing = []
+        entry = {
+            "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+            "bundle": str(bundle_path),
+            "report": str(report_path),
+            "summary": summary,
+        }
+        deduped = [e for e in existing if e.get("report") != entry["report"]]
+        rec_file.write_text(
+            _json.dumps([entry] + deduped[:19], indent=2),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _handle_subcommands(argv: List[str]) -> Tuple[Optional[int], List[str]]:
+    """Translate user-friendly subcommands and positional bundle paths into
+    standard CLI flags (preserving 100% backward compatibility with legacy flags).
+
+    Supported subcommands:
+      sift analyze [PATH] [options]
+      sift <existing_dir_or_zip> [options]
+      sift compare BUNDLE1 BUNDLE2 ...
+      sift trend BUNDLE1 BUNDLE2 ...
+      sift diff fix|config|evidence A B [options]
+      sift watch DIR [options]
+      sift validate [options]
+      sift init-product NAME [--output-dir DIR]
+      sift test-rule RULE_YAML LOG_PATH [--id RULE_ID]
+      sift mcp [options]
+    """
+    if not argv:
+        return None, argv
+
+    # Allow leading --product-dir / --product options before a subcommand
+    leading_opts: List[str] = []
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok in ("--product-dir", "--product") and idx + 1 < len(argv):
+            leading_opts.extend([tok, argv[idx + 1]])
+            idx += 2
+        elif tok.startswith("--product-dir=") or tok.startswith("--product="):
+            leading_opts.append(tok)
+            idx += 1
+        else:
+            break
+    if idx >= len(argv):
+        return None, argv
+
+    first = argv[idx]
+    rest = leading_opts + argv[idx + 1:]
+
+    if first == "init-product":
+        ap = argparse.ArgumentParser(prog="sift init-product",
+                                     description="Scaffold a new Sift --product-dir pack.")
+        ap.add_argument("name", help="Human-readable product name (e.g. 'Edge Gateway')")
+        ap.add_argument("--output-dir", default=".", help="Parent directory (default: current directory)")
+        ns = ap.parse_args(argv[idx + 1:])
+        from .authoring import init_product
+        created = init_product(ns.name, ns.output_dir)
+        print(f"Created Sift product scaffold: {created['product_dir']}")
+        print(f"  product.yaml  : {created['product_yaml']}")
+        print(f"  rules.yaml    : {created['rules_yaml']}")
+        print(f"  sample bundle : {created['sample_bundle']}")
+        print("\nNext steps:")
+        print(f"  sift validate --product-dir \"{created['product_dir']}\"")
+        print(f"  sift analyze \"{created['sample_bundle']}\" --product-dir \"{created['product_dir']}\"")
+        return 0, []
+
+    if first == "test-rule":
+        ap = argparse.ArgumentParser(prog="sift test-rule",
+                                     description="Debug a single DSL detection YAML file against a sample log.")
+        ap.add_argument("rule_yaml", help="Path to detection YAML file")
+        ap.add_argument("log_path", help="Path to sample log file or directory")
+        ap.add_argument("--id", dest="rule_id", default=None, help="Filter to a single detection ID")
+        ap.add_argument("--product-dir", default=None, help="Product directory containing product.yaml")
+        ap.add_argument("--product", default=None, help="Named product pack")
+        ns = ap.parse_args(rest)
+        if ns.product_dir or ns.product:
+            from . import apply_product_dir, reload_product_context
+            applied = apply_product_dir(rest)
+            if applied:
+                reload_product_context(product_dir=applied)
+        from .authoring import test_rule, format_rule_test_report
+        import yaml as _yaml
+        try:
+            trace = test_rule(ns.rule_yaml, ns.log_path, rule_id=ns.rule_id)
+        except (FileNotFoundError, OSError, ValueError, _yaml.YAMLError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2, []
+        print(format_rule_test_report(trace))
+        return 0, []
+
+    if first == "mcp":
+        from .mcp_server import main as _mcp_main
+        old_argv = sys.argv
+        try:
+            sys.argv = ["sift-mcp"] + rest
+            return int(_mcp_main()), []
+        finally:
+            sys.argv = old_argv
+
+    if first == "validate":
+        return None, ["--validate-detections"] + rest
+
+    if first == "analyze":
+        if rest and not rest[0].startswith("-"):
+            return None, ["--analyze-dir", rest[0]] + rest[1:]
+        return None, rest
+
+    if first == "compare":
+        return None, ["--compare"] + rest
+
+    if first == "trend":
+        return None, ["--trend"] + rest
+
+    if first == "watch":
+        return None, ["--watch"] + rest
+
+    if first == "diff":
+        if not rest or rest[0] not in ("fix", "config", "evidence"):
+            print("Usage: sift diff <fix|config|evidence> <A> <B> [options]", file=sys.stderr)
+            return 2, []
+        kind = rest[0]
+        flag = {"fix": "--fix-verify", "config": "--config-diff", "evidence": "--evidence-diff"}[kind]
+        return None, [flag] + rest[1:]
+
+    # Positional path shortcut: `sift /path/to/bundle_or_zip [options]`
+    if not first.startswith("-") and (os.path.isdir(first) or os.path.isfile(first)):
+        return None, ["--analyze-dir", first] + rest
+
+    return None, argv
+
+
+def _default_aux_output_path(args: argparse.Namespace, filename: str) -> str:
+    """Resolve default output path for diff/compare/trend modes to --report-dir or CWD."""
+    if getattr(args, "output", None):
+        return os.path.abspath(os.path.expanduser(args.output))
+    base_dir = (
+        os.path.abspath(os.path.expanduser(args.report_dir))
+        if getattr(args, "report_dir", None)
+        else os.getcwd()
+    )
+    return os.path.abspath(os.path.join(base_dir, filename))
+
+
 def main() -> int:
+    from . import apply_product_dir, reload_product_context
+    applied_pdir = apply_product_dir(sys.argv[1:])
+    if applied_pdir:
+        reload_product_context(product_dir=applied_pdir)
+
+    early_rc, translated_argv = _handle_subcommands(sys.argv[1:])
+    if early_rc is not None:
+        return early_rc
     parser = _build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(translated_argv)
+
+    # ── Early logging setup (so short-circuit modes also emit _log() output) ─
+    offline = bool(args.analyze_dir)
+    silent = args.silent or bool(args.log_output)
+    debug_log_path = None
+    if args.debug_log:
+        if args.debug_log.lower() == "auto":
+            ts_dbg = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            if offline and args.analyze_dir and os.path.isdir(os.path.expanduser(args.analyze_dir)):
+                debug_dir = os.path.abspath(os.path.expanduser(args.analyze_dir))
+            elif getattr(args, "report_dir", None):
+                debug_dir = os.path.abspath(os.path.expanduser(args.report_dir))
+            else:
+                debug_dir = os.getcwd()
+            debug_log_path = os.path.join(debug_dir, f"zscaler_debug_{ts_dbg}.log")
+        else:
+            debug_log_path = os.path.abspath(os.path.expanduser(args.debug_log))
+    _setup_logging(silent=silent, log_output=args.log_output, debug_log=debug_log_path)
 
     # ── Setup profiler (if requested) ──────────────────────────────────────────
     profiler = None
@@ -575,22 +883,18 @@ def main() -> int:
             parser.error("--trend requires at least 2 bundle paths")
         from .trends import write_trend_report
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = args.output or os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), f"trend_{ts}.html",
-        )
-        out = os.path.abspath(os.path.expanduser(out))
+        out = _default_aux_output_path(args, f"trend_{ts}.html")
         try:
-            write_trend_report(args.trend, out, hours=int(args.hours), log=_log)
+            write_trend_report(
+                args.trend, out, hours=args.hours, log=_log,
+                redact=bool(getattr(args, "redact", False)),
+            )
         except Exception as e:
             _log(f"  ✗  Trend report failed: {e}")
             return 2
-        _log(f'\n  Open your report: open "{out}"')
+        _log(f'\n  Open your report: {_open_report_hint(out)}')
         if getattr(args, "auto_open", False):
-            try:
-                import webbrowser
-                webbrowser.open(out)
-            except Exception:
-                pass
+            _open_in_browser(out)
         return 0
 
     # ── Fix verification (BEFORE vs AFTER, short-circuits) ──────────────────
@@ -598,23 +902,21 @@ def main() -> int:
         from .fix_verify import write_fix_verify_report
         before_p, after_p = args.fix_verify
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = args.output or os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            f"fix_verify_{ts}.html",
-        )
-        out = os.path.abspath(os.path.expanduser(out))
+        out = _default_aux_output_path(args, f"fix_verify_{ts}.html")
         try:
-            write_fix_verify_report(
+            fv_report = write_fix_verify_report(
                 before_p, after_p, out,
-                hours=int(args.hours), log=_log,
+                hours=args.hours, log=_log,
+                redact=bool(getattr(args, "redact", False)),
             )
         except Exception as e:
             _log(f"  ✗  Fix-verify failed: {e}")
             return 2
-        _log(f'\n  Open your report: open "{out}"')
+        _log(f'\n  Open your report: {_open_report_hint(out)}')
         if getattr(args, "auto_open", False):
-            try: import webbrowser; webbrowser.open(out)
-            except Exception: pass
+            _open_in_browser(out)
+        if fv_report.before.error or fv_report.after.error:
+            return 1
         return 0
 
     # ── Evidence diff (short-circuits) ───────────────────────────────────────
@@ -622,22 +924,18 @@ def main() -> int:
         from .evidence_diff import write_evidence_diff_report
         a_p, b_p = args.evidence_diff
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = args.output or os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            f"evidence_diff_{ts}.html",
-        )
-        out = os.path.abspath(os.path.expanduser(out))
+        out = _default_aux_output_path(args, f"evidence_diff_{ts}.html")
         try:
             write_evidence_diff_report(
-                a_p, b_p, out, hours=int(args.hours), log=_log,
+                a_p, b_p, out, hours=args.hours, log=_log,
+                redact=bool(getattr(args, "redact", False)),
             )
         except Exception as e:
             _log(f"  ✗  Evidence-diff failed: {e}")
             return 2
-        _log(f'\n  Open your report: open "{out}"')
+        _log(f'\n  Open your report: {_open_report_hint(out)}')
         if getattr(args, "auto_open", False):
-            try: import webbrowser; webbrowser.open(out)
-            except Exception: pass
+            _open_in_browser(out)
         return 0
 
     # ── Configuration diff (short-circuits) ──────────────────────────────────
@@ -645,20 +943,18 @@ def main() -> int:
         from .config_diff import write_config_diff_report
         a_p, b_p = args.config_diff
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = args.output or os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            f"config_diff_{ts}.html",
-        )
-        out = os.path.abspath(os.path.expanduser(out))
+        out = _default_aux_output_path(args, f"config_diff_{ts}.html")
         try:
-            write_config_diff_report(a_p, b_p, out, log=_log)
+            write_config_diff_report(
+                a_p, b_p, out, log=_log,
+                redact=bool(getattr(args, "redact", False)),
+            )
         except Exception as e:
             _log(f"  ✗  Config-diff failed: {e}")
             return 2
-        _log(f'\n  Open your report: open "{out}"')
+        _log(f'\n  Open your report: {_open_report_hint(out)}')
         if getattr(args, "auto_open", False):
-            try: import webbrowser; webbrowser.open(out)
-            except Exception: pass
+            _open_in_browser(out)
         return 0
 
     # ── Detection-edit impact preview (short-circuits) ───────────────────────
@@ -668,20 +964,15 @@ def main() -> int:
         from .detection_preview import write_preview_report
         old_dir, new_dir = args.detection_preview
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = args.output or os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            f"detection_preview_{ts}.html",
-        )
-        out = os.path.abspath(os.path.expanduser(out))
+        out = _default_aux_output_path(args, f"detection_preview_{ts}.html")
         try:
             write_preview_report(old_dir, new_dir, args.corpus, out, log=_log)
         except Exception as e:
             _log(f"  ✗  Detection-preview failed: {e}")
             return 2
-        _log(f'\n  Open your report: open "{out}"')
+        _log(f'\n  Open your report: {_open_report_hint(out)}')
         if getattr(args, "auto_open", False):
-            try: import webbrowser; webbrowser.open(out)
-            except Exception: pass
+            _open_in_browser(out)
         return 0
 
     # ── Fleet comparison (multi-bundle, short-circuits single-bundle flow) ───
@@ -690,24 +981,18 @@ def main() -> int:
             parser.error("--compare requires at least 2 bundle paths")
         from .compare import write_fleet_report
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = args.output or os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), f"fleet_diff_{ts}.html",
-        )
-        out = os.path.abspath(os.path.expanduser(out))
+        out = _default_aux_output_path(args, f"fleet_diff_{ts}.html")
         try:
             report = write_fleet_report(
-                args.compare, out, hours=int(args.hours), log=_log,
+                args.compare, out, hours=args.hours, log=_log,
+                redact=bool(getattr(args, "redact", False)),
             )
         except Exception as e:
             _log(f"  ✗  Fleet comparison failed: {e}")
             return 2
-        _log(f'\n  Open your report: open "{out}"')
+        _log(f'\n  Open your report: {_open_report_hint(out)}')
         if getattr(args, "auto_open", False):
-            try:
-                import webbrowser
-                webbrowser.open(out)
-            except Exception:
-                pass
+            _open_in_browser(out)
         # Exit nonzero if any bundle errored
         return 0 if all(b.error is None for b in report.bundles) else 1
 
@@ -718,27 +1003,9 @@ def main() -> int:
         parser.error("--from-date must be earlier than --to-date")
 
     # ── Offline mode setup ────────────────────────────────────────────────────
-    offline = bool(args.analyze_dir)
     if offline:
         args.no_syslog = True
         args.log_dir = os.path.abspath(os.path.expanduser(args.analyze_dir))
-
-    # ── Logging setup (before any _log() calls) ─────────────────────────────
-    silent = args.silent or bool(args.log_output)
-
-    # Resolve --debug-log path
-    debug_log_path = None
-    if args.debug_log:
-        if args.debug_log.lower() == "auto":
-            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            debug_dir = os.path.dirname(os.path.abspath(__file__)) or "."
-            if offline and args.analyze_dir:
-                debug_dir = os.path.abspath(os.path.expanduser(args.analyze_dir))
-            debug_log_path = os.path.join(debug_dir, f"zscaler_debug_{ts}.log")
-        else:
-            debug_log_path = os.path.abspath(os.path.expanduser(args.debug_log))
-
-    _setup_logging(silent=silent, log_output=args.log_output, debug_log=debug_log_path)
 
     if debug_log_path:
         _log(f"[+] Debug log:       {debug_log_path}")
@@ -750,13 +1017,13 @@ def main() -> int:
     if args.output:
         output_path = os.path.abspath(os.path.expanduser(args.output))
     else:
-        # Default priority: --report-dir > --analyze-dir > script directory
+        # Default priority: --report-dir > --analyze-dir (if dir) > current working directory
         if args.report_dir:
             report_dir = args.report_dir
-        elif offline and args.analyze_dir:
+        elif offline and args.analyze_dir and os.path.isdir(os.path.expanduser(args.analyze_dir)):
             report_dir = os.path.abspath(os.path.expanduser(args.analyze_dir))
         else:
-            report_dir = os.path.dirname(os.path.abspath(__file__)) or "."
+            report_dir = os.getcwd()
         output_path = os.path.abspath(_auto_report_path(report_dir, ".html"))
 
     out_parent = Path(output_path).parent
@@ -860,6 +1127,17 @@ def main() -> int:
             log_dir=None, hours=args.hours, verbose=verbose,
             include_debug=False, unified_timeout=args.timeout,
         )
+        if getattr(args, "redact", False):
+            from .redaction import Redactor
+            _tr_redactor = Redactor()
+            _tr_redactor.redact_run(
+                sysinfo=sysinfo,
+                collector=collector,
+                findings=trace_findings,
+                trace_analyses=trace_analyses_to,
+                deep_results=deep_results_to,
+            )
+            _log(f"  ✓  PII redaction enabled ({sum(_tr_redactor.stats.values())} token(s) pseudonymized)")
         stats = Statistics(collector, trace_findings)
         generate_unified_report(
             stats=stats, findings=trace_findings,
@@ -887,11 +1165,10 @@ def main() -> int:
         _log(f"\n{'─' * 60}")
         _log(f"  TRACE ANALYSIS COMPLETE — {len(trace_analyses_to)} file(s) analyzed")
         _log(f"{'─' * 60}")
-        _log(f"\n  Open your report: open \"{output_path}\"")
+        _log(f'\n  Open your report: {_open_report_hint(output_path)}')
 
         if getattr(args, "auto_open", False):
-            import webbrowser
-            webbrowser.open(f"file://{output_path}")
+            _open_in_browser(output_path)
 
         if profiler:
             profiler.disable()
@@ -1126,6 +1403,23 @@ def main() -> int:
                 _log(f"  ⚠  Trace file not found: {tf_path}")
                 continue
             trace = parse_trace_file(tf_path)
+            # Clip timed trace events to the collector's active date/hours window
+            # so DSL rules and deep analysis obey --hours / --from-date / --to-date.
+            _ws = getattr(collector, "applied_window_start", None)
+            _we = getattr(collector, "applied_window_end", None)
+            if (_ws is not None or _we is not None) and trace.events:
+                def _ev_in_window(ev) -> bool:
+                    ts = getattr(ev, "timestamp", None)
+                    if ts is None:
+                        return True
+                    if getattr(ts, "tzinfo", None) is not None:
+                        ts = ts.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                    if _ws is not None and ts < _ws:
+                        return False
+                    if _we is not None and ts > _we:
+                        return False
+                    return True
+                trace.events = [ev for ev in trace.events if _ev_in_window(ev)]
             # Skip results that produced no events AND have no useful errors
             # — these come from fall-through .txt sniffs (file IS plain text,
             # not a recognized trace format). They'd otherwise clutter the
@@ -1163,11 +1457,14 @@ def main() -> int:
     _log("\n[2/4] Detecting issues...")
     _debug("Phase 2: Issue detection starting")
     t2_start = datetime.datetime.now()
+    _trace_lines_out = (
+        os.path.abspath(os.path.expanduser(args.trace_lines))
+        if getattr(args, "trace_lines", None) else None
+    )
     detector = IssueDetector(
         all_lines,
         verbose=verbose,
-        trace_path=os.path.abspath(os.path.expanduser(args.trace_lines))
-        if getattr(args, "trace_lines", None) else None,
+        trace_path=None if getattr(args, "redact", False) else _trace_lines_out,
         # Pass parsed trace analyses through so the DSL engine can use
         # them as event input alongside line-scanned text logs.
         trace_analyses=trace_analyses,
@@ -1195,11 +1492,30 @@ def main() -> int:
             for bf in trace_bridge_findings:
                 _debug(f"  Trace finding: {bf.id} [{bf.severity}] {bf.name}")
 
+    # ── 2c. CLOCK AND POWER STATE ────────────────────────────────────────────
+    # Which clock the client logs are written in, when the machine was
+    # asleep, and which findings happened only then (power_model.py).
+    from . import power_model
+    power = power_model.build(all_lines, collector.log_files)
+    if power:
+        power_model.annotate_findings(findings, power["timeline"])
+        _asleep = [f.id for f in findings if getattr(f, "sleep_time", False)]
+        _log(f"  Client log clock: {power['clock']['clock'] or 'unverified'}; "
+             f"{len(power['timeline'].intervals)} suspend(s), "
+             f"{len(power['timeline'].wake_windows)} wake window(s); "
+             f"{len(_asleep)} sleep-cycle finding(s)")
+    else:
+        _log("  Client log clock and power state: not checked (no client logs "
+             "or event database found, or no power_state block in product.yaml)")
+
     # ── 3. CORRELATE ROOT CAUSES ─────────────────────────────────────────────
     _log("\n[3/4] Correlating root causes...")
     _debug("Phase 3: Root cause correlation starting")
     t3_start = datetime.datetime.now()
-    correlator = RootCauseCorrelator(findings)
+    correlator = RootCauseCorrelator(
+        findings,
+        clock_info=power["clock"] if power else None,
+    )
     root_causes, secondary_ids = correlator.correlate()
     t3_elapsed = (datetime.datetime.now() - t3_start).total_seconds()
     _log(
@@ -1207,6 +1523,30 @@ def main() -> int:
         f"{len(secondary_ids)} secondary"
     )
     _debug(f"Phase 3 completed in {t3_elapsed:.3f}s")
+
+    # ── 3b. APPLY SUPPRESSION / BASELINE FILE (optional --ignore) ──────────
+    # Run AFTER correlation so suppressing a known-ticketed root cause does not
+    # falsely promote its downstream secondary symptoms into new root causes.
+    suppressed_records: List[Dict[str, Any]] = []
+    if getattr(args, "ignore", None):
+        from .baselines import load_suppressions, apply_suppressions
+        _sup_rules, _sup_warns = load_suppressions(os.path.expanduser(args.ignore))
+        for _w in _sup_warns:
+            _log(f"  ⚠  Baseline: {_w}")
+        findings, suppressed_records = apply_suppressions(findings, _sup_rules)
+        if suppressed_records:
+            _sup_ids = {s["id"] for s in suppressed_records}
+            root_causes = [rc for rc in root_causes if rc.id not in _sup_ids]
+            secondary_ids = {sid for sid in secondary_ids if sid not in _sup_ids}
+            correlator.active_edges = [
+                (c, e) for c, e in correlator.active_edges
+                if c not in _sup_ids and e not in _sup_ids
+            ]
+            for _f in findings:
+                if hasattr(_f, "caused_findings"):
+                    _f.caused_findings = [e for e in _f.caused_findings if e not in _sup_ids]
+            _log(f"  ✓  Suppressed {len(suppressed_records)} baseline finding(s): "
+                 f"{', '.join(s['id'] for s in suppressed_records)}")
 
     # ── 4. GENERATE REPORTS ───────────────────────────────────────────────────
     _log("\n[4/4] Generating report(s)...")
@@ -1271,6 +1611,31 @@ def main() -> int:
         except Exception as _zia_exc:
             _log(f"  ⚠  ZIA enrichment failed: {_zia_exc}")
 
+    # ── Optional PII Redaction (--redact) ────────────────────────────────────
+    redactor = None
+    if getattr(args, "redact", False):
+        from .redaction import Redactor
+        redactor = Redactor()
+        redactor.redact_run(
+            sysinfo=sysinfo,
+            collector=collector,
+            findings=findings,
+            trace_analyses=trace_analyses,
+            deep_results=deep_results,
+            enterprise_config=ent_cfg,
+        )
+        all_lines = collector.all_lines()
+        if _trace_lines_out:
+            try:
+                Path(_trace_lines_out).parent.mkdir(parents=True, exist_ok=True)
+                with open(_trace_lines_out, "w", encoding="utf-8") as _tl_fh:
+                    for _f in findings:
+                        for _src, _ln in _f.matched_lines:
+                            _tl_fh.write(f"{_f.id}\t{os.path.basename(_src)}\t{_ln}\n")
+            except OSError as _tl_err:
+                _log(f"  ⚠  Could not write --trace-lines {_trace_lines_out!r}: {_tl_err}")
+        _log(f"  ✓  PII redaction enabled ({sum(redactor.stats.values())} token(s) pseudonymized)")
+
     _debug(f"Building unified HTML report with {len(findings)} findings, {len(root_causes)} root causes...")
     _log(f"  Generating unified HTML report...")
     generate_unified_report(
@@ -1281,9 +1646,41 @@ def main() -> int:
         deep_results=deep_results,
         enterprise_config=ent_cfg,
         zia_policy=zia_policy,
+        power_html=power_model.render_html(power, findings) if power else "",
     )
+    # Build concise Markdown summary (used for --markdown, --summary, and the HTML Copy button)
+    from .reporters_markdown import build_markdown_report
+    from .reporters_dag import render_ux_overlay_html, inject_ux_overlay
+    _pm_dict = power_model.to_dict(power) if power else None
+    md_summary = build_markdown_report(
+        findings, root_causes, sysinfo,
+        hours=args.hours,
+        power_model=_pm_dict,
+        suppressed=suppressed_records,
+        redacted=bool(redactor),
+    )
+    try:
+        ux_html = render_ux_overlay_html(
+            findings, md_summary,
+            suppressed=suppressed_records,
+            redacted=bool(redactor),
+            cause_effect_edges=correlator.active_edges,
+        )
+        inject_ux_overlay(output_path, ux_html)
+    except Exception as _ux_exc:
+        _debug(f"UX overlay injection skipped: {_ux_exc}")
     _log(f"  ✓  HTML report saved: {output_path}")
     _debug(f"HTML report size: {os.path.getsize(output_path):,} bytes")
+
+    if getattr(args, "markdown", None):
+        md_path = os.path.abspath(os.path.expanduser(args.markdown))
+        Path(md_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(md_path, "w", encoding="utf-8") as fh:
+            fh.write(md_summary)
+        _log(f"  ✓  Markdown report saved: {md_path}")
+
+    if getattr(args, "summary", False):
+        print("\n" + md_summary)
 
     if args.text:
         text_path = re.sub(r"\.html$", ".txt", output_path, flags=re.IGNORECASE)
@@ -1307,9 +1704,68 @@ def main() -> int:
         generate_json_report(
             stats, findings, root_causes, secondary_ids,
             collector, args.hours, json_path, sysinfo,
+            power_model=_pm_dict,
         )
+        if suppressed_records or redactor:
+            try:
+                import json as _json
+                with open(json_path, "r", encoding="utf-8") as _jfh:
+                    _jdata = _json.load(_jfh)
+                if suppressed_records:
+                    _jdata["suppressed_findings"] = suppressed_records
+                if redactor:
+                    _jdata["redacted"] = True
+                with open(json_path, "w", encoding="utf-8") as _jfh:
+                    _json.dump(_jdata, _jfh, indent=2, default=str)
+            except Exception:
+                pass
         _log(f"  ✓  JSON report saved: {json_path}")
         _debug(f"JSON report size: {os.path.getsize(json_path):,} bytes")
+
+    if getattr(args, "llm_analyze", False):
+        _llm_tmpdir: Optional[str] = None
+        try:
+            import json as _json
+            import tempfile as _tempfile
+            from .llm import LLMConfig, analyze as _llm_analyze
+            from .assistant_tools import Workspace
+            if not args.llm_model:
+                raise ValueError("--llm-model is required with --llm-analyze")
+            _cfg = LLMConfig(args.llm_provider, args.llm_model, args.llm_base_url or "")
+            if args.json_output:
+                _llm_json = json_path
+            else:
+                _llm_tmpdir = _tempfile.mkdtemp(prefix="sift_llm_")
+                _llm_json = os.path.join(_llm_tmpdir, "report.json")
+                generate_json_report(
+                    stats, findings, root_causes, secondary_ids,
+                    collector, args.hours, _llm_json, sysinfo,
+                    power_model=_pm_dict,
+                )
+            with open(_llm_json, encoding="utf-8") as fh:
+                _ws = Workspace(
+                    _json.load(fh),
+                    (lambda: all_lines) if args.llm_send == "logs" else None,
+                    redactor=redactor,
+                )
+            _log(f"  Asking {args.llm_provider} model {args.llm_model} at {_cfg.base_url} "
+                 f"(may read: {args.llm_send})...")
+            _answer = _llm_analyze(
+                _cfg, _ws, args.llm_question or "",
+                preset=getattr(args, "llm_preset", None) or "",
+            )
+            llm_path = re.sub(r"\.html$", "_llm.md", output_path, flags=re.IGNORECASE)
+            if llm_path == output_path:
+                llm_path = output_path + "_llm.md"
+            with open(llm_path, "w", encoding="utf-8") as fh:
+                fh.write(f"<!-- Written by {args.llm_model}; check it against the report. -->\n\n"
+                         + _answer + "\n")
+            _log(f"  ✓  Model review saved: {llm_path}")
+        except Exception as _exc:
+            _log(f"  ⚠  Model review failed: {_exc}")
+        finally:
+            if _llm_tmpdir:
+                shutil.rmtree(_llm_tmpdir, ignore_errors=True)
 
     # ── Sidecar outputs (triage / anomaly / CEF) ─────────────────────────────
     # These run AFTER the main report so they can reuse `findings` and
@@ -1407,6 +1863,13 @@ def main() -> int:
     total_elapsed = (datetime.datetime.now() - t1_start).total_seconds()
     _debug(f"Total execution time: {total_elapsed:.1f}s")
 
+    _raw_bundle_label = args.analyze_dir or args.log_dir or "(live)"
+    _record_recent_run(
+        redactor.redact_path(_raw_bundle_label) if redactor and _raw_bundle_label != "(live)" else _raw_bundle_label,
+        output_path,
+        f"{stats.total_findings} finding(s) | {stats.critical_count} CRIT, {stats.high_count} HIGH",
+    )
+
     # ── CONSOLE SUMMARY ───────────────────────────────────────────────────────
     _log("\n" + "─" * 60)
     _log(
@@ -1418,7 +1881,7 @@ def main() -> int:
         for rc in root_causes[:5]:
             _log(f"    [{rc.severity:8}] {rc.id}: {rc.name}")
     _log("─" * 60)
-    _log(f'\n  Open your report: open "{output_path}"')
+    _log(f'\n  Open your report: {_open_report_hint(output_path)}')
     _log("")
 
     if collector.errors:
@@ -1428,11 +1891,7 @@ def main() -> int:
 
     # ── AUTO-OPEN ─────────────────────────────────────────────────────────────
     if args.auto_open:
-        try:
-            import webbrowser
-            webbrowser.open(output_path)
-        except Exception:
-            pass  # non-fatal if auto-open fails (e.g. headless environment)
+        _open_in_browser(output_path)
 
     # ── PROFILING OUTPUT ───────────────────────────────────────────────────────
     if profiler:

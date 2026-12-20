@@ -438,7 +438,8 @@ def _ip_pills(ips: collections.Counter) -> str:
 def _host_link(host: str) -> str:
     """Host cell that, on click, switches to the Events tab and filters to this host."""
     return (f'<td class="rt-host rt-host-link" '
-            f'onclick="rtDrillHost({repr(host)})" '
+            f'data-host="{_esc(host)}" '
+            f'onclick="rtDrillHost(this.dataset.host)" '
             f'title="Click to see events for {_esc(host)}">'
             f'<code>{_esc(host)}</code>'
             f'<span class="rt-drill-hint">↗ events</span></td>')
@@ -989,10 +990,11 @@ def _build_section_html(routing: _RoutingStats, zia_policy=None) -> str:
         warn_cls    = " rt-tab-warn" if warn else ""
         tabs.append(
             f'<button class="rt-tab-btn{warn_cls}{active_cls}" '
-            f'onclick="rtTab(this,\'{tab_id}\')">{_esc(label)}</button>'
+            f'data-tab="{_esc(tab_id)}" '
+            f'onclick="rtTab(this,this.dataset.tab)">{_esc(label)}</button>'
         )
         panels.append(
-            f'<div id="{tab_id}" class="rt-tab-panel{active_cls}">'
+            f'<div id="{_esc(tab_id)}" class="rt-tab-panel{active_cls}">'
             f'<div class="rt-panel-inner">{content}</div></div>'
         )
 
@@ -1122,7 +1124,7 @@ def _build_section_html(routing: _RoutingStats, zia_policy=None) -> str:
         f'rows.forEach(function(r){{r.style.display=(!q||r.textContent.toLowerCase().includes(q))?"":"none";}});'
         f'}}'
         f'function rtDrillHost(host){{'
-        f'var evBtn=document.querySelector(".rt-tab-btn[onclick*=\'rt-events\']");'
+        f'var evBtn=document.querySelector(".rt-tab-btn[data-tab=\'rt-events\']");'
         f'if(evBtn){{evBtn.click();}}'
         f'var inp=document.querySelector(".rt-ev-search");'
         f'if(inp){{inp.value=host;rtEvFilter(inp);}}'

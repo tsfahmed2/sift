@@ -139,6 +139,11 @@ def _infer_os_from_lines(lines: List[Tuple[str, str]]) -> str:
         mid = total // 2
         sample = lines[:2000] + lines[mid-1000:mid+1000] + lines[-1000:]
 
+    custom_markers = _cfg_os_markers() or {}
+    extra_mac = tuple(str(m).lower() for m in (custom_markers.get("macos") or []) if m)
+    extra_win = tuple(str(m).lower() for m in (custom_markers.get("windows") or []) if m)
+    extra_lin = tuple(str(m).lower() for m in (custom_markers.get("linux") or []) if m)
+
     for _src, line in sample:
         ll = line.lower()
 
@@ -151,7 +156,7 @@ def _infer_os_from_lines(lines: List[Tuple[str, str]]) -> str:
                                   'systemextension', 'caffeinate', 'pmset',
                                   'mdsresponder', 'nefilter', '/applications/',
                                   'user-agent: macintosh', 'ztunnel/1.0',
-                                  'os version:      macos', 'arm64e')):
+                                  'os version:      macos', 'arm64e') + extra_mac):
             mac_score += 1
 
         # ── Strong Windows indicators (high weight) ──
@@ -163,7 +168,7 @@ def _infer_os_from_lines(lines: List[Tuple[str, str]]) -> str:
                                   'hklm\\', 'sc query', 'wevtutil',
                                   'windows 10', 'windows 11',
                                   'zsawdrv', 'npcap', 'wfp ',
-                                  '\\appdata\\', '.dll ')):
+                                  '\\appdata\\', '.dll ') + extra_win):
             win_score += 1
         # Avoid false positives: don't count '.exe' (too common in URLs)
         # and don't count 'windows.net' (Azure domain)
@@ -171,7 +176,7 @@ def _infer_os_from_lines(lines: List[Tuple[str, str]]) -> str:
         # ── Linux indicators ──
         if any(w in ll for w in ('journalctl', 'systemctl', 'kern.log',
                                   'networkmanager', 'systemd', 'dmesg',
-                                  '/var/log/syslog', '/etc/resolv.conf')):
+                                  '/var/log/syslog', '/etc/resolv.conf') + extra_lin):
             linux_score += 1
 
     # Also check source file extensions for platform clues
@@ -329,587 +334,6 @@ def _summarize_source_coverage(collector: LogCollector) -> Dict[str, object]:
         "total_files": len(collector.log_files),
         "unified_lines": len(collector.unified_lines),
     }
-
-
-def _build_global_timeline_svg(findings: List[Finding]) -> str:
-    """Build a global chronological timeline SVG showing all findings on a shared time axis.
-
-    Returns an HTML section with the inline SVG, or empty string if no timestamped findings.
-    """
-    # Collect (finding_id, severity, first_seen, last_seen) for each finding with timestamps
-    entries = []
-    for f in findings:
-        if f.timeline.first_seen and f.timeline.last_seen:
-            entries.append({
-                "id": f.id,
-                "name": f.name,
-                "severity": f.severity,
-                "first": f.timeline.first_seen,
-                "last": f.timeline.last_seen,
-                "hits": f.hit_count,
-            })
-
-    if not entries:
-        return ""
-
-    # Sort by first_seen
-    entries.sort(key=lambda e: e["first"])
-
-    # Determine time range
-    global_start = min(e["first"] for e in entries)
-    global_end = max(e["last"] for e in entries)
-    total_seconds = max(1, (global_end - global_start).total_seconds())
-
-    # SVG dimensions
-    margin_left = 120
-    margin_right = 30
-    row_height = 28
-    row_gap = 4
-    header_height = 40
-    svg_width = 900
-    timeline_width = svg_width - margin_left - margin_right
-    svg_height = header_height + (row_height + row_gap) * len(entries) + 30
-
-    sev_colors = {
-        "CRITICAL": "#e74c3c",
-        "HIGH": "#f39c12",
-        "MEDIUM": "#3498db",
-        "LOW": "#95a5a6",
-    }
-
-    # Build SVG elements
-    elements = []
-    # Background
-    elements.append(f'<rect width="{svg_width}" height="{svg_height}" fill="#f8fafc" rx="6"/>')
-
-    # Time axis
-    axis_y = header_height - 5
-    elements.append(
-        f'<line x1="{margin_left}" y1="{axis_y}" x2="{svg_width - margin_right}" '
-        f'y2="{axis_y}" stroke="#cbd5e1" stroke-width="1"/>'
-    )
-
-    # Time labels (up to 6 ticks)
-    num_ticks = min(6, max(2, int(total_seconds / 3600)))
-    for i in range(num_ticks + 1):
-        frac = i / num_ticks
-        x = margin_left + frac * timeline_width
-        tick_time = global_start + datetime.timedelta(seconds=frac * total_seconds)
-        label = tick_time.strftime("%H:%M")
-        if i == 0 or i == num_ticks:
-            label = tick_time.strftime("%m/%d %H:%M")
-        elements.append(
-            f'<line x1="{x:.0f}" y1="{axis_y - 3}" x2="{x:.0f}" y2="{axis_y + 3}" '
-            f'stroke="#94a3b8" stroke-width="1"/>'
-        )
-        elements.append(
-            f'<text x="{x:.0f}" y="{axis_y - 8}" text-anchor="middle" '
-            f'font-size="9" fill="#64748b">{label}</text>'
-        )
-
-    # Finding bars
-    for idx, entry in enumerate(entries):
-        y = header_height + idx * (row_height + row_gap) + 8
-        color = sev_colors.get(entry["severity"], "#95a5a6")
-
-        # Label (issue ID)
-        elements.append(
-            f'<text x="{margin_left - 8}" y="{y + row_height // 2 + 4}" '
-            f'text-anchor="end" font-size="10" font-weight="600" fill="#334155">'
-            f'{_escape(entry["id"])}</text>'
-        )
-
-        # Bar position
-        start_frac = max(0, (entry["first"] - global_start).total_seconds() / total_seconds)
-        end_frac = min(1, (entry["last"] - global_start).total_seconds() / total_seconds)
-        bar_x = margin_left + start_frac * timeline_width
-        bar_w = max(4, (end_frac - start_frac) * timeline_width)  # min width for visibility
-
-        elements.append(
-            f'<rect x="{bar_x:.1f}" y="{y}" width="{bar_w:.1f}" height="{row_height - 4}" '
-            f'fill="{color}" rx="3" opacity="0.85">'
-            f'<title>{_escape(entry["id"])}: {_escape(entry["name"])} '
-            f'({entry["hits"]} hits, {entry["severity"]})\n'
-            f'{entry["first"].strftime("%m/%d %H:%M:%S")} - '
-            f'{entry["last"].strftime("%m/%d %H:%M:%S")}</title></rect>'
-        )
-
-        # Hit count label on the bar if wide enough
-        if bar_w > 40:
-            elements.append(
-                f'<text x="{bar_x + bar_w / 2:.1f}" y="{y + row_height // 2 + 2}" '
-                f'text-anchor="middle" font-size="9" fill="white" font-weight="600">'
-                f'{entry["hits"]}</text>'
-            )
-
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_width} {svg_height}" '
-        f'width="{svg_width}" height="{svg_height}" style="max-width:100%;height:auto;">'
-        + "\n".join(elements)
-        + '</svg>'
-    )
-
-    return f"""
-    <div class="section">
-      <h2>📅 Global Event Timeline</h2>
-      <p style="font-size:0.85rem;color:#64748b;margin-bottom:0.8rem;">
-        Chronological view of all detected issues. Bar length = active duration. Hover for details.
-      </p>
-      <div class="diagram-container" style="overflow-x:auto;">
-        {svg}
-      </div>
-    </div>
-    """
-
-
-def _build_interactive_timeline(
-    findings: List[Finding],
-    root_cause_ids=None,
-    secondary_ids=None,
-    findings_detail_html: str = "",
-    all_lines: List[Tuple] = None,
-) -> str:
-    """Build the combined interactive timeline chart + embedded expandable findings list.
-
-    The returned section contains:
-    1. A stacked-bar density chart (brushable for time filtering)
-    2. A filterable list of all findings — each row expands to show
-       matched log lines with source file labels for identifiability.
-    3. The full rich findings accordion (findings_detail_html) embedded at the bottom.
-    """
-    if root_cause_ids is None:
-        root_cause_ids = set()
-    if secondary_ids is None:
-        secondary_ids = set()
-
-    _SEV_CSS = {
-        "CRITICAL": "#ef4444", "HIGH": "#f97316",
-        "MEDIUM": "#3b82f6", "LOW": "#94a3b8", "INFO": "#64748b",
-    }
-    _SEV_ORD = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
-
-    # Severity summary pills
-    sev_counts = collections.Counter(f.severity for f in findings)
-    sev_summary = "".join(
-        f'<span class="sev-badge sev-{sev.lower()}">{sev}: {sev_counts[sev]}</span>'
-        for sev in [SEV_CRITICAL, SEV_HIGH, SEV_MEDIUM, SEV_LOW, SEV_INFO]
-        if sev_counts.get(sev)
-    )
-
-    if not findings:
-        return (
-            '<div class="section" id="interactive-timeline-section">'
-            '<h2>📊 Event Timeline &amp; Findings</h2>'
-            '<div class="no-findings">✅ No issues detected in the analyzed logs.</div>'
-            '</div>'
-        )
-
-    staleness_html = _build_staleness_summary_html(findings)
-
-    # Sort: severity first, then chronologically
-    sorted_findings = sorted(
-        findings,
-        key=lambda f: (_SEV_ORD.get(f.severity, 9), f.timeline.first_seen or datetime.datetime.max),
-    )
-
-    # ── Chart data ────────────────────────────────────────────────────────────
-    chart_entries = []
-    for f in sorted_findings:
-        if f.timeline.first_seen and f.timeline.last_seen:
-            chart_entries.append({
-                "id": f.id,
-                "severity": f.severity,
-                "first": f.timeline.first_seen.isoformat(),
-                "last": f.timeline.last_seen.isoformat(),
-                "hits": f.hit_count,
-            })
-
-    from .timeline import _extract_timestamp
-    all_timestamps: list = []
-    for f in sorted_findings:
-        if not f.timeline.first_seen:
-            continue
-        extracted = []
-        for src, line in f.matched_lines[:200]:
-            ts = _extract_timestamp(line) if isinstance(line, str) else None
-            if ts:
-                extracted.append({"ts": ts.isoformat(), "sev": f.severity, "id": f.id})
-        if extracted:
-            all_timestamps.extend(extracted)
-        else:
-            # Synthesise evenly-spaced points so the chart always reflects real hit count
-            span = (f.timeline.last_seen - f.timeline.first_seen).total_seconds()
-            n = min(f.hit_count, 50)
-            if n > 0:
-                step = max(span / n, 1)
-                for i in range(n):
-                    synthetic_ts = f.timeline.first_seen + datetime.timedelta(seconds=i * step)
-                    all_timestamps.append({
-                        "ts": synthetic_ts.isoformat(),
-                        "sev": f.severity,
-                        "id": f.id,
-                        "synthetic": True,
-                    })
-
-    has_chart = bool(chart_entries)
-    entries_json = json.dumps(chart_entries, default=str)
-    timestamps_json = json.dumps(all_timestamps[:5000], default=str)
-    n_findings = len(findings)
-
-    # ── Compact expandable findings list ──────────────────────────────────────
-    finding_rows: List[str] = []
-    for f in sorted_findings:
-        sev_color = _SEV_CSS.get(f.severity, "#94a3b8")
-
-        badges: List[str] = []
-        if f.id in root_cause_ids:
-            badges.append('<span class="root-badge">ROOT CAUSE</span>')
-        elif f.id in secondary_ids:
-            badges.append('<span class="sec-badge">SECONDARY</span>')
-        if f.timeline.staleness_status == "STALE":
-            badges.append('<span class="stale-badge">⏰ STALE</span>')
-        elif f.timeline.staleness_status == "POSSIBLY_RESOLVED":
-            badges.append('<span class="resolved-badge">🔄 POSSIBLY RESOLVED</span>')
-
-        # Time range label
-        time_label = ""
-        if f.timeline.first_seen:
-            fs = f.timeline.first_seen.strftime("%Y-%m-%d %H:%M")
-            if f.timeline.last_seen and f.timeline.last_seen != f.timeline.first_seen:
-                # Same day → show only time for last_seen
-                if f.timeline.last_seen.date() == f.timeline.first_seen.date():
-                    time_label = f"{fs} → {f.timeline.last_seen.strftime('%H:%M')}"
-                else:
-                    time_label = f"{fs} → {f.timeline.last_seen.strftime('%Y-%m-%d %H:%M')}"
-            else:
-                time_label = fs
-
-        # Fixes list
-        fixes_html = ""
-        if f.fixes:
-            items = "".join(f'<li>{_escape(fix)}</li>' for fix in f.fixes[:5])
-            fixes_html = (
-                '<div class="tl-fixes">'
-                '<strong>Recommended Actions:</strong>'
-                f'<ul>{items}</ul>'
-                '</div>'
-            )
-
-        # Matched log lines with source labels
-        log_lines_html = ""
-        if f.matched_lines:
-            shown = f.matched_lines[:30]
-            total_hits = f.hit_count
-            count_lbl = (
-                f"showing {len(shown)} of {total_hits:,}"
-                if total_hits > len(shown) else str(len(shown))
-            )
-            rows_html = ""
-            for src, line in shown:
-                src_name = _escape(os.path.basename(src) if src else "unknown")
-                line_text = _escape(str(line)[:500])
-                rows_html += (
-                    f'<div class="tl-log-row">'
-                    f'<span class="tl-log-src">{src_name}</span>'
-                    f'<span class="tl-log-line">{line_text}</span>'
-                    f'</div>'
-                )
-            log_lines_html = (
-                f'<div class="tl-logs">'
-                f'<div class="tl-logs-hdr">📄 Matched Log Lines ({count_lbl})</div>'
-                f'<div class="tl-logs-body">{rows_html}</div>'
-                f'</div>'
-            )
-
-        first_iso = f.timeline.first_seen.isoformat() if f.timeline.first_seen else ""
-        last_iso = f.timeline.last_seen.isoformat() if f.timeline.last_seen else ""
-        meta = f'{f.hit_count:,} hit{"s" if f.hit_count != 1 else ""}'
-        if time_label:
-            meta += f' · {_escape(time_label)}'
-
-        finding_rows.append(
-            f'<details class="tl-finding" data-id="{_escape(f.id)}" '
-            f'data-first="{first_iso}" data-last="{last_iso}">'
-            f'<summary class="tl-finding-summary">'
-            f'<span class="tl-sev-pill" style="background:{sev_color}">{f.severity}</span>'
-            f'<code class="tl-finding-id">{_escape(f.id)}</code>'
-            f'<span class="tl-finding-name">{_escape(f.name)}</span>'
-            f'<span class="tl-finding-meta">{meta}</span>'
-            f'{"".join(badges)}'
-            f'</summary>'
-            f'<div class="tl-finding-body">'
-            f'<p class="tl-finding-desc">{_escape(f.description or "")}</p>'
-            f'{fixes_html}'
-            f'{log_lines_html}'
-            f'</div>'
-            f'</details>'
-        )
-
-    findings_list_html = "\n".join(finding_rows)
-
-    # ── Full detail accordion (rich per-finding content) ─────────────────────
-    detail_section = ""
-    if findings_detail_html:
-        detail_section = (
-            '<div id="tl-full-details" style="margin-top:2rem;border-top:2px solid #e2e8f0;padding-top:1.5rem;">'
-            '<h3 style="margin-bottom:1rem;color:#1e293b;">🔍 Full Finding Details</h3>'
-            + findings_detail_html +
-            '</div>'
-        )
-
-    # ── Chart HTML block ──────────────────────────────────────────────────────
-    chart_html = ""
-    if has_chart:
-        chart_html = f"""
-      <p style="font-size:0.85rem;color:#64748b;margin-bottom:0.5rem;">
-        Click/drag the chart to filter findings by time range.
-      </p>
-      <div id="timeline-container" style="position:relative;background:#0f172a;border-radius:8px;padding:16px;margin-bottom:12px;">
-        <canvas id="timeline-canvas" style="width:100%;height:220px;cursor:crosshair;"></canvas>
-        <div id="timeline-tooltip" style="display:none;position:absolute;background:#1e293b;border:1px solid #334155;border-radius:6px;padding:8px 12px;color:#e2e8f0;font-size:12px;pointer-events:none;z-index:10;max-width:300px;"></div>
-        <div id="timeline-selection" style="display:none;position:absolute;top:16px;height:220px;background:rgba(59,130,246,0.15);border-left:2px solid #3b82f6;border-right:2px solid #3b82f6;pointer-events:none;"></div>
-      </div>
-      <div id="timeline-legend" style="display:flex;gap:16px;margin-bottom:8px;font-size:12px;color:#94a3b8;">
-        <span><span style="display:inline-block;width:10px;height:10px;background:#ef4444;border-radius:50%;margin-right:4px;"></span>Critical</span>
-        <span><span style="display:inline-block;width:10px;height:10px;background:#f97316;border-radius:50%;margin-right:4px;"></span>High</span>
-        <span><span style="display:inline-block;width:10px;height:10px;background:#3b82f6;border-radius:50%;margin-right:4px;"></span>Medium</span>
-        <span><span style="display:inline-block;width:10px;height:10px;background:#94a3b8;border-radius:50%;margin-right:4px;"></span>Low/Info</span>
-      </div>"""
-
-    # ── Chart JS ──────────────────────────────────────────────────────────────
-    chart_js = ""
-    if has_chart:
-        chart_js = f"""
-    <script>
-    (function() {{
-      const entries = {entries_json};
-      const events = {timestamps_json};
-      const sevColors = {{"CRITICAL":"#ef4444","HIGH":"#f97316","MEDIUM":"#3b82f6","LOW":"#94a3b8","INFO":"#64748b"}};
-
-      events.forEach(e => e._ts = new Date(e.ts));
-      entries.forEach(e => {{ e._first = new Date(e.first); e._last = new Date(e.last); }});
-
-      if (!events.length) return;
-
-      const allTimes = events.map(e => e._ts.getTime());
-      const tMin = Math.min(...allTimes);
-      const tMax = Math.max(...allTimes);
-      const tRange = Math.max(1, tMax - tMin);
-
-      const canvas = document.getElementById('timeline-canvas');
-      const ctx = canvas.getContext('2d');
-      const dpr = window.devicePixelRatio || 1;
-
-      function resizeCanvas() {{
-        const rect = canvas.parentElement.getBoundingClientRect();
-        canvas.width = rect.width * dpr;
-        canvas.height = 220 * dpr;
-        canvas.style.width = rect.width + 'px';
-        canvas.style.height = '220px';
-        ctx.scale(dpr, dpr);
-      }}
-      resizeCanvas();
-
-      const W = canvas.width / dpr;
-      const H = 220;
-      const padL = 50, padR = 20, padT = 20, padB = 40;
-      const chartW = W - padL - padR;
-      const chartH = H - padT - padB;
-
-      const numBins = Math.min(Math.floor(chartW), 200);
-      const binWidth = tRange / numBins;
-      const bins = Array.from({{length: numBins}}, () => ({{total:0, critical:0, high:0, medium:0, low:0, events:[]}}));
-
-      events.forEach(e => {{
-        const idx = Math.min(numBins - 1, Math.floor((e._ts.getTime() - tMin) / binWidth));
-        bins[idx].total++;
-        if (e.sev === 'CRITICAL') bins[idx].critical++;
-        else if (e.sev === 'HIGH') bins[idx].high++;
-        else if (e.sev === 'MEDIUM') bins[idx].medium++;
-        else bins[idx].low++;
-        if (bins[idx].events.length < 5) bins[idx].events.push(e);
-      }});
-
-      const maxCount = Math.max(1, ...bins.map(b => b.total));
-
-      function draw() {{
-        ctx.clearRect(0, 0, W, H);
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(0, 0, W, H);
-
-        ctx.strokeStyle = '#1e293b';
-        ctx.lineWidth = 1;
-        for (let i = 0; i <= 4; i++) {{
-          const y = padT + (chartH * i / 4);
-          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
-          const val = Math.round(maxCount * (1 - i / 4));
-          ctx.fillStyle = '#64748b'; ctx.font = '10px system-ui';
-          ctx.textAlign = 'right'; ctx.fillText(val, padL - 8, y + 4);
-        }}
-
-        ctx.fillStyle = '#64748b'; ctx.font = '10px system-ui'; ctx.textAlign = 'center';
-        for (let i = 0; i <= 5; i++) {{
-          const frac = i / 5;
-          const x = padL + frac * chartW;
-          const t = new Date(tMin + frac * tRange);
-          const lbl = t.toLocaleString('en-US', {{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}});
-          ctx.fillText(lbl, x, H - 8);
-          ctx.strokeStyle = '#1e293b';
-          ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, H - padB); ctx.stroke();
-        }}
-
-        const bw = chartW / numBins;
-        const sevLayers = [
-          {{key:'critical', color:'rgba(239,68,68,0.7)'}},
-          {{key:'high',     color:'rgba(249,115,22,0.6)'}},
-          {{key:'medium',   color:'rgba(59,130,246,0.5)'}},
-          {{key:'low',      color:'rgba(148,163,184,0.4)'}},
-        ];
-
-        bins.forEach((bin, i) => {{
-          const x = padL + i * bw;
-          let yOffset = 0;
-          sevLayers.forEach(layer => {{
-            const count = bin[layer.key];
-            if (count > 0) {{
-              const barH = (count / maxCount) * chartH;
-              ctx.fillStyle = layer.color;
-              ctx.fillRect(x, padT + chartH - yOffset - barH, bw - 1, barH);
-              yOffset += barH;
-            }}
-          }});
-        }});
-
-        ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        bins.forEach((bin, i) => {{
-          const x = padL + (i + 0.5) * bw;
-          const y = padT + chartH - (bin.total / maxCount) * chartH;
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }});
-        ctx.stroke();
-
-        ctx.save();
-        ctx.translate(12, padT + chartH / 2);
-        ctx.rotate(-Math.PI / 2);
-        ctx.fillStyle = '#94a3b8'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
-        ctx.fillText('Events', 0, 0);
-        ctx.restore();
-      }}
-      draw();
-
-      // Hover tooltip
-      const tooltip = document.getElementById('timeline-tooltip');
-      canvas.addEventListener('mousemove', function(e) {{
-        const rect = canvas.getBoundingClientRect();
-        const mx = e.clientX - rect.left;
-        const binIdx = Math.floor((mx - padL) / (chartW / numBins));
-        if (binIdx < 0 || binIdx >= numBins) {{ tooltip.style.display = 'none'; return; }}
-        const bin = bins[binIdx];
-        const t = new Date(tMin + (binIdx + 0.5) * binWidth);
-        const timeStr = t.toLocaleString('en-US', {{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}});
-        let html = '<strong>' + timeStr + '</strong><br>Events: ' + bin.total;
-        if (bin.critical) html += ' <span style="color:#ef4444">(' + bin.critical + ' crit)</span>';
-        if (bin.high) html += ' <span style="color:#f97316">(' + bin.high + ' high)</span>';
-        html += '<br>';
-        bin.events.forEach(ev => {{ html += '<span style="color:' + (sevColors[ev.sev] || '#94a3b8') + '">' + ev.id + '</span> '; }});
-        tooltip.innerHTML = html;
-        tooltip.style.display = 'block';
-        tooltip.style.left = Math.min(mx + 10, rect.width - 200) + 'px';
-        tooltip.style.top = (e.clientY - rect.top - 60) + 'px';
-      }});
-      canvas.addEventListener('mouseleave', () => {{ tooltip.style.display = 'none'; }});
-
-      // Filter findings list by time range
-      const filterStatus = document.getElementById('tl-filter-status');
-      const filterClear = document.getElementById('tl-filter-clear');
-
-      function filterFindings(t1, t2) {{
-        const rows = document.querySelectorAll('.tl-finding');
-        let visible = 0;
-        rows.forEach(row => {{
-          const first = new Date(row.dataset.first).getTime();
-          const last = new Date(row.dataset.last).getTime();
-          const show = !t1 || (first <= t2 && last >= t1);
-          row.style.display = show ? '' : 'none';
-          if (show) visible++;
-        }});
-        if (t1) {{
-          filterStatus.textContent = 'Showing ' + visible + ' of {n_findings} finding{"s" if n_findings != 1 else ""} in selected range';
-          filterClear.style.display = '';
-        }} else {{
-          filterStatus.textContent = 'Showing all {n_findings} finding{"s" if n_findings != 1 else ""}';
-          filterClear.style.display = 'none';
-        }}
-      }}
-
-      window.tlClearFilter = function() {{
-        filterFindings(null, null);
-        selDiv.style.display = 'none';
-      }};
-
-      // Click/drag on chart to filter
-      let selStart = null;
-      const selDiv = document.getElementById('timeline-selection');
-
-      canvas.addEventListener('mousedown', function(e) {{
-        const rect = canvas.getBoundingClientRect();
-        selStart = e.clientX - rect.left;
-        selDiv.style.left = (selStart + 16) + 'px';
-        selDiv.style.width = '0px';
-        selDiv.style.display = 'block';
-      }});
-
-      canvas.addEventListener('mousemove', function(e) {{
-        if (selStart === null) return;
-        const rect = canvas.getBoundingClientRect();
-        const mx = e.clientX - rect.left;
-        const left = Math.min(selStart, mx);
-        const width = Math.abs(mx - selStart);
-        selDiv.style.left = (left + 16) + 'px';
-        selDiv.style.width = width + 'px';
-      }});
-
-      canvas.addEventListener('mouseup', function(e) {{
-        if (selStart === null) return;
-        const rect = canvas.getBoundingClientRect();
-        const mx = e.clientX - rect.left;
-        const x1 = Math.min(selStart, mx);
-        const x2 = Math.max(selStart, mx);
-        selStart = null;
-
-        const tFrac1 = Math.max(0, (x1 - padL) / chartW);
-        const tFrac2 = Math.min(1, (x2 - padL) / chartW);
-        const t1 = tMin + tFrac1 * tRange;
-        const t2 = tMin + tFrac2 * tRange;
-        // Single click → expand a small window around the click
-        const tStart = (x2 - x1 < 5) ? t1 - tRange * 0.02 : t1;
-        const tEnd   = (x2 - x1 < 5) ? t1 + tRange * 0.02 : t2;
-
-        filterFindings(tStart, tEnd);
-      }});
-
-      window.addEventListener('resize', () => {{ resizeCanvas(); draw(); }});
-    }})();
-    </script>"""
-
-    return f"""
-    <div class="section" id="interactive-timeline-section">
-      <h2>📊 Event Timeline &amp; Findings</h2>
-      <div class="sev-summary">{sev_summary}</div>
-      {staleness_html}
-      {chart_html}
-      <div id="tl-filter-bar">
-        <span id="tl-filter-status">Showing all {n_findings} finding{"s" if n_findings != 1 else ""}</span>
-        <button id="tl-filter-clear" onclick="tlClearFilter()" style="display:none">✕ Clear filter</button>
-      </div>
-      <div id="tl-findings-list">
-        {findings_list_html}
-      </div>
-      {detail_section}
-    </div>
-    {chart_js}
-    """
 
 
 def _build_staleness_summary_html(findings: List[Finding]) -> str:
@@ -1833,6 +1257,7 @@ def generate_json_report(
     hours: int,
     report_path: str,
     sysinfo: SystemInfo,
+    power_model: Optional[Dict] = None,
 ) -> None:
     root_cause_ids = {r.id for r in root_causes}
     coverage = _summarize_source_coverage(collector)
@@ -1844,7 +1269,7 @@ def generate_json_report(
             "os_version":     f"{sysinfo.os_name} {sysinfo.os_version}",
             "zscaler_version": sysinfo.zscaler_ver,
             "hours_analyzed": hours,
-            "log_directory":  collector.found_log_dir,
+            "log_directory":  getattr(collector, "source_bundle_path", None) or collector.found_log_dir,
             "log_files":      collector.log_files,
             "source_coverage": coverage,
         },
@@ -1860,10 +1285,14 @@ def generate_json_report(
             {
                 **f.to_dict(),
                 "is_root_cause": f.id in root_cause_ids,
+                "unexplained": bool(getattr(f, "unexplained", False)),
                 "is_secondary":  f.id in secondary_ids,
+                "sleep_time": bool(getattr(f, "sleep_time", False)),
+                "power_context": getattr(f, "power_context", None),
             }
             for f in findings
         ],
+        "power_model": power_model,
         "collection_warnings": collector.errors,
     }
     with open(report_path, "w", encoding="utf-8") as fh:

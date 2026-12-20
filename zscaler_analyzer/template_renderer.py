@@ -10,20 +10,26 @@ from typing import Dict, Any, Optional
 
 try:
     from jinja2 import Environment, FileSystemLoader, select_autoescape
+    from markupsafe import Markup
     JINJA2_AVAILABLE = True
 except ImportError:
     JINJA2_AVAILABLE = False
+    Markup = str  # type: ignore[misc,assignment]
 
 
-def _escape_html(text: str) -> str:
-    """Escape HTML special characters."""
-    if not isinstance(text, str):
-        return str(text)
-    return (text.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace('"', "&quot;")
-                .replace("'", "&#39;"))
+def _escape_html(text: Any) -> Any:
+    """Escape HTML special characters once and mark safe for Jinja2 autoescape."""
+    if JINJA2_AVAILABLE and isinstance(text, Markup):
+        return text
+    s = text if isinstance(text, str) else str(text)
+    escaped = (
+        s.replace("&", "&amp;")
+         .replace("<", "&lt;")
+         .replace(">", "&gt;")
+         .replace('"', "&quot;")
+         .replace("'", "&#39;")
+    )
+    return Markup(escaped) if JINJA2_AVAILABLE else escaped
 
 
 def _severity_color(severity: str) -> str:
@@ -55,7 +61,7 @@ def _format_number(num: int) -> str:
     return f"{num:,}"
 
 
-def _custom_filters(env: Environment) -> None:
+def _custom_filters(env: "Environment") -> None:
     """Register custom Jinja2 filters."""
     env.filters['escape_html'] = _escape_html
     env.filters['severity_color'] = _severity_color

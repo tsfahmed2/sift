@@ -97,14 +97,66 @@ def _is_sift_output_file(basename: str) -> bool:
 # timestamp) or a continuation of the previous one (no timestamp).
 _LINE_TIMESTAMP_RE = re.compile(
     r"^\s*(?:"
-    r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}"     # 2026-04-27 12:44:24
+    r"\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}"  # 2026-04-27 or 2026/04/27 12:44:24
     r"|\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}:\d{2}" # 04/27/2026 12:44:24
-    r"|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}" # Apr 27 12:44:24 (syslog)
+    r"|(?:<\d+>)?[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}" # [<pri>]Apr 27 12:44:24
     r"|\[[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}" # [Apr 27 12:44:24]
-    r"|\d{2}:\d{2}:\d{2}\.\d+"                     # bare HH:MM:SS.ffffff
-    r"|<\d+>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"  # RFC 5424 syslog: <pri>ISO
+    r"|\d{2}:\d{2}:\d{2}\.\d+"                       # bare HH:MM:SS.ffffff
+    r"|<\d+>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"     # RFC 5424 syslog: <pri>ISO
     r")"
 )
+
+
+def _line_starts_with_timestamp(line: str, extra_res: Tuple[re.Pattern, ...] = ()) -> bool:
+    if _LINE_TIMESTAMP_RE.match(line):
+        return True
+    for rx in extra_res:
+        if rx.match(line):
+            return True
+    return False
+
+
+def _custom_line_start_res() -> Tuple[re.Pattern, ...]:
+    try:
+        from .product_config import timestamp_formats
+        compiled = []
+        for entry in timestamp_formats():
+            pat = entry.get("line_start_regex") or entry.get("regex")
+            if pat:
+                try:
+                    compiled.append(re.compile(pat))
+                except re.error:
+                    continue
+        return tuple(compiled)
+    except Exception:
+        return ()
+
+
+_MERGED_WARNING = "Lines merged: "
+_TIME_OF_DAY_RE = re.compile(r"\d{1,2}:\d{2}:\d{2}")
+
+
+def _merged_warning(filepath: str, before: List[str], n_after: int) -> Optional[str]:
+    """A log whose lines carry a time but do not start with a recognised
+    timestamp is merged into a few very long records, and every detection
+    on it is then unreliable. Say so instead of analysing it silently.
+    Multi-line records (JSON dumps, traceroute output) merge too, but their
+    continuation lines carry no time and are left alone."""
+    name = os.path.basename(filepath).lower()
+    if not (".log" in name or name.endswith((".txt", ".csv"))):
+        return None                   # crash reports, plists, JSON: merging is expected
+    n_before = len(before)
+    if n_before < 20 or n_after * 10 > n_before:
+        return None
+    extra_ts_res = _custom_line_start_res()
+    n_odd = sum(1 for line in before
+                if not _line_starts_with_timestamp(line, extra_ts_res) and _TIME_OF_DAY_RE.search(line[:80]))
+    if n_odd * 2 < n_before:
+        return None
+    return (f"{_MERGED_WARNING}{os.path.basename(filepath)} has {n_before:,} lines; "
+            f"{n_odd:,} carry a time but do not start with a timestamp Sift recognises, "
+            f"so the file was joined into {n_after:,} record(s). Findings from this "
+            "file are unreliable.")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -127,7 +179,7 @@ def _get_product_version() -> str:
                     r = subprocess.run(
                         ["/usr/libexec/PlistBuddy", "-c",
                          f"Print {plist_key}", path],
-                        capture_output=True, text=True, timeout=5,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
                     )
                     if r.returncode == 0 and r.stdout.strip():
                         return r.stdout.strip()
@@ -136,7 +188,7 @@ def _get_product_version() -> str:
                 try:
                     r = subprocess.run(
                         ["defaults", "read", path, plist_key],
-                        capture_output=True, text=True, timeout=5,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
                     )
                     if r.returncode == 0 and r.stdout.strip():
                         return r.stdout.strip()
@@ -166,7 +218,7 @@ def _get_product_version() -> str:
         ver_file = linux_cfg.get("version_file", "")
         if ver_file and os.path.isfile(ver_file):
             try:
-                with open(ver_file) as f:
+                with open(ver_file, "r", encoding="utf-8", errors="replace") as f:
                     return f.read().strip()
             except Exception:
                 pass
@@ -175,7 +227,7 @@ def _get_product_version() -> str:
             try:
                 r = subprocess.run(
                     ["dpkg", "-l"],
-                    capture_output=True, text=True, timeout=5,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
                 )
                 if r.returncode == 0:
                     for line in r.stdout.splitlines():
@@ -188,7 +240,7 @@ def _get_product_version() -> str:
             try:
                 r = subprocess.run(
                     ["rpm", "-qa"],
-                    capture_output=True, text=True, timeout=5,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
                 )
                 if r.returncode == 0:
                     for line in r.stdout.splitlines():
@@ -336,7 +388,7 @@ class SystemInfo:
             ver = self._run("lsb_release", "-ds")
             if not ver:
                 try:
-                    with open("/etc/os-release", "r") as f:
+                    with open("/etc/os-release", "r", encoding="utf-8", errors="replace") as f:
                         for line in f:
                             if line.startswith("PRETTY_NAME="):
                                 ver = line.split("=", 1)[1].strip().strip('"')
@@ -348,7 +400,11 @@ class SystemInfo:
     @staticmethod
     def _run(*args: str) -> str:
         try:
-            r = subprocess.run(list(args), capture_output=True, text=True, timeout=10)
+            r = subprocess.run(
+                list(args),
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=10,
+            )
             return r.stdout.strip() if r.returncode == 0 else ""
         except Exception:
             return ""
@@ -930,6 +986,7 @@ class LogCollector:
         # When sift extracts a DART bundle ZIP into a temp dir, this holds the
         # temp dir path so it can be cleaned up after analysis.
         self._dart_tmpdir: Optional[str] = None
+        self.source_bundle_path: Optional[str] = None
         # Absolute time range (overrides hours-based relative window)
         self.time_start: Optional[datetime.datetime] = time_start
         self.time_end: Optional[datetime.datetime] = time_end
@@ -990,18 +1047,30 @@ class LogCollector:
                 )
                 return False
 
-            # ── ZIP archive path ────────────────────────────────────────────
-            # When the user passes a path to a .zip file sift extracts it to a
-            # temporary directory and proceeds as if they had pointed at the
-            # extracted folder. This is the primary DART bundle delivery format:
-            # "DARTBundle_hostname_2026-05-04.zip" → temp dir → analysis.
-            if os.path.isfile(resolved) and resolved.lower().endswith(".zip"):
-                extracted = self._extract_zip_bundle(resolved)
+            # ── ZIP / TAR archive bundle path ──────────────────────────────
+            # When the user passes a path to a .zip, .tar.gz, .tgz, or .tar
+            # archive, Sift extracts it to a temporary directory and proceeds
+            # in offline bundle mode.
+            low_res = resolved.lower()
+            if os.path.isfile(resolved) and (
+                low_res.endswith(".zip")
+                or low_res.endswith(".tar.gz")
+                or low_res.endswith(".tgz")
+                or low_res.endswith(".tar")
+            ):
+                extracted = (
+                    self._extract_zip_bundle(resolved)
+                    if low_res.endswith(".zip")
+                    else self._extract_tar_bundle(resolved)
+                )
                 if extracted is None:
                     return False
-                self._dart_tmpdir = extracted
+                if not self._dart_tmpdir:
+                    self._dart_tmpdir = extracted
+                self.source_bundle_path = resolved
+                self.skip_mtime_filter = True
                 self.found_log_dir = extracted
-                self._vprint(f"Extracted ZIP bundle → {extracted}")
+                self._vprint(f"Extracted archive bundle → {extracted}")
                 self._check_dart_bundle(extracted)
                 return True
             # ────────────────────────────────────────────────────────────────
@@ -1067,12 +1136,47 @@ class LogCollector:
 
             tmpdir = tempfile.mkdtemp(prefix="sift_dart_")
             try:
+                _MAX_ZIP_FILES = 10_000
+                _MAX_ZIP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB cap against zip bombs
+                root_real = os.path.realpath(tmpdir)
+                total_bytes = 0
+                file_count = 0
                 with zipfile.ZipFile(zip_path, "r") as zf:
-                    zf.extractall(tmpdir)
+                    for info in zf.infolist():
+                        # Skip directories and symlinks
+                        if info.is_dir():
+                            continue
+                        if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                            continue
+                        dest = os.path.realpath(os.path.join(root_real, info.filename))
+                        if not dest.startswith(root_real + os.sep):
+                            continue  # path-traversal guard
+                        file_count += 1
+                        if file_count > _MAX_ZIP_FILES:
+                            self.errors.append(
+                                f"ZIP archive {fname} exceeded {_MAX_ZIP_FILES} files; remaining entries skipped"
+                            )
+                            break
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        with zf.open(info, "r") as src_f, open(dest, "wb") as dst_f:
+                            while True:
+                                chunk = src_f.read(65536)
+                                if not chunk:
+                                    break
+                                total_bytes += len(chunk)
+                                if total_bytes > _MAX_ZIP_BYTES:
+                                    raise ValueError(
+                                        f"ZIP archive exceeded {_MAX_ZIP_BYTES // (1024 * 1024)} MB decompressed size limit"
+                                    )
+                                dst_f.write(chunk)
             except Exception as exc:
                 shutil.rmtree(tmpdir, ignore_errors=True)
                 self.errors.append(f"Failed to extract {fname}: {exc}")
                 return None
+
+            self._dart_tmpdir = tmpdir
+            import atexit as _atexit
+            _atexit.register(self.cleanup)
 
             # If the ZIP unpacks to a single top-level directory, descend
             # into it — this is the standard DART bundle layout.
@@ -1092,6 +1196,72 @@ class LogCollector:
             self.errors.append(f"Unexpected error extracting {fname}: {exc}")
             return None
 
+    def _extract_tar_bundle(self, tar_path: str) -> Optional[str]:
+        """Extract a .tar / .tar.gz / .tgz archive bundle with path-traversal,
+        symlink, file-count, and 2 GiB streaming decompressed-byte guards."""
+        import tarfile
+        fname = os.path.basename(tar_path)
+        _log(f"  📦 Extracting TAR bundle: {fname} …")
+        try:
+            if not tarfile.is_tarfile(tar_path):
+                self.errors.append(f"Not a valid TAR archive: {fname}")
+                return None
+
+            tmpdir = tempfile.mkdtemp(prefix="sift_dart_")
+            try:
+                _MAX_TAR_FILES = 10_000
+                _MAX_TAR_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB cap
+                root_real = os.path.realpath(tmpdir)
+                total_bytes = 0
+                file_count = 0
+                with tarfile.open(tar_path, "r:*") as tf:
+                    for member in tf:
+                        if not member.isfile():
+                            continue  # skip directories, symlinks, hardlinks, FIFOs, devices
+                        dest = os.path.realpath(os.path.join(root_real, member.name))
+                        if not dest.startswith(root_real + os.sep):
+                            continue  # path-traversal guard
+                        file_count += 1
+                        if file_count > _MAX_TAR_FILES:
+                            self.errors.append(
+                                f"TAR archive {fname} exceeded {_MAX_TAR_FILES} files; remaining entries skipped"
+                            )
+                            break
+                        src_f = tf.extractfile(member)
+                        if src_f is None:
+                            continue
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        with src_f, open(dest, "wb") as dst_f:
+                            while True:
+                                chunk = src_f.read(65536)
+                                if not chunk:
+                                    break
+                                total_bytes += len(chunk)
+                                if total_bytes > _MAX_TAR_BYTES:
+                                    raise ValueError(
+                                        f"TAR archive exceeded {_MAX_TAR_BYTES // (1024 * 1024)} MB decompressed size limit"
+                                    )
+                                dst_f.write(chunk)
+            except Exception as exc:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                self.errors.append(f"Failed to extract {fname}: {exc}")
+                return None
+
+            self._dart_tmpdir = tmpdir
+            import atexit as _atexit
+            _atexit.register(self.cleanup)
+
+            entries = [e for e in os.listdir(tmpdir) if not e.startswith("__MACOSX")]
+            if len(entries) == 1:
+                candidate = os.path.join(tmpdir, entries[0])
+                if os.path.isdir(candidate):
+                    _log(f"  → single top-level directory: {entries[0]}/")
+                    return candidate
+            return tmpdir
+        except Exception as exc:
+            self.errors.append(f"Unexpected error extracting {fname}: {exc}")
+            return None
+
     def cleanup(self) -> None:
         """Remove any temporary directory created during ZIP extraction.
 
@@ -1106,7 +1276,6 @@ class LogCollector:
                 pass
             self._dart_tmpdir = None
 
-    @staticmethod
     @staticmethod
     def _join_wrapped_lines(raw_lines: List[str],
                              max_join_len: int = 32768) -> List[str]:
@@ -1132,11 +1301,12 @@ class LogCollector:
         Idempotent: lines that already have timestamps pass through.
         """
         out: List[str] = []
+        extra_ts_res = _custom_line_start_res()
         for line in raw_lines:
             if not line:
                 continue
             stripped = line.lstrip()
-            if (out and not _LINE_TIMESTAMP_RE.match(stripped)
+            if (out and not _line_starts_with_timestamp(stripped, extra_ts_res)
                     and len(out[-1]) + len(stripped) + 1 < max_join_len):
                 # Continuation — append to previous line. Keep a single
                 # space separator so the joined text reads cleanly.
@@ -1168,9 +1338,9 @@ class LogCollector:
         fname = os.path.basename(filepath)
         try:
             opener = (
-                gzip.open(filepath, "rt", errors="replace")
+                gzip.open(filepath, "rt", encoding="utf-8", errors="replace")
                 if filepath.endswith(".gz")
-                else open(filepath, "r", errors="replace")
+                else open(filepath, "r", encoding="utf-8", errors="replace")
             )
             kept = 0
             with opener as fh:
@@ -1264,14 +1434,17 @@ class LogCollector:
             if filepath.endswith(".log.zip") or filepath.endswith("_log.zip") or (
                 _ext == ".zip" and "log" in fname.lower()
             ):
-                decoded = _decompress_log_zip(filepath, include_debug)
-                # Join wrapped continuations into their timestamped parent
-                # so multi-line events (TrayPolicy JSON dumps, large payload
-                # logs) keep their context.
+                decoded = _decompress_log_zip(filepath, include_debug=True)
+                # Join wrapped continuations into their timestamped parent BEFORE
+                # filtering DBG/DEBUG lines so orphan DBG continuations don't
+                # merge onto preceding INF/ERR records.
+                before = decoded
                 decoded = LogCollector._join_wrapped_lines(decoded)
                 for line in decoded:
+                    if not include_debug and re.search(r'\bDBG\b|\bDEBUG\b', line):
+                        continue
                     result_lines.append((filepath, line))
-                return filepath, result_lines, None
+                return filepath, result_lines, _merged_warning(filepath, before, len(decoded))
 
             # .snapshot files come in two flavors:
             #   - macOS: ASCII text — `sample` command output (stack traces)
@@ -1297,7 +1470,7 @@ class LogCollector:
                     # Binary crash dump — never useful for text regex
                     # matching, and produces false positives if read.
                     return filepath, [], None
-                with open(filepath, "r", errors="replace") as f:
+                with open(filepath, "r", encoding="utf-8", errors="replace") as f:
                     for line in f:
                         line = line.rstrip()
                         if not line:
@@ -1309,7 +1482,7 @@ class LogCollector:
 
             # macOS .diag files
             if _ext == ".diag":
-                with open(filepath, "r", errors="replace") as f:
+                with open(filepath, "r", encoding="utf-8", errors="replace") as f:
                     for line in f:
                         line = line.rstrip()
                         if not line:
@@ -1366,19 +1539,46 @@ class LogCollector:
             if _ext in (".zip", ".tar", ".bin", ".dat"):
                 return filepath, [], None
 
-            # Text file processing
-            opener = (
-                gzip.open(filepath, "rt", errors="replace")
-                if filepath.endswith(".gz")
-                else open(filepath, "r", errors="replace")
-            )
-            # First pass: collect raw lines so the wrapped-line joiner can
-            # merge continuations into their timestamped parent. Second
-            # pass: filter (DEBUG / blank / sanitize) and emit.
+            # Text file processing (auto-detect UTF-16LE/BE vs UTF-8 and cap .gz decompression)
+            _MAX_GZ_BYTES = 512 * 1024 * 1024
+            if filepath.endswith(".gz"):
+                opener = gzip.open(filepath, "rt", encoding="utf-8", errors="replace")
+            else:
+                text_enc = "utf-8"
+                try:
+                    with open(filepath, "rb") as _bf:
+                        _head = _bf.read(512)
+                    if _head.startswith(b"\xff\xfe"):
+                        text_enc = "utf-16-le"
+                    elif _head.startswith(b"\xfe\xff"):
+                        text_enc = "utf-16-be"
+                    elif _head.startswith(b"\xef\xbb\xbf"):
+                        text_enc = "utf-8-sig"
+                    elif len(_head) >= 4 and b"\x00" in _head:
+                        _even = sum(1 for _b in _head[0::2] if _b == 0)
+                        _odd = sum(1 for _b in _head[1::2] if _b == 0)
+                        _half = max(1, len(_head) // 2)
+                        if _odd / _half >= 0.30 and _even / _half < 0.10:
+                            text_enc = "utf-16-le"
+                        elif _even / _half >= 0.30 and _odd / _half < 0.10:
+                            text_enc = "utf-16-be"
+                except OSError:
+                    pass
+                opener = open(filepath, "r", encoding=text_enc, errors="replace")
             raw: List[str] = []
+            bytes_seen = 0
+            is_gz = filepath.endswith(".gz")
             with opener as f:
                 for line in f:
-                    line = line.rstrip()
+                    if is_gz:
+                        bytes_seen += len(line)
+                        if bytes_seen > _MAX_GZ_BYTES:
+                            raw.append(
+                                f"[INFO] Truncated {os.path.basename(filepath)} "
+                                f"at {_MAX_GZ_BYTES // (1024 * 1024)} MB decompressed limit"
+                            )
+                            break
+                    line = line.lstrip("\ufeff").rstrip()
                     if not line:
                         continue
                     line = _sanitize_binary_line(line)
@@ -1386,12 +1586,13 @@ class LogCollector:
                         raw.append(line)
             # Join wrapped continuations into their parent (preserves
             # timestamp + multi-line event context for downstream operators)
+            before = raw
             raw = LogCollector._join_wrapped_lines(raw)
             for line in raw:
-                if not include_debug and re.search(r'\bDEBUG\b', line):
+                if not include_debug and re.search(r'\bDBG\b|\bDEBUG\b', line):
                     continue
                 result_lines.append((filepath, line))
-            return filepath, result_lines, None
+            return filepath, result_lines, _merged_warning(filepath, before, len(raw))
 
         except PermissionError:
             return filepath, result_lines, (
@@ -1525,9 +1726,15 @@ class LogCollector:
                     )
                 else:
                     range_desc = f"last {self.hours}h mtime filter"
+                if skipped_mtime > 0 and not self.skip_mtime_filter:
+                    hint = (
+                        f" Skipped {skipped_mtime} file(s) older than {range_desc}. "
+                        f"If analyzing an exported bundle, use --analyze-dir (or pass the folder path directly)."
+                    )
+                else:
+                    hint = f" ({range_desc} may exclude older rotated logs)."
                 self.errors.append(
-                    f"No {_cfg_product_name()} log files matched patterns in {self.found_log_dir!r} "
-                    f"({range_desc} may exclude older rotated logs)."
+                    f"No {_cfg_product_name()} log files matched patterns in {self.found_log_dir!r}{hint}"
                 )
             return
 
@@ -1644,6 +1851,10 @@ class LogCollector:
                     continue
                 try:
                     _filepath, file_lines, error = future.result()
+                    if error and error.startswith(_MERGED_WARNING):
+                        self.errors.append(error)       # a warning: keep the lines
+                        _log(f"  ⚠  {error}")
+                        error = None
                     if error:
                         self.errors.append(error)
                         _log(f"  [{completed}/{len(processable)}] ✗ {fname} ({size_str}) — {error[:80]}")
@@ -1777,7 +1988,7 @@ class LogCollector:
             self._vprint(f"Querying unified log: {query[:60]}...")
             try:
                 result = subprocess.run(
-                    cmd, capture_output=True, text=True,
+                    cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                     timeout=self.unified_timeout
                 )
                 if result.returncode != 0:
@@ -1787,7 +1998,7 @@ class LogCollector:
                         cmd_no_info = [c for c in cmd if c != "--info"]
                         try:
                             result = subprocess.run(
-                                cmd_no_info, capture_output=True, text=True,
+                                cmd_no_info, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 timeout=self.unified_timeout
                             )
                         except Exception:
@@ -1988,7 +2199,7 @@ class LogCollector:
             try:
                 self._vprint(f"Querying journal: {' '.join(query_cmd[4:7])}...")
                 result = subprocess.run(
-                    query_cmd, capture_output=True, text=True,
+                    query_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                     timeout=self.unified_timeout
                 )
                 if result.returncode == 0 and result.stdout:
@@ -2019,7 +2230,7 @@ class LogCollector:
         if os.path.isfile(audit_log) and os.access(audit_log, os.R_OK):
             self._vprint("Reading SELinux audit log...")
             try:
-                with open(audit_log, "r", errors="replace") as f:
+                with open(audit_log, "r", encoding="utf-8", errors="replace") as f:
                     for line in f:
                         line = line.rstrip()
                         if not line:
@@ -2127,29 +2338,9 @@ _TS_PATTERNS: List[Tuple[re.Pattern, str]] = [
 
 
 def _extract_timestamp(line: str) -> Optional[datetime.datetime]:
-    """Try to extract a timestamp from a log line. Returns datetime or None.
-
-    Rejects parses more than 1 hour in the future. See `timeline._extract_timestamp`
-    for rationale — corrupted log lines or PIDs that superficially match one of
-    the patterns must not poison the bundle window calculation."""
-    future_cutoff = datetime.datetime.now() + datetime.timedelta(hours=1)
-    for pattern, fmt in _TS_PATTERNS:
-        m = pattern.search(line)
-        if m:
-            try:
-                if fmt:
-                    ts = datetime.datetime.strptime(m.group(1), fmt)
-                else:
-                    # Syslog format — inject current year
-                    ts = datetime.datetime.strptime(
-                        f"{datetime.datetime.now().year} {m.group(1)}",
-                        "%Y %b %d %H:%M:%S"
-                    )
-            except ValueError:
-                continue
-            if ts > future_cutoff:
-                continue
-            return ts
-    return None
+    """Delegate to the unified timestamp parser in ``timeline`` (supports ISO-8601,
+    custom ``product.yaml`` timestamp_formats, UTC+14 future cutoff, and year rollover)."""
+    from .timeline import _extract_timestamp as _tl_extract_ts
+    return _tl_extract_ts(line)
 
 

@@ -1,0 +1,43 @@
+# Regression case: dark-wake duty cycle bundle (reference night 2026-06-08/09)
+# Source: one exported client bundle — representative subset:
+#   tunnel log files from the start, middle and end of the night,
+#   the service log for the day (sleep / wake notifications),
+#   upm_device_events.db (the suspend / resume ledger),
+#   one zdpclassifier .ips crash report.
+# The tunnel logs are the .log.zip files as the client exports them. Debug
+# lines are dropped from zipped logs unless --include-debug is given, so this
+# case sees what a normal run sees. (Unzipped copies keep their debug lines
+# and make debug-only patterns look healthier than they are.)
+# Client log timestamps in this bundle are UTC; the device was at UTC-7, so
+# the suspend 01:37:03 -> 14:49:50 in log time is 18:37 -> 07:49 local.
+# Update bundle_dir to wherever the subset lives in your environment.
+name: dark-wake duty cycle 2026-06-09
+bundle_dir: /path/to/darkwake_subset
+from_date: "2026-06-09"
+clock: utc
+must_fire:
+  - MAC-055   # proxy-health flapping
+  - MAC-057   # proxy accepting connections while the machine is asleep
+  - MAC-058   # failed connections to the service edge
+  - MAC-059   # thundering herd from one endpoint
+  - MAC-060   # zdpclassifier SIGBUS (.ips trace event)
+  - MAC-063   # packet tunnel down through the sleep period
+  - MAC-064   # failure counter climbing past its threshold
+  - ZIA-003   # SERVER_DOWN flapping (the symptom)
+must_not_fire:
+  - VPN-003   # no AnyConnect on this device — historical false positive
+  - VPN-004
+  - VPN-005
+min_hits:
+  MAC-058: 1000
+# Everything the night produced happened while the machine was asleep.
+sleep_time:
+  - MAC-055
+  - MAC-057
+  - MAC-058
+  - MAC-063
+  - MAC-064
+  - ZIA-003
+# A crash report carries no client-log timestamps, so it is never tagged.
+not_sleep_time:
+  - MAC-060

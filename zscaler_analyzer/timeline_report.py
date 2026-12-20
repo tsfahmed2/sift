@@ -56,6 +56,7 @@ from .product_config import (
     author as _cfg_author,
     report_title as _cfg_report_title,
 )
+from .power_model import finding_html as _power_finding_html
 
 
 # =============================================================================
@@ -153,26 +154,11 @@ _TS_PATTERNS: List[Tuple[re.Pattern, Optional[str]]] = [
 
 
 def _extract_ts(line: str) -> Optional[datetime.datetime]:
-    """Local timestamp parser. Same future-cutoff guard as
-    timeline._extract_timestamp so 2126-dated artifacts don't pollute
-    the connectivity timeline / state-change classifiers."""
-    future_cutoff = datetime.datetime.now() + datetime.timedelta(hours=1)
-    for pat, fmt in _TS_PATTERNS:
-        m = pat.search(line)
-        if m:
-            try:
-                if fmt:
-                    ts = datetime.datetime.strptime(m.group(1), fmt)
-                else:
-                    ts = datetime.datetime.strptime(
-                        f"{datetime.datetime.now().year} {m.group(1)}", "%Y %b %d %H:%M:%S",
-                    )
-            except ValueError:
-                continue
-            if ts > future_cutoff:
-                continue
-            return ts
-    return None
+    """Delegate to ``timeline._extract_timestamp`` so ISO-8601 ``T``, custom
+    ``product.yaml`` formats, UTC+14 future cutoff, and yearless syslog work
+    identically in the connectivity timeline."""
+    from .timeline import _extract_timestamp as _tl_extract_ts
+    return _tl_extract_ts(line)
 
 
 # =============================================================================
@@ -320,17 +306,39 @@ def _build_classifier(component_key: str, cfg: Dict[str, Any]):
             pass
 
     # Prefilter: cheap substring checks to avoid running regex on every line.
-    # Only run the classifier on lines containing at least one of these
-    # component-specific substrings (all checked case-insensitively via
-    # line_lower). Lines without any keyword cannot possibly match.
-    _PREFILTER_BY_COMPONENT = {
-        "primary":   ("zapp status:", "zphm:", "zia state changed", "sme"),
-        "secondary": ("zapp status:", "zpa state changed", "zpn", "broker"),
-        "vpn":       ("vpn", "anyconnect", "secureclient", "globalprotect", "openvpn"),
-        "network":   ("network", "wifi", "wi-fi", "wlan", "ethernet", "adapter",
-                      "ncsi", "getcurrentnetworktype", "zevent::"),
-    }
-    prefilter = _PREFILTER_BY_COMPONENT.get(component_key)
+    # Honour explicit `prefilter_keywords` in product.yaml / timeline.yaml first;
+    # otherwise derive literal anchors automatically from the configured patterns
+    # via AST analysis so non-Zscaler products are never silently filtered out.
+    explicit_pf = cfg.get("prefilter_keywords")
+    if isinstance(explicit_pf, list) and explicit_pf:
+        prefilter: Optional[Tuple[str, ...]] = tuple(
+            str(k).lower() for k in explicit_pf if k
+        )
+    else:
+        from .utils import _extract_pattern_anchors
+        raw_pats: List[str] = []
+        if cfg.get("state_pattern"):
+            raw_pats.append(str(cfg["state_pattern"]))
+        if cfg.get("state_keyword_pattern"):
+            raw_pats.append(str(cfg["state_keyword_pattern"]))
+        for k in cfg.get("up_keywords", []) or []:
+            if k:
+                raw_pats.append(str(k))
+        for k in cfg.get("down_keywords", []) or []:
+            if k:
+                raw_pats.append(str(k))
+        derived_anchors: List[str] = []
+        can_prefilter = bool(raw_pats)
+        for rp in raw_pats:
+            anc = _extract_pattern_anchors(rp)
+            if not anc:
+                can_prefilter = False
+                break
+            for a in anc:
+                al = a.lower()
+                if al not in derived_anchors:
+                    derived_anchors.append(al)
+        prefilter = tuple(derived_anchors) if (can_prefilter and derived_anchors) else None
 
     def classify(line: str, ts: Optional[datetime.datetime]) -> Optional[StateChange]:
         # Fast-path prefilter — skip if the line couldn't possibly match.
@@ -462,14 +470,16 @@ def _parse_ts_from_line(line: str) -> Optional[datetime.datetime]:
 
 def _scan_power_events(collector) -> List[Tuple[datetime.datetime, str]]:
     """
-    Scan collector lines for OS sleep/hibernate/wake events.
-    Returns list of (timestamp, kind) tuples where kind is
-    'sleep', 'hibernate', or 'wake', sorted by timestamp.
+    Scan collector lines (both file logs and OS unified/system logs) for OS
+    sleep/hibernate/wake events. Returns list of (timestamp, kind) tuples
+    sorted by timestamp.
     """
     events: List[Tuple[datetime.datetime, str]] = []
-    lines = getattr(collector, "lines", None) or []
+    lines = (getattr(collector, "lines", None) or []) + (
+        getattr(collector, "unified_lines", None) or []
+    )
     for _source, line in lines:
-        ts = _parse_ts_from_line(line)
+        ts = _extract_ts(line)
         if ts is None:
             continue
         if _POWER_HIBERNATE_RE.search(line):
@@ -1394,8 +1404,11 @@ def _render_references_html(finding) -> str:
             continue
         if not url:
             continue
+        url_stripped = str(url).strip()
+        if not url_stripped.lower().startswith(("https://", "http://")):
+            continue
         items.append(
-            f'<li><a href="{_e(url)}" target="_blank" rel="noopener noreferrer" '
+            f'<li><a href="{_e(url_stripped)}" target="_blank" rel="noopener noreferrer" '
             f'class="ref-link">{_e(title)}</a></li>'
         )
     if not items:
@@ -1454,7 +1467,8 @@ def _build_investigations_section(findings, root_cause_ids, secondary_ids,
 
     root_ids = {r.id for r in roots}
     critical_findings = [f for f in findings if f.severity == "CRITICAL"
-                         and f.id not in root_ids]
+                         and f.id not in root_ids
+                         and not getattr(f, "sleep_time", False)]
     roots.extend(critical_findings)
 
     # Show investigations for CRITICAL + HIGH severity roots only — keep the
@@ -1620,7 +1634,8 @@ def _build_investigations_section(findings, root_cause_ids, secondary_ids,
     {time_blurb}
     <a class="inv-jump" href="#finding-{esc(rc.id)}">full finding ↓</a>
     <button class="ev-br-trigger-btn" type="button"
-            onclick="openEvidenceBrowser('{esc(rc.id)}')">
+            data-fid="{esc(rc.id)}"
+            onclick="openEvidenceBrowser(this.dataset.fid)">
       🧩 Browse evidence
     </button>
   </div>
@@ -1657,7 +1672,8 @@ def render_html(tl: ConnectivityTimeline, sysinfo=None,
                 cause_effect_pairs=None,
                 net_state_html: str = "",
                 master_timeline_html: str = "",
-                bypass_intel_html: str = "") -> "tuple[str, dict]":
+                bypass_intel_html: str = "",
+                power_html: str = "") -> "tuple[str, dict]":
     """
     Render the unified connectivity timeline report.
 
@@ -2559,6 +2575,12 @@ across {len(_host_agg):,} host{"s" if len(_host_agg) != 1 else ""}
             if ref_chunk:
                 custom_html_parts.append(ref_chunk)
 
+            # Power state — how many of this finding's hits fell while the
+            # machine was asleep (power_model.annotate_findings).
+            power_chunk = _power_finding_html(f)
+            if power_chunk:
+                custom_html_parts.append(power_chunk)
+
             # Per-detection evidence panel (Tier 1) — cross-source snippets,
             # system-state snapshots, related-findings pills. Pulled from the
             # detection YAML's `evidence:` block.
@@ -2591,9 +2613,9 @@ across {len(_host_agg):,} host{"s" if len(_host_agg) != 1 else ""}
             if fid in evidence_available_ids:
                 evidence_btn = (
                     f'<button class="ev-br-trigger-btn" type="button" '
-                    f'onclick="event.stopPropagation();openEvidenceBrowser('
-                    f"'{esc(fid)}'"
-                    f')">🧩 Browse evidence</button>'
+                    f'data-fid="{esc(fid)}" '
+                    f'onclick="event.stopPropagation();openEvidenceBrowser(this.dataset.fid)">'
+                    f'🧩 Browse evidence</button>'
                 )
 
             # Recovery-state pill — surfaces "Active / Recovered /
@@ -2663,9 +2685,22 @@ across {len(_host_agg):,} host{"s" if len(_host_agg) != 1 else ""}
     stats_section = ""
     if stats is not None:
         try:
-            total_lines = getattr(stats, "total_lines", 0) or 0
-            total_files = getattr(stats, "total_files", 0) or 0
-            issues_detected = getattr(stats, "issues_detected", 0) or 0
+            total_lines = (
+                getattr(stats, "total_log_lines", None)
+                if getattr(stats, "total_log_lines", None) is not None
+                else (getattr(stats, "total_lines", 0) or 0)
+            )
+            _col = getattr(stats, "collector", None)
+            total_files = (
+                len(_col.log_files)
+                if _col is not None and hasattr(_col, "log_files")
+                else (getattr(stats, "total_files", 0) or 0)
+            )
+            issues_detected = (
+                getattr(stats, "total_findings", None)
+                if getattr(stats, "total_findings", None) is not None
+                else (getattr(stats, "issues_detected", 0) or 0)
+            )
             stats_section = (
                 '<div class="section stats-section">'
                 '<h3>Analysis statistics</h3>'
@@ -3197,6 +3232,8 @@ svg rect, svg circle, svg line{{pointer-events:auto}}
 <div class="summary-grid">{"".join(cards)}</div>
 
 {crit_html}
+
+{power_html}
 
 {investigations_section}
 
@@ -3816,6 +3853,19 @@ applyEventFilters();
 #  Top-level entry point — full unified report (replaces generate_html_report)
 # =============================================================================
 
+def _collection_warnings_html(collector) -> str:
+    """Files Sift could not read properly. Without this the reader of the
+    report cannot tell that part of the evidence was missing or mangled."""
+    errors = list(getattr(collector, "errors", None) or [])
+    if not errors:
+        return ""
+    items = "".join(f"<li>{_html_mod.escape(str(e))}</li>" for e in errors[:50])
+    more = f"<li>… and {len(errors) - 50} more</li>" if len(errors) > 50 else ""
+    return ('<div class="section" id="collection-warnings"><h2>⚠ Collection warnings</h2>'
+            f'<details class="finding-fixes"><summary>{len(errors)} file(s) could not be '
+            f'read as expected</summary><ol>{items}{more}</ol></details></div>\n')
+
+
 def generate_unified_report(
     stats,
     findings,
@@ -3830,6 +3880,7 @@ def generate_unified_report(
     deep_results=None,
     enterprise_config=None,
     zia_policy=None,
+    power_html: str = "",
 ) -> None:
     """
     Generate the unified HTML report: connectivity timeline + findings + trace
@@ -3934,6 +3985,7 @@ def generate_unified_report(
         net_state_html=net_state_html,
         master_timeline_html=master_timeline_html,
         bypass_intel_html=bypass_intel_html,
+        power_html=_collection_warnings_html(collector) + power_html,
     )
 
     # 3.5 Offload heavy embedded blocks to sidecar .js files so the main
@@ -4018,6 +4070,7 @@ def _offload_to_sidecars(html: str, report_path: str) -> str:
             "(function(){\n"
             "  var t = document.getElementById('evt-tbl');\n"
             f"  if (t) t.innerHTML = {_json.dumps(body)};\n"
+            "  if (typeof applyEventFilters === 'function') applyEventFilters();\n"
             "})();\n"
         )
         fname = _emit_sidecar("events", js)
@@ -4093,11 +4146,15 @@ def _offload_to_sidecars(html: str, report_path: str) -> str:
         payload = m.group(2)
         js = (
             "(function(){\n"
-            "  var s = document.createElement('script');\n"
-            "  s.type = 'application/json';\n"
-            "  s.id = 'raws-data';\n"
+            "  var s = document.getElementById('raws-data');\n"
+            "  if (!s) {\n"
+            "    s = document.createElement('script');\n"
+            "    s.type = 'application/json';\n"
+            "    s.id = 'raws-data';\n"
+            "    document.body.appendChild(s);\n"
+            "  }\n"
             f"  s.textContent = {_json.dumps(payload)};\n"
-            "  document.body.appendChild(s);\n"
+            "  if (typeof _rawCache !== 'undefined') _rawCache = null;\n"
             "})();\n"
         )
         fname = _emit_sidecar("raws", js)

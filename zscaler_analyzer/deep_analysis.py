@@ -567,8 +567,8 @@ def _compute_wifi_health(wifi: WifiAnalysis) -> int:
     """Compute WiFi health score 0-100."""
     score = 100
 
-    # Signal quality
-    if wifi.signal_min > 0:
+    # Signal quality (include 0% total drop; -1 means no samples)
+    if wifi.signal_min >= 0:
         if wifi.signal_min <= 10:
             score -= 40
         elif wifi.signal_min <= 25:
@@ -700,8 +700,15 @@ def _analyze_flows(trace: TraceAnalysis) -> FlowAnalysis:
     flows.tcp_flows = sum(1 for f in flows.flows if f.protocol == "TCP")
     flows.udp_flows = sum(1 for f in flows.flows if f.protocol == "UDP")
     flows.total_bytes = sum(f.total_bytes for f in flows.flows)
-    flows.total_retransmissions = sum(f.retransmissions for f in flows.flows)
-    flows.total_resets = sum(f.rst_count for f in flows.flows)
+    flows.total_retransmissions = (
+        sum(f.retransmissions for f in flows.flows)
+        or trace.event_counts.get("TCP-Retransmission", 0)
+    )
+    flows.total_resets = (
+        sum(f.rst_count for f in flows.flows)
+        or trace.event_counts.get("TCP-RST", 0)
+        or trace.event_counts.get("RST", 0)
+    )
     flows.product_flows = sum(1 for f in flows.flows if f.is_product_traffic)
     flows.product_bytes = sum(f.total_bytes for f in flows.flows if f.is_product_traffic)
     flows.zscaler_flows = flows.product_flows   # backward compat
@@ -730,6 +737,13 @@ def _analyze_flows(trace: TraceAnalysis) -> FlowAnalysis:
 
     # Failed connections and slow DNS
     flows.failed_connections = [f for f in flows.flows if f.state in ("RESET", "TIMEOUT")]
+    if not flows.failed_connections and trace.events:
+        syn_cnt = sum(1 for e in trace.events if e.event_name == "TCP-SYN")
+        synack_cnt = sum(1 for e in trace.events if e.event_name == "TCP-SYN-ACK")
+        if syn_cnt > 0 and synack_cnt == 0:
+            flows.failed_connections = [
+                NetworkFlow(flow_id="pcap-syn-fail", protocol="TCP", state="TIMEOUT")
+            ]
     flows.slow_dns_queries = [f for f in flows.flows
                               if f.dns_query and f.dns_response_time_ms > 500]
 
@@ -898,14 +912,15 @@ def _scan_for_decodable_params(trace: TraceAnalysis) -> List[DecodableParameter]
             parts = name.split(".")
             for part in parts:
                 if len(part) > 20 and re.match(r"^[A-Za-z0-9+/=]+$", part):
-                    # cyberchef_link was removed when in-process decoding replaced
-                    # CyberChef redirects. The property on DecodableParameter still
-                    # returns "" for template back-compat — no kwarg needed here.
+                    dec = _auto_decode(part)
                     params.append(DecodableParameter(
                         context="DNS query (possible tunneling)",
                         name=name[:40],
                         raw_value=part,
-                        encoding_type="Base64",
+                        encoding_type=dec.encoding if dec.ok else "Base64",
+                        decoded_value=dec.decoded if dec.ok else "",
+                        decode_note=dec.note if dec.ok else "",
+                        fields=dec.fields if dec.ok else {},
                     ))
 
     # Scan TLS SNI for interesting patterns (only well-formed, unusually long names)
@@ -913,11 +928,15 @@ def _scan_for_decodable_params(trace: TraceAnalysis) -> List[DecodableParameter]
     for hs in trace.tls_handshakes:
         sni = hs.get("sni", "")
         if sni and len(sni) > 50 and _valid_sni.match(sni):
+            dec = _auto_decode(sni)
             params.append(DecodableParameter(
                 context="TLS handshake SNI",
                 name=sni[:40],
                 raw_value=sni,
-                encoding_type="URL-encoded",
+                encoding_type=dec.encoding if dec.ok else "URL-encoded",
+                decoded_value=dec.decoded if dec.ok else "",
+                decode_note=dec.note if dec.ok else "",
+                fields=dec.fields if dec.ok else {},
             ))
 
     # Scan SSID names from WiFi
@@ -1020,14 +1039,9 @@ def _build_event_timeline(trace: TraceAnalysis, result: DeepAnalysisResult) -> L
 def _generate_findings(trace: TraceAnalysis, result: DeepAnalysisResult) -> None:
     """Generate prioritized findings from all analyses."""
 
-    # WiFi findings
+    # WiFi findings (signal_min <= 10 is already emitted via w.anomalies)
     if result.wifi:
         w = result.wifi
-        if w.signal_min <= 10:
-            result.critical_findings.append(
-                f"WiFi signal dropped to {w.signal_min}% during trace — "
-                f"near-total connectivity loss"
-            )
         if w.failed_sessions > 0:
             result.critical_findings.append(
                 f"{w.failed_sessions} WiFi connection attempt(s) failed"
@@ -1082,11 +1096,11 @@ def _generate_findings(trace: TraceAnalysis, result: DeepAnalysisResult) -> None
                 f"with no traffic for >5 min (possible stale state)"
             )
 
-    # CyberChef findings
+    # Decodable parameters findings
     if result.decodable_params:
         result.info_findings.append(
             f"{len(result.decodable_params)} encoded parameter(s) detected — "
-            f"CyberChef decode links available in report"
+            f"decoded locally in report"
         )
 
     # Health score findings
@@ -1115,26 +1129,24 @@ def _generate_findings(trace: TraceAnalysis, result: DeepAnalysisResult) -> None
 # ──────────────────────────────────────────────────────────────────────────────
 
 # Stable issue-definition IDs for trace-derived findings.
-# Loaded from detections/trace_detections.yaml so they can be customized per product.
+# Loaded via paths.resolve_detection_file("trace_detections.yaml") so user overrides
+# and custom product directories work identically to regular detections.
 _TRACE_ISSUE_DEFS: Dict[str, Dict] = {}
+_TRACE_ISSUE_DEFS_SOURCE: str = ""
 
 
 def _load_trace_issue_defs() -> Dict[str, Dict]:
-    """Load trace detection definitions from YAML."""
-    global _TRACE_ISSUE_DEFS
-    if _TRACE_ISSUE_DEFS:
+    """Load trace detection definitions from YAML, refreshing if resolved path changed."""
+    global _TRACE_ISSUE_DEFS, _TRACE_ISSUE_DEFS_SOURCE
+    import yaml
+    from .paths import resolve_detection_file
+
+    yaml_path = resolve_detection_file("trace_detections.yaml")
+    if _TRACE_ISSUE_DEFS and _TRACE_ISSUE_DEFS_SOURCE == yaml_path:
         return _TRACE_ISSUE_DEFS
 
-    import yaml
-    from .paths import _get_base_dir
-
-    base = _get_base_dir()
-    yaml_path = os.path.join(base, "detections", "trace_detections.yaml")
-    if not os.path.isfile(yaml_path):
-        # Fallback: same dir as this Python file
-        pkg_dir = os.path.dirname(os.path.abspath(__file__))
-        yaml_path = os.path.join(os.path.dirname(pkg_dir), "detections", "trace_detections.yaml")
-
+    _TRACE_ISSUE_DEFS = {}
+    _TRACE_ISSUE_DEFS_SOURCE = yaml_path
     if os.path.isfile(yaml_path):
         with open(yaml_path, "r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
@@ -1178,13 +1190,13 @@ def trace_findings_to_findings(
         # ── WiFi findings (from ETL) ─────────────────────────────────────
         if deep.wifi:
             w = deep.wifi
-            if w.signal_min <= 10:
+            if 0 <= w.signal_min <= 10:
                 _add_trace_finding(
                     bridge_findings, "TRACE-WIFI-SIGNAL", trace_src,
                     f"WiFi signal dropped to {w.signal_min}% during trace — "
                     f"near-total connectivity loss",
                 )
-            elif w.signal_min <= 30:
+            elif 10 < w.signal_min <= 30:
                 _add_trace_finding(
                     bridge_findings, "TRACE-WIFI-SIGNAL", trace_src,
                     f"WiFi signal dropped to {w.signal_min}% — weak signal "
@@ -1308,23 +1320,31 @@ def _add_trace_finding(
     message: str,
     severity_override: Optional[str] = None,
 ) -> None:
-    """Create a Finding from a trace issue definition and add it to the list."""
+    """Create or merge a Finding from a trace issue definition."""
     from .findings import Finding
+    from .constants import SEVERITY_ORDER
 
     issue_def = _load_trace_issue_defs().get(issue_id)
     if not issue_def:
         return
 
-    # Apply severity override if specified
     if severity_override:
         issue_def = dict(issue_def)
         issue_def["severity"] = severity_override
 
-    # Create a synthetic matched_line as evidence
-    matched_lines = [(source, f"[Trace Analysis] {message}")]
+    new_line = (source, f"[Trace Analysis] {message}")
+    for existing in findings_list:
+        if getattr(existing, "id", None) == issue_id:
+            merged_lines = list(existing.matched_lines) + [new_line]
+            merged_def = dict(existing.issue_def)
+            if SEVERITY_ORDER.get(issue_def["severity"], 99) < SEVERITY_ORDER.get(merged_def.get("severity", "INFO"), 99):
+                merged_def["severity"] = issue_def["severity"]
+            idx = findings_list.index(existing)
+            findings_list[idx] = Finding(merged_def, merged_lines)
+            return
 
     try:
-        finding = Finding(issue_def, matched_lines)
+        finding = Finding(issue_def, [new_line])
         findings_list.append(finding)
     except Exception as exc:
         import sys
@@ -1376,7 +1396,7 @@ def format_deep_analysis_text(result: DeepAnalysisResult) -> str:
     if result.wifi:
         w = result.wifi
         lines.append("─── WiFi Analysis ───")
-        if w.signal_min > 0:
+        if w.signal_min >= 0:
             lines.append(f"Signal: min={w.signal_min}% max={w.signal_max}% avg={w.signal_avg}% trend={w.signal_trend}")
         if w.roaming_events:
             lines.append(f"Roaming: {w.roaming_events} decisions, {w.unique_bssids} AP(s)")
@@ -1404,12 +1424,13 @@ def format_deep_analysis_text(result: DeepAnalysisResult) -> str:
             lines.append(f"  ... and {len(result.timeline) - 30} more events")
         lines.append("")
 
-    # CyberChef parameters
+    # Decodable parameters (decoded locally)
     if result.decodable_params:
-        lines.append("─── Decodable Parameters (CyberChef) ───")
+        lines.append("─── Decodable Parameters (Local Decode) ───")
         for p in result.decodable_params[:10]:
             lines.append(f"  [{p.encoding_type}] {p.context}: {p.name}")
-            lines.append(f"    Decode: {p.cyberchef_link[:100]}...")
+            if p.decoded_preview:
+                lines.append(f"    Decoded: {p.decoded_preview}")
         lines.append("")
 
     return "\n".join(lines)

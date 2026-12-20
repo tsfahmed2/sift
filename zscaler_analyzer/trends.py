@@ -42,7 +42,18 @@ class TrendPoint:
 
 
 def _bundle_timestamp(b: BundleResult) -> datetime.datetime:
-    """Best-effort timestamp: use the source mtime of the original bundle."""
+    """Order bundles by their actual parsed log timestamp (newest event in
+    the bundle's findings), falling back to filesystem mtime only when no
+    parsed timestamps are available."""
+    best: Optional[datetime.datetime] = None
+    for f in getattr(b, "findings", None) or []:
+        tl = getattr(f, "timeline", None)
+        cand = getattr(tl, "last_seen", None) or getattr(tl, "first_seen", None)
+        if isinstance(cand, datetime.datetime):
+            if best is None or cand > best:
+                best = cand
+    if best is not None:
+        return best
     try:
         return datetime.datetime.fromtimestamp(os.path.getmtime(b.source_path))
     except OSError:
@@ -183,9 +194,10 @@ def write_trend_report(
     bundle_paths: List[str],
     output_path: str,
     *,
-    hours: int = 24,
+    hours: float = 24,
     log: Optional[Callable[[str], None]] = None,
     title: str = "Multi-bundle Trend",
+    redact: bool = False,
 ) -> None:
     log = log or (lambda m: None)
     if len(bundle_paths) < 2:
@@ -196,7 +208,7 @@ def write_trend_report(
         results: List[BundleResult] = []
         for i, bp in enumerate(bundle_paths, start=1):
             log(f"[{i}/{len(bundle_paths)}] analyzing {bp}")
-            results.append(analyze_bundle(bp, work, hours=hours, log=log))
+            results.append(analyze_bundle(bp, work, hours=hours, log=log, redact=redact))
 
         points: List[TrendPoint] = []
         for r in results:

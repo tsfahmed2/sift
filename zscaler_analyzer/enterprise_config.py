@@ -418,8 +418,8 @@ def auto_detect_pac_urls(log_lines: List[str], max_scan: int = 200000) -> List[s
 # PAC bodies don't grow without bound — even minified PAC files top out at
 # a few thousand lines. If we've collected more than this many lines while
 # in_pac mode is True, the brace-depth heuristic has latched on to log
-# noise and we should DISCARD the body. Empirically observed: a field
-# user bundle produced a 96 MB / 5-block allocation here when latch-on
+# noise and we should DISCARD the body. Empirically observed: one
+# bundle produced a 96 MB / 5-block allocation here when latch-on
 # caught the rest of a 768k-line corpus. A second pass with the cap at
 # 50,000 still produced a 91 MB / 1-block allocation — confirming that
 # even capped runaway accumulation is too much. Keep this tight.
@@ -430,6 +430,13 @@ _MAX_PAC_BODY_LINES = 5000
 # of brace_depth). Multiple consecutive log lines with no PAC content in
 # between is a stronger end-of-PAC signal than brace_depth alone.
 _PAC_END_LOG_LINE_RUN = 3
+
+# Content that marks a (possibly timestamp-prefixed) line as PAC JavaScript
+# rather than an interleaved log injection. Used by the end-of-PAC run guard.
+_PAC_JS_HINT_RE = re.compile(
+    r'(?:shExpMatch|dnsDomainIs|isPlainHostName|isInNet|dnsResolve|'
+    r'FindProxyForURL|return\s+\\?["\']?\s*(?:DIRECT|PROXY)|'
+    r'^\s*(?:if|else|var|function)\b|[{}]\s*$)')
 
 
 def auto_extract_pac_content(log_lines: List[str], max_scan: int = 500000) -> dict:
@@ -508,7 +515,19 @@ def auto_extract_pac_content(log_lines: List[str], max_scan: int = 500000) -> di
             is_log_line = bool(re.match(r'\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:', line))
 
             if is_log_line:
-                consecutive_log_lines += 1
+                # Only count toward the end-of-PAC run when the line's
+                # content (after the timestamp prefix) is NOT PAC
+                # JavaScript. Some log formats timestamp EVERY line of the
+                # PAC dump — counting those killed the body after
+                # _PAC_END_LOG_LINE_RUN lines and returned an empty rule
+                # set even though raw_js was (partially) captured.
+                _stripped_probe = re.sub(
+                    r'^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\S*\s+\w+\s+',
+                    '', line)
+                if _PAC_JS_HINT_RE.search(_stripped_probe):
+                    consecutive_log_lines = 0
+                else:
+                    consecutive_log_lines += 1
                 # Strong end-of-PAC signal: N consecutive timestamped log lines
                 # with no PAC content between them. This catches the case where
                 # brace_depth got confused by interleaved JSON / log injections.

@@ -832,13 +832,8 @@ def parse_reg(filepath: str) -> TraceAnalysis:
         file_size=os.path.getsize(filepath),
     )
     try:
-        # .reg files are typically UTF-16-LE with BOM (Windows export)
-        with open(filepath, "r", encoding="utf-16", errors="replace") as fh:
-            body = fh.read()
-        # Some are ANSI/UTF-8 — sniff
-        if not body.startswith("Windows Registry Editor"):
-            with open(filepath, "r", encoding="utf-8-sig", errors="replace") as fh:
-                body = fh.read()
+        from .utils import read_text_auto_encoding
+        body = read_text_auto_encoding(filepath).lstrip("\ufeff")
     except Exception as exc:
         result.errors.append(f"reg read error: {exc}")
         return result
@@ -914,11 +909,8 @@ def parse_wer(filepath: str) -> TraceAnalysis:
         file_size=os.path.getsize(filepath),
     )
     try:
-        with open(filepath, "r", encoding="utf-16", errors="replace") as fh:
-            body = fh.read()
-        if "EventType" not in body:
-            with open(filepath, "r", encoding="utf-8-sig", errors="replace") as fh:
-                body = fh.read()
+        from .utils import read_text_auto_encoding
+        body = read_text_auto_encoding(filepath).lstrip("\ufeff")
     except Exception as exc:
         result.errors.append(f"wer read error: {exc}")
         return result
@@ -1008,25 +1000,59 @@ def parse_sysdiagnose(filepath: str) -> TraceAnalysis:
 
     with tempfile.TemporaryDirectory(prefix="sift_sysdiagnose_") as tmpdir:
         try:
+            MAX_FILES = 500
+            MAX_TOTAL_BYTES = 512 * 1024 * 1024  # 512 MiB
+            MAX_PER_MEMBER = 128 * 1024 * 1024   # 128 MiB
+            root_real = os.path.normcase(os.path.realpath(tmpdir))
+            total_bytes = 0
             with tarfile.open(filepath, "r:*") as tar:
-                # Whitelist by extension to avoid extracting gigabytes of
-                # cores / mach images we won't parse anyway
-                members = [m for m in tar.getmembers()
-                           if m.isfile() and (
-                               any(m.name.lower().endswith(e)
-                                   for e in interesting_exts)
-                               or os.path.basename(m.name).lower()
-                               in interesting_names)]
-                # Cap to avoid runaway extraction on enormous archives
-                MAX_FILES = 500
-                if len(members) > MAX_FILES:
-                    members = members[:MAX_FILES]
-                    sub_summaries.append(
-                        f"(capped at {MAX_FILES} of "
-                        f"{len(tar.getmembers())} files)")
-                for m in members:
+                for m in tar:
+                    if not m.isfile():
+                        continue
+                    mname_l = m.name.lower()
+                    bname_l = os.path.basename(m.name).lower()
+                    if not (
+                        any(mname_l.endswith(e) for e in interesting_exts)
+                        or bname_l in interesting_names
+                    ):
+                        continue
+                    if m.name.startswith(("/", "\\")) or ".." in m.name.replace("\\", "/").split("/"):
+                        continue
+                    dest = os.path.realpath(os.path.join(tmpdir, m.name))
                     try:
-                        tar.extract(m, path=tmpdir, set_attrs=False)
+                        if os.path.commonpath([root_real, os.path.normcase(dest)]) != root_real:
+                            continue
+                    except ValueError:
+                        continue
+                    if extracted_files >= MAX_FILES:
+                        sub_summaries.append(f"(capped at {MAX_FILES} files)")
+                        break
+                    if m.size and m.size > MAX_PER_MEMBER:
+                        continue
+                    if m.size and (total_bytes + m.size) > MAX_TOTAL_BYTES:
+                        sub_summaries.append(
+                            f"(stopped at {MAX_TOTAL_BYTES // (1024 * 1024)} MB cap)")
+                        break
+                    try:
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        src_f = tar.extractfile(m)
+                        if src_f is None:
+                            continue
+                        member_read = 0
+                        with src_f, open(dest, "wb") as dst_f:
+                            while True:
+                                chunk = src_f.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                member_read += len(chunk)
+                                total_bytes += len(chunk)
+                                if member_read > MAX_PER_MEMBER or total_bytes > MAX_TOTAL_BYTES:
+                                    break
+                                dst_f.write(chunk)
+                        if total_bytes > MAX_TOTAL_BYTES:
+                            sub_summaries.append(
+                                f"(stopped at {MAX_TOTAL_BYTES // (1024 * 1024)} MB cap)")
+                            break
                         extracted_files += 1
                     except Exception:
                         continue
@@ -1034,12 +1060,12 @@ def parse_sysdiagnose(filepath: str) -> TraceAnalysis:
             result.errors.append(f"tar extract error: {exc}")
             return result
 
-        # Walk the extracted tree, parse each file we recognize
+        # Walk the extracted tree, parse each file we recognize (including hosts / resolv.conf)
         for root, _dirs, files in os.walk(tmpdir):
             for fname in files:
                 fpath = os.path.join(root, fname)
                 ext = os.path.splitext(fname)[1].lower()
-                if ext not in interesting_exts:
+                if ext not in interesting_exts and fname.lower() not in interesting_names:
                     continue
                 try:
                     sub = parse_trace_file(fpath)

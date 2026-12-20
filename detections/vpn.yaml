@@ -2,12 +2,16 @@
   name: Cisco AnyConnect Active / Double-Tunnel Conflict
   severity: CRITICAL
   category: VPN
-  description: 'Cisco AnyConnect (or Cisco Secure Client) is actively connected and causing active conflict with ZSA tunnel operations. Confirmed symptoms include: (1) ZSA skipping socket binding in Tun/Tap
-    mode, routing traffic through AnyConnect''s tunnel to reach ZENs — adding latency and breaking when AnyConnect drops; (2) AnyConnect''s utun interface taking over as the macOS primary service, with
-    ZSA repeatedly deleting AnyConnect''s classless routes on every network change event; (3) AnyConnect''s IPv6 SCDynamic entry (com.cisco.anyconnect/IPv6) persisting even when IPv4 is the only usable
-    stack, triggering ZSA''s IPv6-only misdetection (see MAC-002, MAC-009, MAC-012); (4) AnyConnect''s pf anchor (cisco.anyconnect.vpn) intercepting packets before ZSA''s tunnel interface. NOTE: On Windows
-    with Tunnel 2.0, AnyConnect coexistence typically works correctly when Zscaler IP ranges are added to the ASA/FTD headend''s split-tunnel exclusion list (server-side group policy) — ZSA detects TRUSTED_VPN
-    and continues enforcing tunnel through DTLS. See VPN-005 for informational AnyConnect-present detection.'
+  description: 'Cisco AnyConnect (or Cisco Secure Client) is actively connected and causing active conflict with ZSA tunnel
+    operations. Confirmed symptoms include: (1) ZSA skipping socket binding in Tun/Tap mode, routing traffic through AnyConnect''s
+    tunnel to reach ZENs — adding latency and breaking when AnyConnect drops; (2) AnyConnect''s utun interface taking over
+    as the macOS primary service, with ZSA repeatedly deleting AnyConnect''s classless routes on every network change event;
+    (3) AnyConnect''s IPv6 SCDynamic entry (com.cisco.anyconnect/IPv6) persisting even when IPv4 is the only usable stack,
+    triggering ZSA''s IPv6-only misdetection (see MAC-002, MAC-009, MAC-012); (4) AnyConnect''s pf anchor (cisco.anyconnect.vpn)
+    intercepting packets before ZSA''s tunnel interface. NOTE: On Windows with Tunnel 2.0, AnyConnect coexistence typically
+    works correctly when Zscaler IP ranges are added to the ASA/FTD headend''s split-tunnel exclusion list (server-side group
+    policy) — ZSA detects TRUSTED_VPN and continues enforcing tunnel through DTLS. See VPN-005 for informational AnyConnect-present
+    detection.'
   wide_context: true
   log_sources:
   - vpnagentd.*\.log
@@ -21,13 +25,14 @@
       any_of:
       - primary service:com\.cisco\.anyconnect
       - primary service:[^\n]{0,40}?cisco[^\n]{0,20}?anyconnect
-      - (?:ZSA|ZApp|ZSATunnel|ZscalerTunnel|Zscaler)[^\n]{0,120}?iface ip:[^\n]{0,80}?interface:utun[^\n]{0,60}?current network stack
+      - (?:ZSA|ZApp|ZSATunnel|ZscalerTunnel|Zscaler)[^\n]{0,120}?iface ip:[^\n]{0,80}?interface:utun[^\n]{0,60}?current network
+        stack
       - (?:ZSA|ZApp|ZSATunnel|ZscalerTunnel|Zscaler)[^\n]{0,120}?def iface ipv6:[^\n]{0,80}?primary service:com\.cisco
       - (?:ZSA|ZApp|ZSATunnel|ZscalerTunnel|Zscaler)[^\n]{0,120}?route -n delete default[^\n]{0,80}?-ifscope utun
       - (?:ZSA|ZApp|ZSATunnel|ZscalerTunnel|Zscaler)[^\n]{0,120}?route -n delete -host[^\n]{0,80}?-ifscope utun
-      - (?:ZSA|ZApp|ZSATunnel|ZscalerTunnel|Zscaler)[^\n]{0,120}?Skipping bind in Tun/Tap mode for dest:[^\n]{0,80}?Route Interface IP
-      - 'Deleting classless routes from service: com\.cisco\.anyconnect'
-      - 'Finished deleting classless routes from service: com\.cisco'
+      - (?:ZSA|ZApp|ZSATunnel|ZscalerTunnel|Zscaler)[^\n]{0,120}?Skipping bind in Tun/Tap mode for dest:[^\n]{0,80}?Route
+        Interface IP
+      - 'Deleting classless routes from service: com\.cisco(?:\.anyconnect)?'
       - com\.cisco\.anyconnect/IPv6
       - State:/Network/Service/com\.cisco\.anyconnect
       - 'Found 0 prefixes on primary interface: com\.cisco'
@@ -57,15 +62,21 @@
     label_active: AnyConnect still active
     label_intermittent: AnyConnect coming and going
   fixes:
-  - The recommended fix is to remove AnyConnect entirely — it is the root cause of the IPv6 bind mismatch chain (MAC-002→MAC-009→MAC-011) and the route-flap loop.
-  - 'macOS uninstall: `sudo /opt/cisco/anyconnect/bin/vpn_uninstall.sh` — removes vpnagentd, utun interface, pf anchor, and IPv6 SCDynamic entry.'
+  - The recommended fix is to remove AnyConnect entirely — it is the root cause of the IPv6 bind mismatch chain (MAC-002→MAC-009→MAC-011)
+    and the route-flap loop.
+  - 'macOS uninstall: `sudo /opt/cisco/anyconnect/bin/vpn_uninstall.sh` — removes vpnagentd, utun interface, pf anchor, and
+    IPv6 SCDynamic entry.'
   - 'Windows uninstall: `C:\Program Files (x86)\Cisco\Cisco Secure Client\vpnuninstall.exe` or Add/Remove Programs.'
-  - 'If AnyConnect must stay: disable IPv6 on the ASA/FTD headend (server-side group policy: `ipv6-address-pools none` or change `<IPProtocolSupport>IPv4,IPv6</IPProtocolSupport>` to `<IPProtocolSupport>IPv4</IPProtocolSupport>`
-    in the headend profile). This eliminates the IPv6 SCDynamic entry that triggers misdetection.'
-  - 'If both VPNs must co-exist: add Zscaler cloud IP ranges (104.129.192.0/20, 136.226.0.0/16, 165.225.0.0/16, etc.) to the ASA/FTD split-tunnel exclusion list (server-side group policy: `split-tunnel-policy
-    excludespecified`, `split-tunnel-network-list value <acl-name>`). This tells AnyConnect to send Zscaler-destined traffic directly, not through the VPN tunnel.'
-  - 'Verify removal: `scutil --nwi | grep -i cisco` should return nothing. `sudo pfctl -a cisco.anyconnect.vpn -s rules` should fail.'
-  - 'Check for residual firewall rules after uninstall: macOS `sudo pfctl -a cisco.anyconnect.vpn -F all` / Windows check WFP filters with `netsh wfp show filters`.'
+  - 'If AnyConnect must stay: disable IPv6 on the ASA/FTD headend (server-side group policy: `ipv6-address-pools none` or
+    change `<IPProtocolSupport>IPv4,IPv6</IPProtocolSupport>` to `<IPProtocolSupport>IPv4</IPProtocolSupport>` in the headend
+    profile). This eliminates the IPv6 SCDynamic entry that triggers misdetection.'
+  - 'If both VPNs must co-exist: add Zscaler cloud IP ranges (104.129.192.0/20, 136.226.0.0/16, 165.225.0.0/16, etc.) to the
+    ASA/FTD split-tunnel exclusion list (server-side group policy: `split-tunnel-policy excludespecified`, `split-tunnel-network-list
+    value <acl-name>`). This tells AnyConnect to send Zscaler-destined traffic directly, not through the VPN tunnel.'
+  - 'Verify removal: `scutil --nwi | grep -i cisco` should return nothing. `sudo pfctl -a cisco.anyconnect.vpn -s rules` should
+    fail.'
+  - 'Check for residual firewall rules after uninstall: macOS `sudo pfctl -a cisco.anyconnect.vpn -F all` / Windows check
+    WFP filters with `netsh wfp show filters`.'
   evidence:
     related_log_patterns:
     - source: AnyConnectVPN.*\.txt
@@ -95,46 +106,48 @@
     windows:
     - label: Is Cisco Secure Client / AnyConnect running?
       shell: powershell
-      command: |
-        Get-Service -Name 'vpnagent','csc_vpnagent','csc_*' -ErrorAction SilentlyContinue |
-          Format-Table Name, Status, StartType
-        Get-Process -Name 'vpnagent','vpnui','csc*' -ErrorAction SilentlyContinue |
-          Format-Table Name, Id, StartTime
-      interpret: Services 'Running' + processes listed = AnyConnect is active. If you just uninstalled and these are still showing, reboot.
+      command: "Get-Service -Name 'vpnagent','csc_vpnagent','csc_*' -ErrorAction SilentlyContinue |\n  Format-Table Name,\
+        \ Status, StartType\nGet-Process -Name 'vpnagent','vpnui','csc*' -ErrorAction SilentlyContinue |\n  Format-Table Name,\
+        \ Id, StartTime\n"
+      interpret: Services 'Running' + processes listed = AnyConnect is active. If you just uninstalled and these are still
+        showing, reboot.
     - label: Is there an AnyConnect virtual adapter bound to the system?
       shell: powershell
-      command: |
-        Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'AnyConnect|Cisco Secure' } |
-          Format-Table Name, InterfaceDescription, Status, LinkSpeed
+      command: "Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'AnyConnect|Cisco Secure' } |\n  Format-Table\
+        \ Name, InterfaceDescription, Status, LinkSpeed\n"
       interpret: Any row = AnyConnect's virtual miniport is still bound. After uninstall this should return nothing.
     - label: Any lingering Cisco WFP filters?
       shell: powershell
-      command: |
-        netsh wfp show filters file=- |
-          Select-String -Pattern 'cisco|anyconnect|cscdwfp' |
-          Measure-Object | Select-Object -ExpandProperty Count
-      interpret: Post-uninstall should return 0. Non-zero = filters weren't cleaned up, can cause WFP conflicts with other tools.
+      command: "netsh wfp show filters file=- |\n  Select-String -Pattern 'cisco|anyconnect|cscdwfp' |\n  Measure-Object |\
+        \ Select-Object -ExpandProperty Count\n"
+      interpret: Post-uninstall should return 0. Non-zero = filters weren't cleaned up, can cause WFP conflicts with other
+        tools.
       run_as: admin
     macos:
     - label: Is AnyConnect running?
       shell: bash
-      command: |
-        sudo launchctl list | grep -i 'cisco\|anyconnect' || echo "(no AnyConnect services)"
-        pgrep -l 'vpnagentd\|AnyConnect\|Cisco Secure'
+      command: 'sudo launchctl list | grep -i ''cisco\|anyconnect'' || echo "(no AnyConnect services)"
+
+        pgrep -l ''vpnagentd\|AnyConnect\|Cisco Secure''
+
+        '
       interpret: Any output = AnyConnect is active. If you just uninstalled, reboot to clear launchd state.
     - label: Is the utun VPN interface or pf anchor still present?
       shell: bash
-      command: |
-        scutil --nwi | grep -iE 'cisco|anyconnect' || echo "SCDynamic: clean"
+      command: 'scutil --nwi | grep -iE ''cisco|anyconnect'' || echo "SCDynamic: clean"
+
         sudo pfctl -a cisco.anyconnect.vpn -s rules 2>&1 | head -3
-      interpret: 'After a clean uninstall, SCDynamic shows ''clean'' and pfctl returns ''No ALTQ support / pfctl: rules in anchor cisco.anyconnect.vpn: 0 rules''.'
+
+        '
+      interpret: 'After a clean uninstall, SCDynamic shows ''clean'' and pfctl returns ''No ALTQ support / pfctl: rules in
+        anchor cisco.anyconnect.vpn: 0 rules''.'
       run_as: admin
 - id: VPN-002
   name: AnyConnect pf/WFP Firewall Anchor Active
   severity: HIGH
   category: VPN
-  description: AnyConnect has installed persistent firewall rules (pf anchor on macOS, WFP filters on Windows) that remain loaded even when AnyConnect is disconnected. The pf anchor may be empty (no active
-    rules) but still present as a stub.
+  description: AnyConnect has installed persistent firewall rules (pf anchor on macOS, WFP filters on Windows) that remain
+    loaded even when AnyConnect is disconnected. The pf anchor may be empty (no active rules) but still present as a stub.
   wide_context: true
   log_sources:
   - vpnagentd.*\.log
@@ -149,10 +162,10 @@
       - anchor.*cisco\.anyconnect
       - scrub-anchor.*cisco\.anyconnect
       - cisco\.anyconnect\.vpn
-      - pf.*anchor.*cisco
-      - WFP.*cisco
+      - \bpf(?:ctl)?\b[^\n]{0,50}?anchor[^\n]{0,50}?cisco\.anyconnect
+      - \bWFP\b[^\n]{0,60}?(?:filter|callout|provider|block)[^\n]{0,60}?(?:cisco|anyconnect|secureclient)
       - FIREWALL_BLOCK_ERROR
-      - cscdwfp\.sys
+      - (?:driver|filter|WFP)[^\n]{0,60}?\bcscdwfp\.sys\b
       - wfp callout.*cisco
       - /etc/pf\.anchors/com\.cisco\.anyconnect\.vpn
       - NDIS.*Filter.*Cisco AnyConnect
@@ -164,7 +177,8 @@
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
   fixes:
-  - 'macOS: Check if anchor has active rules: `sudo pfctl -a cisco.anyconnect.vpn -s rules` — if empty, it is a stub with no impact.'
+  - 'macOS: Check if anchor has active rules: `sudo pfctl -a cisco.anyconnect.vpn -s rules` — if empty, it is a stub with
+    no impact.'
   - 'macOS: Check active states: `sudo pfctl -a cisco.anyconnect.vpn -s states` — non-zero means active filtering.'
   - 'macOS: Remove anchor: `sudo pfctl -a cisco.anyconnect.vpn -F all`'
   - 'macOS: Full uninstall: `sudo /opt/cisco/anyconnect/bin/vpn_uninstall.sh`'
@@ -173,157 +187,150 @@
 - id: VPN-003
   name: AnyConnect DNS / Split-DNS Conflict
   severity: HIGH
-  category: VPN
-  description: 'Cisco AnyConnect''s VPN profile is injecting corporate DNS servers and search domains into the macOS/Windows resolver configuration, conflicting with Zscaler''s DNS control. Evidence: (1)
-    AnyConnect pushes corporate DNS servers (e.g. 10.250.x, 10.240.x) into the system DNS list — ZSA sees these alongside local DNS (192.168.x.1) and can''t determine which should be authoritative; (2)
-    ZSA repeatedly flushes and reconfigures tunnel DNS (configureTunDNS / flush tun dns) on every network change but AnyConnect re-injects its servers; (3) StrictUnicastOrdering — ZSA tries to force DNS
-    query ordering to prevent queries leaking to the wrong resolver, but this fails when AnyConnect''s DNS configuration overrides it; (4) VPN exclude hostnames (e.g., sslvpn.example.com, gpproxy.example.com)
-    must be resolved through AnyConnect''s DNS, not Zscaler''s, creating a split where some queries bypass Zscaler.'
-  wide_context: true
+  category: VPN Conflict
+  platforms:
+  - macos
+  - windows
+  description: 'Cisco AnyConnect / Secure Client is present on the device AND the system
+
+    resolver shows DNS conflict symptoms. Gated on a positive AnyConnect
+
+    presence token so it cannot fire on devices without AnyConnect (two
+
+    confirmed prior false positives fired on ZCC''s own forwarding-profile
+
+    dnsServers/configureTunDNS lines).
+
+    '
   log_sources:
-  - vpnagentd.*\.log
-  - anyconnect.*\.log
-  - acvpn.*\.log
-  - CiscoAnyConnect.*\.log
+  - AppInfo.*
   - ZSATunnel.*\.log
-  - ZscalerTunnel.*\.log
+  - ZSAService.*\.log
   detect:
-    match:
-      any_of:
-      - 'getNSystemDnsServers Adding dns to list:'
-      - getDnsList from state dictionary
-      - configureTunDNS enable:\d+ forceFlush
-      - 'flush tun dns dictID:'
-      # del-dns / del-ipv4 / del-ipv6 are normal lifecycle events on their
-      # own; require the AnyConnect-emitted "from utun" suffix so the line
-      # is provably about VPN tunnel DNS (and so the literal-anchor
-      # prefilter has a 4+ char letter token to grip on: "from").
-      - (?:del-dns|del-ipv4|del-ipv6):\d+\s+from\s+\w+
-      - Failed to set StrictUnicastOrdering
-      - StrictUnicastOrdering
-      - matchSearchDomains Checking OnNet dns search domains
-      - 'Resolving exclude hostname:'
-      - 'Resolved exclude hostname:'
-      sources:
-      - vpnagentd.*\.log
-      - anyconnect.*\.log
-      - acvpn.*\.log
-      - CiscoAnyConnect.*\.log
-      - ZSATunnel.*\.log
-      - ZscalerTunnel.*\.log
+    correlate:
+      left:
+        match:
+          any_of:
+          - com\.cisco\.(anyconnect|secureclient)
+          - Cisco Secure Client
+          - \bvpnagentd\b
+          - \bacsock\b
+          sources:
+          - AppInfo.*
+          - systemextensions.*
+          - processes.*
+      right:
+        match:
+          pattern: nameserver\[\d\]\s*:\s*10\.2[0-9]{2}\.
+          sources:
+          - AppInfo.*
+      presence_gate: true
+      threshold: 1
   fixes:
-  - The DNS conflict is a direct consequence of AnyConnect being active (VPN-001). Removing AnyConnect eliminates the DNS server injection.
-  - 'If AnyConnect must stay: configure the ASA/FTD headend group policy to use split-DNS (`split-dns-names` for internal domains only) and avoid pushing full DNS server lists to the client (`dns-server
-    none` or restrict to internal-only resolvers).'
-  - 'Check which DNS servers AnyConnect pushes: `scutil --dns | grep nameserver` while connected — compare with disconnected state.'
-  - 'Verify Zscaler DNS control: `nslookup gateway.<cloud>.zscaler.net` (replace <cloud> with your Zscaler cloud name) should resolve via Zscaler''s DNS, not AnyConnect''s corporate DNS.'
-  - 'If StrictUnicastOrdering failures persist: this indicates macOS is not honoring Zscaler''s DNS ordering preference — AnyConnect''s DNS config takes priority in the resolver chain.'
-  - 'Review the ASA/FTD headend group policy for `dns-server`, `split-dns-names`, and `default-domain` settings that overlap with Zscaler-managed domains. Note: DNS server push is controlled server-side
-    on the headend, not in the client-side AnyConnect profile XML.'
+  - Confirm AnyConnect presence (systemextensionsctl list / ps for vpnagentd) before acting on this finding.
+  - 'If both agents are present, apply the coexistence fixes: routing-filtering-ignore on the ASA group policy and ProxySettings=IgnoreProxy
+    in the AnyConnect client profile.'
 - id: VPN-004
   name: AnyConnect IPv6 Dual-Stack Route Conflict
   severity: MEDIUM
-  category: VPN
-  description: 'AnyConnect''s VPN tunnel interface (utun5) exposes a link-local IPv6 address (fe80::) but does not push global IPv6 routes. macOS interprets this as dual-stack capability and reports ''current
-    network stack: Dual_stack''. ZSA''s Trusted-VPN forwarding profile has dropIpv6Traffic=0, so it attempts to install a 2000::/3 route (all global unicast IPv6) through its utun4 tunnel — which fails
-    every ~46 seconds because there is no upstream IPv6 path. The cycle produces route errors continuously while AnyConnect is active. User impact: applications try IPv6 first (RFC 6724), the connection
-    attempt times out on the dead 2000::/3 route, then falls back to IPv4 — adding latency to every connection. The OFF-Trusted profile already has dropIpv6Traffic=1 (correct), but the Trusted-VPN profile
-    does not.'
-  wide_context: true
+  category: VPN Conflict
+  platforms:
+  - macos
+  - windows
+  description: 'AnyConnect is present AND IPv6 dual-stack route symptoms reference the
+
+    AnyConnect primary service. Gated on a positive presence token; the
+
+    Zscaler-side generic IPv6 lines (fc00::6440 utun prefix, routing-socket
+
+    warnings) were removed from the symptom set — they fire on every device.
+
+    '
   log_sources:
   - vpnagentd.*\.log
   - anyconnect.*\.log
-  - acvpn.*\.log
-  - CiscoAnyConnect.*\.log
   - ZSATunnel.*\.log
-  - ZscalerTunnel.*\.log
   detect:
-    match:
-      # Only patterns that *prove* an actual dual-stack route conflict.
-      # Removed config-snapshot and routine-telemetry patterns that
-      # matched healthy state too: dropIpv6Traffic config dumps,
-      # "Profile Actions:" headers, "Not generating V6 translated
-      # address", "deleteZIARoutes Called". Those fired on every
-      # forwarding-profile snapshot regardless of conflict presence.
-      any_of:
-      - No route exist for 2000::/3
-      - current network stack:Dual_stack
-      - def iface ipv6:fe80::.*primary service:com\.cisco\.anyconnect
-      - ifconfig utun\d+ inet6 fc00::6440
-      - 'writing to routing socket: not in table'
-      sources:
-      - vpnagentd.*\.log
-      - anyconnect.*\.log
-      - acvpn.*\.log
-      - CiscoAnyConnect.*\.log
-      - ZSATunnel.*\.log
-      - ZscalerTunnel.*\.log
+    correlate:
+      left:
+        match:
+          any_of:
+          - com\.cisco\.(anyconnect|secureclient)
+          - Cisco Secure Client
+          - \bvpnagentd\b
+          sources:
+          - AppInfo.*
+          - systemextensions.*
+          - processes.*
+          - vpnagentd.*\.log
+      right:
+        match:
+          any_of:
+          - def iface ipv6:fe80::.*primary service:com\.cisco\.anyconnect
+          - No route exist for 2000::/3
+          sources:
+          - ZSATunnel.*\.log
+          - vpnagentd.*\.log
+      presence_gate: true
+      threshold: 1
   fixes:
-  - 'IMMEDIATE FIX — ZIA Admin Portal: Change the Trusted-VPN forwarding profile to set dropIpv6Traffic from 0 to 1. Location: ZIA Admin Portal → Administration → Zscaler Client Connector Portal → Forwarding
-    Profile → Trusted-VPN → IPv6 Traffic → Drop IPv6. The OFF-Trusted profile already has this set to 1.'
-  - 'WHY THIS IS SAFE: AnyConnect does not provide a real IPv6 path — the fe80:: link-local on utun5 is insufficient for global IPv6 routing. Dropping IPv6 behind AnyConnect has zero functional impact and
-    eliminates the 2000::/3 route failure cycle.'
-  - 'ALTERNATIVE — AnyConnect headend: Configure the AnyConnect headend profile to either (a) push real IPv6 split-tunnel routes via ''ipv6-split-tunnel-policy tunnelspecified'', or (b) explicitly disable
-    IPv6 on the tunnel interface so macOS does not report Dual_stack.'
-  - 'VERIFY: After applying the fix, run: grep -c ''No route exist for 2000::/3'' ZSATunnel_*.log — should return 0 for all log files.'
-  - 'EVIDENCE LOCATIONS: Search for ''Trusted-VPN Profile Actions'' in ZSATunnel logs to see the full forwarding profile JSON with the dropIpv6Traffic setting. Compare with ''OFF-Trusted Profile Actions''
-    which already has dropIpv6Traffic:1.'
+  - Apply the AnyConnect IPv6 coexistence guidance only after confirming AnyConnect presence on the device.
 - id: VPN-005
   name: AnyConnect Active — Coexistence Mode (Informational)
   severity: MEDIUM
-  category: VPN
-  description: Cisco AnyConnect is actively connected and ZSA has switched to the TRUSTED_VPN forwarding profile. On Windows with Tunnel 2.0 and Zscaler IP ranges excluded from the AnyConnect tunnel (configured
-    server-side on the ASA/FTD headend group policy), this is expected behavior — ZSA routes traffic through its own DTLS tunnel while AnyConnect handles corporate network access. The evaluateEnterpriseVpnFailOpen
-    result of 0 confirms ZSA is NOT failing open and enforcement is maintained. This detection is informational. If you see tunnel instability or authentication failures alongside this, investigate VPN-002
-    (WFP conflicts), VPN-003 (DNS conflicts), or VPN-004 (IPv6 route conflicts) as the actual cause.
-  wide_context: true
+  category: VPN Conflict
+  platforms:
+  - macos
+  - windows
+  description: 'Cisco AnyConnect / Secure Client is actually present or established on
+
+    the device alongside ZCC. Informational coexistence flag. The detection
+
+    requires a positive presence/established token; ZCC''s own probe line
+
+    ("Checking VPN for: ...") is NOT evidence of presence.
+
+    '
   log_sources:
   - vpnagentd.*\.log
   - anyconnect.*\.log
-  - acvpn.*\.log
-  - CiscoAnyConnect.*\.log
   - ZSATunnel.*\.log
-  - ZscalerTunnel.*\.log
   detect:
     match:
       any_of:
-      - 'Checking VPN for: Cisco AnyConnect'
       - 'Cisco AnyConnect Virtual Miniport Adapter.*OperStatus: 1'
-      - 'evaluateEnterpriseVpnFailOpen result: 0'
       - vpnagent\.exe.*ESTABLISHED
       - Cisco Secure Client.*AnyConnect VPN Agent.*Running
       - Cisco Secure Client.*Connected
       - cisco.*secure.*client.*ESTABLISHED
+      - \bvpnagentd\b
       sources:
       - vpnagentd.*\.log
       - anyconnect.*\.log
-      - acvpn.*\.log
-      - CiscoAnyConnect.*\.log
-      - ZSATunnel.*\.log
-      - ZscalerTunnel.*\.log
-      threshold: 50
+      - AppInfo.*
+      - systemextensions.*
+      - processes.*
+      threshold: 1
   fixes:
-  - This is INFORMATIONAL — AnyConnect and Zscaler are coexisting correctly on this device.
-  - ZSA is in TRUSTED_VPN mode with tunnel enforcement active (evaluateEnterpriseVpnFailOpen=0).
-  - No action required unless you are experiencing connectivity issues. If so, check VPN-002, VPN-003, and VPN-004.
-  - 'To verify coexistence is healthy: confirm DTLS tunnel shows ''Status: UP'' in the ZApp status line.'
-  - If loginName is empty (AUTH-005) while on TRUSTED_VPN, that is a separate authentication issue — not caused by AnyConnect.
+  - 'Informational: both agents present. Review coexistence settings (routing-filtering-ignore, ProxySettings=IgnoreProxy,
+    ZIA captive-portal VPN coexistence probe).'
 - id: VPN-006
   name: AnyConnect TRUSTED_VPN Classification — ZCC Self-Suppression (Forwarding Profile Mismatch)
   severity: HIGH
   category: VPN
-  platforms: [macos, windows]
-  description: >
-    ZCC detects that AnyConnect has connected by reading DNS search domains and DNS server IPs pushed
-    by the ASA/FTD headend via SCDynamicStore (macOS) or WMI (Windows). It classifies the network as
-    TRUSTED_VPN and executes a full forwarding profile switch: Z-Tunnel 2.0 is torn down, WireGuard
-    stops, ZIA routes are deleted, ZPA is disabled (zpnActionType=NONE), and UPMServiceController
-    restarts. This only occurs when the VPN Trusted Network forwarding profile action differs from the
-    Off Trusted Network profile. On devices where the two profiles are identical or the VPN Trusted
-    action is set to None, ZCC coexists with AnyConnect without a teardown (see VPN-005). Symptom:
-    Zscaler appears to restart (tray flickers, ZTNA apps drop, ZPA connections cut) every time
-    AnyConnect connects or reconnects — including after Modern Standby wake cycles, DPD failures,
-    or network roaming events.
+  platforms:
+  - macos
+  - windows
+  description: 'ZCC detects that AnyConnect has connected by reading DNS search domains and DNS server IPs pushed by the ASA/FTD
+    headend via SCDynamicStore (macOS) or WMI (Windows). It classifies the network as TRUSTED_VPN and executes a full forwarding
+    profile switch: Z-Tunnel 2.0 is torn down, WireGuard stops, ZIA routes are deleted, ZPA is disabled (zpnActionType=NONE),
+    and UPMServiceController restarts. This only occurs when the VPN Trusted Network forwarding profile action differs from
+    the Off Trusted Network profile. On devices where the two profiles are identical or the VPN Trusted action is set to None,
+    ZCC coexists with AnyConnect without a teardown (see VPN-005). Symptom: Zscaler appears to restart (tray flickers, ZTNA
+    apps drop, ZPA connections cut) every time AnyConnect connects or reconnects — including after Modern Standby wake cycles,
+    DPD failures, or network roaming events.
+
+    '
   wide_context: true
   log_sources:
   - ZSATunnel.*\.log
@@ -331,34 +338,33 @@
   detect:
     match:
       any_of:
-      # Tunnel teardown triggered specifically by VPN trusted-network detection — highly specific
-      - 'Stopping Tun and raw socket as on net vpn is detected'
-      # ZIA route deletion only occurs during a profile switch away from Tunnel mode
-      - 'Deleting ZIA routes as proxyActionType is not tunnel'
-      # Forwarding profile update to TUNNEL_LOCAL_PROXY with ZPA explicitly disabled
-      - 'zpnActionType.*NONE.*tunnel2FallbackType|tunnel2FallbackType.*zpnActionType.*NONE'
-      # Explicit TRUSTED_VPN suppression step
-      - 'Going to failopen tunnel in TRUSTED_VPN'
+      - Stopping Tun and raw socket as on net vpn is detected
+      - Deleting ZIA routes as proxyActionType is not tunnel
+      - zpnActionType.*NONE.*tunnel2FallbackType|tunnel2FallbackType.*zpnActionType.*NONE
+      - Going to failopen tunnel in TRUSTED_VPN
       sources:
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
   fixes:
-  - >
-    ROOT CAUSE: The "VPN Trusted Network Action" in the ZCC forwarding profile differs from the
-    "Off Trusted Network Action". ZCC executes a full tunnel teardown on every AnyConnect connect.
-  - >
-    ADMIN FIX (preferred): ZCC admin portal → Administration → App Profile → macOS/Windows
-    Forwarding Profile → set "VPN Trusted Network Action" to match "Off Trusted Network Action"
-    (Tunnel / Z-Tunnel 2.0), or set it to "None". This eliminates the profile switch and teardown.
-  - >
-    VERIFY fix: After applying, connect AnyConnect and confirm ZSATunnel log no longer contains
-    "Stopping Tun and raw socket as on net vpn is detected". ZCC should log "TRUSTED_VPN detected"
-    but remain in Tunnel mode with no subsequent teardown.
-  - >
-    WORKAROUND (per-device): Quit Zscaler before connecting AnyConnect, then relaunch after
-    AnyConnect is fully up. ZCC starts directly in the TRUSTED_VPN profile, skipping the
-    mid-session switch and protecting active connections. Wrap as a shell alias:
-    alias vpnup='osascript -e "quit app \"Zscaler\"" && sleep 2 && open -a Zscaler'
-  - >
-    COMPOUNDING FACTOR: If Modern Standby sleep storms (SLEEP-003) are present, each wake
-    reconnects AnyConnect and replays this teardown. Address both issues together.
+  - 'ROOT CAUSE: The "VPN Trusted Network Action" in the ZCC forwarding profile differs from the "Off Trusted Network Action".
+    ZCC executes a full tunnel teardown on every AnyConnect connect.
+
+    '
+  - 'ADMIN FIX (preferred): ZCC admin portal → Administration → App Profile → macOS/Windows Forwarding Profile → set "VPN
+    Trusted Network Action" to match "Off Trusted Network Action" (Tunnel / Z-Tunnel 2.0), or set it to "None". This eliminates
+    the profile switch and teardown.
+
+    '
+  - 'VERIFY fix: After applying, connect AnyConnect and confirm ZSATunnel log no longer contains "Stopping Tun and raw socket
+    as on net vpn is detected". ZCC should log "TRUSTED_VPN detected" but remain in Tunnel mode with no subsequent teardown.
+
+    '
+  - 'WORKAROUND (per-device): Quit Zscaler before connecting AnyConnect, then relaunch after AnyConnect is fully up. ZCC starts
+    directly in the TRUSTED_VPN profile, skipping the mid-session switch and protecting active connections. Wrap as a shell
+    alias: alias vpnup=''osascript -e "quit app \"Zscaler\"" && sleep 2 && open -a Zscaler''
+
+    '
+  - 'COMPOUNDING FACTOR: If Modern Standby sleep storms (SLEEP-003) are present, each wake reconnects AnyConnect and replays
+    this teardown. Address both issues together.
+
+    '

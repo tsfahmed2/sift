@@ -106,6 +106,11 @@ class DetectionValidator:
         # actual scan, but `platforms:` makes the intent explicit and
         # may be wired to fix recommendations / report grouping later.
         "platforms",
+        # Optional confidence rating ("high" / "medium" / "low")
+        "confidence",
+        # Opt out of product.yaml skip_substrings filtering for rules
+        # that intentionally inspect configuration snapshot lines
+        "ignore_skip_substrings",
         # DSL fields
         "detect", "enrich",
         # Recovery semantics — applies to ANY detection (legacy or DSL).
@@ -130,7 +135,7 @@ class DetectionValidator:
 
     # Allowed keys inside `match:`
     KNOWN_MATCH_FIELDS = {
-        "pattern", "any_of", "sources", "extract", "extract_record",
+        "pattern", "any_of", "not_any_of", "sources", "extract", "extract_record",
         "where", "threshold",
     }
 
@@ -139,7 +144,7 @@ class DetectionValidator:
     }
 
     KNOWN_CORRELATE_FIELDS = {
-        "left", "right", "where", "within", "threshold",
+        "left", "right", "where", "within", "threshold", "presence_gate",
     }
 
     KNOWN_UNRESOLVED_FIELDS = {
@@ -364,6 +369,11 @@ class DetectionValidator:
             if err:
                 self._err("DSL024", f"{path}.any_of[{i}]",
                           f"invalid regex: {err}")
+        for i, p in enumerate(m.get("not_any_of") or []):
+            err = is_compilable_regex(str(p))
+            if err:
+                self._err("DSL024", f"{path}.not_any_of[{i}]",
+                          f"invalid regex: {err}")
         # extract: { name: capture_group_int } — capture indices must be valid
         ext = m.get("extract")
         if ext is not None:
@@ -371,14 +381,21 @@ class DetectionValidator:
                 self._err("DSL025", f"{path}.extract",
                           "`extract:` must be a mapping of name → capture group index")
             else:
-                # Need to validate against the actual pattern's group count
-                pat = m.get("pattern") or (m.get("any_of") or [None])[0]
+                # Validate against the maximum capture group count across pattern / any_of
+                pats_to_check = (
+                    [m["pattern"]] if m.get("pattern")
+                    else (m.get("any_of") if isinstance(m.get("any_of"), list) else [])
+                )
                 ngroups = 0
-                if pat:
-                    try:
-                        ngroups = re.compile(str(pat)).groups
-                    except re.error:
-                        ngroups = 0
+                min_ngroups: Optional[int] = None
+                for pat in pats_to_check:
+                    if pat:
+                        try:
+                            g = re.compile(str(pat)).groups
+                            ngroups = max(ngroups, g)
+                            min_ngroups = g if min_ngroups is None else min(min_ngroups, g)
+                        except re.error:
+                            pass
                 for name, idx in ext.items():
                     self.declared_fields.add(name)
                     if not isinstance(idx, int):
@@ -444,6 +461,13 @@ class DetectionValidator:
                 self._err("DSL037", f"{path}.dedupe_within",
                           f"invalid duration {b['dedupe_within']!r}")
         self._check_match(f"{path}.match", b["match"])
+        if "group_by" in b and b["group_by"] is not None:
+            gb = [b["group_by"]] if isinstance(b["group_by"], str) else list(b["group_by"])
+            for g_field in gb:
+                if str(g_field) not in self.declared_fields:
+                    self._err("DSL038", f"{path}.group_by",
+                              f"`group_by` references undeclared field {g_field!r}",
+                              hint="declare it in `match.extract` or `match.extract_record`")
 
     def _check_correlate(self, path: str, c: Any) -> None:
         if not isinstance(c, dict):
@@ -473,10 +497,39 @@ class DetectionValidator:
                           f"invalid duration {c['within']!r}")
         if "where" in c:
             self._check_where(f"{path}.where", str(c["where"]))
+            # DSL072: left.*/right.* refs must resolve to fields the side
+            # actually declares (extract/extract_record) or the builtin `ts`.
+            # Without this, a typo'd or undeclared field silently evaluates
+            # False at runtime and the detection never fires (the MAC-054
+            # post-resume rollup shipped with exactly this bug).
+            from .expression import parse_where, collect_field_refs, WhereParseError
+            def _side_fields(op):
+                m = (op or {}).get("match") or {}
+                fields = set(m.get("extract") or {}) | set(m.get("extract_record") or {})
+                fields.add("ts")
+                return fields
+            try:
+                refs = collect_field_refs(parse_where(str(c["where"])))
+            except WhereParseError:
+                refs = []  # DSL070 already reported by _check_where
+            for parts in refs:
+                if parts[0] in ("left", "right") and len(parts) > 1:
+                    allowed = _side_fields(c.get(parts[0]))
+                    if parts[1] not in allowed:
+                        self._err("DSL072", f"{path}.where",
+                                  f"`where:` references {'.'.join(parts)!r} but the "
+                                  f"{parts[0]} side declares no field {parts[1]!r}",
+                                  hint=f"declare it via extract/extract_record on the "
+                                       f"{parts[0]} side, or use the builtin `ts`; "
+                                       f"available: {', '.join(sorted(allowed))}")
+        if "presence_gate" in c and not isinstance(c["presence_gate"], bool):
+            self._err("DSL047", f"{path}.presence_gate",
+                      f"`presence_gate:` must be a boolean, got {c['presence_gate']!r}")
         # Static cost analysis: O(N²) self-join with no within: and no
         # group_by/where filtering is dangerous on large bundles
         if ("within" not in c
-                and "where" not in c):
+                and "where" not in c
+                and not c.get("presence_gate")):
             self._warn("DSL046", path,
                        "`correlate:` has neither `within:` nor `where:` — "
                        "this is an O(N²) self-join with no filtering",

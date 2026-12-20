@@ -355,7 +355,7 @@ def main():
     }
 
     output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), args.output)
-    with open(output_path, "w") as f:
+    with open(output_path, "w", encoding="utf-8") as f:
         json.dump(output_data, f, indent=2, default=str)
 
     print(f"\n{'='*70}")

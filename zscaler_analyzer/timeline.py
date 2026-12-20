@@ -24,40 +24,86 @@ _TS_PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})'), "%Y-%m-%d %H:%M:%S"),
     # Slash-separated date: 2026/03/30 14:14:04
     (re.compile(r'(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})'), "%Y/%m/%d %H:%M:%S"),
+    # GlobalProtect / prefixed-thread format: (P123-T456)Info( 1): 04/27/26 12:44:24:123
+    (re.compile(r'\(P\d+-T\d+\)[^\n]{0,30}?(\d{2}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})'), "%m/%d/%y %H:%M:%S"),
     # Windows Event CSV: 3/26/2026 10:40:02 AM
     (re.compile(r'(\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M)'), "%m/%d/%Y %I:%M:%S %p"),
-    # Syslog: Mar 30 14:14:04
-    (re.compile(r'([A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2})'), None),  # needs year injection
+    # Numeric US date 24h: 04/27/2026 12:44:24
+    (re.compile(r'(\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2})'), "%m/%d/%Y %H:%M:%S"),
+    # RFC 3164 / BSD syslog with optional <pri>: <134>Mar 30 14:14:04 or Mar 30 14:14:04
+    (re.compile(r'(?:<\d+>)?([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})'), None),  # needs year injection
     # Date/Time from .diag/.snapshot: 2026-03-29 03:16:34.570 -0500
     (re.compile(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\.\d+ [+-]\d{4}'), "%Y-%m-%d %H:%M:%S"),
     # Unix epoch seconds (10-digit): 1743350400
     (re.compile(r'\b(1[5-9]\d{8}|[2-9]\d{9})\b'), "unix"),
 ]
 
+_CUSTOM_TS_CACHE: Optional[Tuple[int, List[Tuple[re.Pattern, Optional[str]]]]] = None
+
+
+def _get_custom_ts_patterns() -> List[Tuple[re.Pattern, Optional[str]]]:
+    """Compile any ``timestamp_formats:`` configured in ``product.yaml``."""
+    global _CUSTOM_TS_CACHE
+    try:
+        from .product_config import timestamp_formats, get_product_config
+        cfg_id = id(get_product_config())
+        if _CUSTOM_TS_CACHE is not None and _CUSTOM_TS_CACHE[0] == cfg_id:
+            return _CUSTOM_TS_CACHE[1]
+        compiled: List[Tuple[re.Pattern, Optional[str]]] = []
+        for entry in timestamp_formats():
+            try:
+                rx = re.compile(entry["regex"])
+                compiled.append((rx, entry.get("strptime")))
+            except re.error:
+                continue
+        _CUSTOM_TS_CACHE = (cfg_id, compiled)
+        return compiled
+    except Exception:
+        return []
+
 
 def _extract_timestamp(line: str) -> Optional[datetime.datetime]:
     """Try to extract a timestamp from a log line. Returns datetime or None.
 
-    Rejects parses more than 1 hour in the future (allows for clock skew).
-    A 10-digit PID, a sequence number, or a corrupted '2126-...' string can
-    superficially match one of the patterns; treating them as legitimate
-    timestamps poisons window math and staleness calculation downstream.
-    Better to drop the parse and let consumers see None."""
-    future_cutoff = datetime.datetime.now() + datetime.timedelta(hours=1)
-    for pattern, fmt in _TS_PATTERNS:
+    Checks custom ``timestamp_formats`` declared in ``product.yaml`` first,
+    then falls back to built-in patterns. Rejects parses beyond UTC+14 (allows
+    UTC-written logs analyzed on Western-hemisphere hosts and positive-UTC
+    device logs while still rejecting corrupted future dates like 2126-XX-XX)."""
+    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    future_cutoff = now_utc + datetime.timedelta(hours=14)
+    custom = _get_custom_ts_patterns()
+    all_patterns = custom + _TS_PATTERNS if custom else _TS_PATTERNS
+    for pattern, fmt in all_patterns:
         m = pattern.search(line)
         if m:
+            raw_val = m.group(1) if m.lastindex else m.group(0)
             try:
                 if fmt == "unix":
-                    ts = datetime.datetime.utcfromtimestamp(int(m.group(1)))
+                    if (m.start(1) if m.lastindex else m.start(0)) > 10:
+                        continue
+                    ts = datetime.datetime.fromtimestamp(
+                        int(raw_val), datetime.timezone.utc
+                    ).replace(tzinfo=None)
                 elif fmt:
-                    ts = datetime.datetime.strptime(m.group(1), fmt)
+                    ts = datetime.datetime.strptime(raw_val, fmt)
                 else:
-                    # Syslog format — inject current year
-                    ts = datetime.datetime.strptime(
-                        f"{datetime.datetime.now().year} {m.group(1)}",
-                        "%Y %b %d %H:%M:%S"
-                    )
+                    # Syslog format — normalize double spaces and inject year.
+                    # Handle Dec→Jan year rollover and Feb 29 leap-year logs.
+                    norm = re.sub(r"\s+", " ", raw_val.strip())
+                    ts = None
+                    for cand_year in range(now_utc.year, now_utc.year - 5, -1):
+                        try:
+                            cand_ts = datetime.datetime.strptime(
+                                f"{cand_year} {norm}",
+                                "%Y %b %d %H:%M:%S",
+                            )
+                        except ValueError:
+                            continue
+                        if cand_ts <= future_cutoff:
+                            ts = cand_ts
+                            break
+                    if ts is None:
+                        continue
             except (ValueError, OSError, OverflowError):
                 continue
             if ts > future_cutoff:
@@ -95,6 +141,28 @@ class IssueTimeline:
             return
 
         self.timestamps.sort()
+
+        # Outlier fence: a single mis-parsed line (embedded epoch, corrupted
+        # date) at either extreme shouldn't define the finding's span. Trim
+        # an isolated extreme when its gap to the rest exceeds
+        # max(6h, 3x the median inter-event gap). Bounded to a few
+        # iterations so a legitimately sparse timeline is left alone.
+        def _median_gap(ts_list):
+            gaps = sorted((b - a).total_seconds()
+                          for a, b in zip(ts_list, ts_list[1:]))
+            return gaps[len(gaps) // 2] if gaps else 0.0
+        for _ in range(3):
+            if len(self.timestamps) < 3:
+                break
+            fence = max(6 * 3600, 3 * _median_gap(self.timestamps))
+            if (self.timestamps[-1] - self.timestamps[-2]).total_seconds() > fence:
+                self.timestamps.pop()
+                continue
+            if (self.timestamps[1] - self.timestamps[0]).total_seconds() > fence:
+                self.timestamps.pop(0)
+                continue
+            break
+
         self.first_seen = self.timestamps[0]
         self.last_seen = self.timestamps[-1]
 

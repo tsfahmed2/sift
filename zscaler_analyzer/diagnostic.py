@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import html as _html
 import os
 import sys
 import threading
@@ -92,40 +93,29 @@ class DiagnosticTracer:
         self._peak_rss: float = 0.0
         self._peak_phase: str = "init"
         self._start_ts = datetime.datetime.now()
+        self._lock = threading.Lock()
         self._sampler_stop = threading.Event()
         self._sampler_thread: Optional[threading.Thread] = None
-        # Periodic-snapshot bookkeeping. The 1 Hz RSS sampler doubles as a
-        # tracemalloc trigger so we don't lose visibility between named
-        # phase boundaries. Two triggers:
-        #   1. Time-based: every PERIODIC_SECONDS regardless of RSS shape.
-        #   2. RSS-jump:   whenever RSS has climbed >= JUMP_MB since the
-        #      last snapshot. Catches sudden allocations that would
-        #      otherwise hide between time-based intervals.
-        # Both write into the same tracemalloc_top.txt with a synthetic
-        # phase name (e.g. "periodic_t+30s" or "rss_jump_+150MB") so the
-        # existing reader tooling needs no changes.
-        self._PERIODIC_SECONDS = 15
-        self._JUMP_MB = 100
         self._last_snapshot_ts = self._start_ts
-        # Seed with current RSS so the sampler's jump detector can't
-        # fire a spurious "+NNN MB" at startup before phase("init") runs.
         self._last_snapshot_rss = _rss_mb()
 
-        # tracemalloc — track top allocators. Catches Python-side bloat
-        # (line list, Event list, intermediate result lists). Doesn't
-        # see C-side allocations (Python's int cache, regex compiled
-        # bytecode), but those are bounded.
+        # tracemalloc — track top allocators with shallow frame depth (3) and
+        # snapshot ONLY at explicit phase boundaries on the main thread so the
+        # 1 Hz RSS sampler never causes background GIL snapshot stalls.
         self._tracemalloc_started = False
         try:
             import tracemalloc
-            tracemalloc.start(15)  # capture 15 stack frames per allocation
+            tracemalloc.start(3)
             self._tracemalloc_started = True
         except Exception:
             pass
 
-        # Init RSS CSV with a header
-        with open(self._rss_csv_path, "w", encoding="utf-8") as f:
+        # Init CSVs and logs with headers
+        with open(self._rss_csv_path, "w", encoding="utf-8", newline="") as f:
             f.write("timestamp,rss_mb,phase\n")
+
+        with open(self._detection_stats_path, "w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerow(["detection_id", "hits", "elapsed_ms"])
 
         with open(self._phase_log_path, "w", encoding="utf-8") as f:
             f.write(f"# Sift diagnostic phase log — started {self._start_ts.isoformat()}\n")
@@ -146,18 +136,18 @@ class DiagnosticTracer:
 
     def phase(self, name: str) -> None:
         """Record entry into a named phase. Triggers a tracemalloc snapshot."""
-        self._cur_phase = name
         ts = datetime.datetime.now()
         rss = _rss_mb()
-        if rss > self._peak_rss:
-            self._peak_rss = rss
-            self._peak_phase = name
-
-        # Phase log entry
-        with open(self._phase_log_path, "a", encoding="utf-8") as f:
-            f.write(f"{ts.isoformat()} | {rss:>8.0f} MB | {name}\n")
-
-        self._dump_tracemalloc(name, ts, rss)
+        with self._lock:
+            self._cur_phase = name
+            if rss > self._peak_rss:
+                self._peak_rss = rss
+                self._peak_phase = name
+            with open(self._phase_log_path, "a", encoding="utf-8") as f:
+                f.write(f"{ts.isoformat()} | {rss:>8.0f} MB | {name}\n")
+            with open(self._rss_csv_path, "a", encoding="utf-8", newline="") as f:
+                csv.writer(f).writerow([ts.isoformat(), f"{rss:.0f}", name])
+            self._dump_tracemalloc(name, ts, rss)
 
     def _dump_tracemalloc(self, label: str, ts: datetime.datetime, rss: float) -> None:
         """Write the top-10 tracemalloc allocators to disk under ``label``.
@@ -227,12 +217,13 @@ class DiagnosticTracer:
     ) -> None:
         """Record per-detection hit count + elapsed time."""
         try:
-            new = not os.path.exists(self._detection_stats_path)
-            with open(self._detection_stats_path, "a", encoding="utf-8") as f:
-                w = csv.writer(f)
-                if new:
-                    w.writerow(["detection_id", "hits", "elapsed_ms"])
-                w.writerow([detection_id, hits, f"{elapsed_ms:.1f}"])
+            with self._lock:
+                new = not os.path.exists(self._detection_stats_path)
+                with open(self._detection_stats_path, "a", encoding="utf-8", newline="") as f:
+                    w = csv.writer(f)
+                    if new:
+                        w.writerow(["detection_id", "hits", "elapsed_ms"])
+                    w.writerow([detection_id, hits, f"{elapsed_ms:.1f}"])
         except Exception:
             pass
 
@@ -240,13 +231,15 @@ class DiagnosticTracer:
         """Free-form annotation in phase log (e.g. configuration values)."""
         ts = datetime.datetime.now().isoformat()
         try:
-            with open(self._phase_log_path, "a", encoding="utf-8") as f:
-                f.write(f"{ts} | NOTE   | {msg}\n")
+            with self._lock:
+                with open(self._phase_log_path, "a", encoding="utf-8") as f:
+                    f.write(f"{ts} | NOTE   | {msg}\n")
         except Exception:
             pass
 
     def finish(self) -> str:
-        """Stop sampling, write summary + chart, return summary path."""
+        """Stop sampling, write summary + chart, reset singleton, return summary path."""
+        global _GLOBAL_TRACER
         self._sampler_stop.set()
         if self._sampler_thread:
             self._sampler_thread.join(timeout=2.0)
@@ -336,43 +329,27 @@ class DiagnosticTracer:
         except Exception:
             pass
 
+        if _GLOBAL_TRACER is self:
+            _GLOBAL_TRACER = None
         return self._summary_path
 
     # ── Internals ──────────────────────────────────────────────────────────
 
     def _rss_sampler_loop(self) -> None:
-        """Background thread: write RSS to CSV every 1 second + fire
-        tracemalloc snapshots periodically and on RSS jumps."""
+        """Background thread: sample RSS to CSV at 1 Hz (lightweight, lock-protected)."""
         while not self._sampler_stop.is_set():
             try:
                 rss = _rss_mb()
                 now = datetime.datetime.now()
-                with open(self._rss_csv_path, "a", encoding="utf-8") as f:
-                    f.write(f"{now.isoformat()},{rss:.0f},{self._cur_phase}\n")
-                if rss > self._peak_rss:
-                    self._peak_rss = rss
-                    self._peak_phase = self._cur_phase
-
-                # Periodic snapshot: every PERIODIC_SECONDS since last dump.
-                # Skipped when phase() just fired (it updates _last_snapshot_ts
-                # so we don't double-snapshot at phase boundaries).
-                elapsed = (now - self._last_snapshot_ts).total_seconds()
-                if elapsed >= self._PERIODIC_SECONDS:
-                    secs_since_start = int((now - self._start_ts).total_seconds())
-                    self._dump_tracemalloc(
-                        f"periodic_t+{secs_since_start}s", now, rss)
-                    continue  # _dump_tracemalloc updated bookkeeping; next tick
-
-                # RSS-jump snapshot: catches sudden allocations between the
-                # PERIODIC_SECONDS time windows. Threshold is JUMP_MB above
-                # the RSS at the prior snapshot.
-                if rss - self._last_snapshot_rss >= self._JUMP_MB:
-                    delta = int(rss - self._last_snapshot_rss)
-                    self._dump_tracemalloc(
-                        f"rss_jump_+{delta}MB", now, rss)
+                with self._lock:
+                    phase_name = self._cur_phase
+                    with open(self._rss_csv_path, "a", encoding="utf-8", newline="") as f:
+                        csv.writer(f).writerow([now.isoformat(), f"{rss:.0f}", phase_name])
+                    if rss > self._peak_rss:
+                        self._peak_rss = rss
+                        self._peak_phase = phase_name
             except Exception:
                 pass
-            # 1 Hz sampling. Use Event.wait so we can exit cleanly on stop.
             self._sampler_stop.wait(timeout=1.0)
 
     def _write_rss_chart(self) -> None:
@@ -429,7 +406,7 @@ class DiagnosticTracer:
             f'  <line x1="{b[0]:.1f}" y1="20" x2="{b[0]:.1f}" y2="{height - padding_bottom}" '
             f'stroke="#cbd5e1" stroke-dasharray="3,3" stroke-width="0.5" />'
             f'<text x="{b[0]:.1f}" y="14" font-size="9" fill="#64748b" '
-            f'text-anchor="start" transform="rotate(-30 {b[0]:.1f} 14)">{b[1]}</text>'
+            f'text-anchor="start" transform="rotate(-30 {b[0]:.1f} 14)">{_html.escape(str(b[1]))}</text>'
             for b in boundaries
         )
 
@@ -442,10 +419,10 @@ body {{ font-family: -apple-system, system-ui, sans-serif; padding: 20px; backgr
 .summary b {{ color: #0f172a; }}
 svg {{ background: white; border: 1px solid #e2e8f0; border-radius: 6px; }}
 </style></head><body>
-<h2>Sift RSS Timeline — {self.out_dir}</h2>
+<h2>Sift RSS Timeline — {_html.escape(str(self.out_dir))}</h2>
 <div class="summary">
   <span>Peak RSS: <b>{self._peak_rss:.0f} MB</b></span>
-  <span>Peak phase: <b>{self._peak_phase}</b></span>
+  <span>Peak phase: <b>{_html.escape(str(self._peak_phase))}</b></span>
   <span>Samples: <b>{len(rows)}</b></span>
 </div>
 <svg width="{width}" height="{height}" xmlns="http://www.w3.org/2000/svg">

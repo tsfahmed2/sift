@@ -40,12 +40,14 @@ _TS_PATTERNS = [
 
 
 def _extract_ts(text: str) -> Optional[datetime.datetime]:
-    """Local timestamp parser. Mirrors timeline._extract_timestamp's
-    future-cutoff guard so corrupted/future-dated lines don't end up on
-    the master timeline as 2126-XX-XX entries."""
+    """Parse a timestamp from text, preserving sub-second precision on ISO lines
+    and delegating all other formats to ``timeline._extract_timestamp``."""
     if not text:
         return None
-    future_cutoff = datetime.datetime.now() + datetime.timedelta(hours=1)
+    future_cutoff = (
+        datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        + datetime.timedelta(hours=14)
+    )
     for pat, fmts in _TS_PATTERNS:
         m = pat.search(text)
         if not m:
@@ -59,7 +61,8 @@ def _extract_ts(text: str) -> Optional[datetime.datetime]:
             if ts > future_cutoff:
                 break  # bail this pattern; outer loop tries next
             return ts
-    return None
+    from .timeline import _extract_timestamp as _tl_extract_ts
+    return _tl_extract_ts(text)
 
 
 def _esc(s: Any) -> str:
@@ -244,10 +247,12 @@ def render_master_timeline(
     if not rows:
         return ""
 
-    # Time-window clip. Compare naive-to-naive (we strip tz below for
-    # mixed-tz comparisons; do the same for the bounds).
+    # Time-window clip. Normalize aware datetimes to UTC before stripping tzinfo
+    # so EVTX/ISO offsets aren't shifted by their local UTC offset.
     def _strip(dt):
-        return dt.replace(tzinfo=None) if dt is not None and dt.tzinfo is not None else dt
+        if dt is not None and dt.tzinfo is not None:
+            return dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+        return dt
     ws = _strip(window_start)
     we = _strip(window_end)
     if ws is not None or we is not None:
@@ -265,15 +270,12 @@ def render_master_timeline(
         if not rows:
             return ""
 
-    # Normalize timestamps: rows can come from sources that emit naive
-    # datetimes (collector log lines lacking explicit TZ) or aware ones
-    # (EVTX records with embedded TZ). Mixing these in `sort()` raises
-    # `TypeError: can't compare offset-naive and offset-aware datetimes`
-    # — strip tzinfo from any aware row so all rows compare consistently.
+    # Normalize timestamps: convert aware datetimes to UTC naive so sorting
+    # across mixed sources preserves true chronological order.
     for _r in rows:
         try:
             if _r.ts is not None and _r.ts.tzinfo is not None:
-                _r.ts = _r.ts.replace(tzinfo=None)
+                _r.ts = _r.ts.astimezone(datetime.timezone.utc).replace(tzinfo=None)
         except Exception:
             pass
     rows.sort(key=lambda r: r.ts)

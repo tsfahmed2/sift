@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package (minimal core + pytest)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+
+      - name: Gate 1 — Validate DSL detections and cause-effect DAG
+        run: python -m zscaler_analyzer --validate-detections
+
+      - name: Gate 2 — Static pattern lint regression guard
+        shell: bash
+        run: |
+          python - <<'PY'
+          import re, subprocess, sys
+
+          MAX_LEGACY_HIGH_CRIT = 0  # tightened to zero CRITICAL/HIGH multi-flag rules
+          proc = subprocess.run(
+              [sys.executable, "tools/audit_detection_patterns.py", "--min", "1", "--quiet"],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+              errors="replace",
+          )
+          output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+          print(output.strip())
+          if "Traceback (most recent call last)" in output:
+              sys.exit("Pattern linter raised an unhandled exception.")
+
+          m = re.search(r"CRITICAL/HIGH with [^:]+:\s*(\d+)", output)
+          if not m:
+              sys.exit("Could not parse CRITICAL/HIGH count from audit_detection_patterns.py output.")
+          count = int(m.group(1))
+          if count > MAX_LEGACY_HIGH_CRIT:
+              sys.exit(f"Lint regression: {count} CRITICAL/HIGH rules flagged (baseline {MAX_LEGACY_HIGH_CRIT}).")
+          print(f"Lint baseline check passed ({count} <= {MAX_LEGACY_HIGH_CRIT}).")
+          PY
+
+      - name: Gate 3 — Run pytest suite
+        run: python -m pytest tests/ --basetemp=pytest-tmp -v
+
+      - name: Gate 4 — Out-of-tree CLI smoke test and synthetic bundle verification
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python tools/generate_synthetic_bundle.py --output-dir /tmp/sift_examples --verify
+          python experiments/run_sensor_grid.py --verify
+          cd /tmp
+          sift --validate-detections
+          sift --analyze-dir /tmp/sift_examples/sase_darkwake_bundle --output /tmp/sase_report.html --json-output /tmp/sase_report.json || [ $? -eq 1 ]
+          test -s /tmp/sase_report.html
+          test -s /tmp/sase_report.json
+          sift --product-dir /tmp/sift_examples/iot_gateway_product \
+               --analyze-dir /tmp/sift_examples/iot_gateway_bundle \
+               --output /tmp/iot_report.html \
+               --json-output /tmp/iot_report.json
+          test -s /tmp/iot_report.html
+          test -s /tmp/iot_report.json

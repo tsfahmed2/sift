@@ -11,13 +11,13 @@ CEF's 0–10 scale; key extensions carry the structured detail.
 from __future__ import annotations
 
 import datetime
+import re
 from typing import Iterable, List
 
 from .findings import Finding
+from .product_config import get_product_config
 
 
-_VENDOR = "Zscaler"
-_PRODUCT = "ZSA-Analyzer"
 _VERSION = "1"
 
 # CEF severity is 0-10. Map ours.
@@ -31,8 +31,15 @@ _SEV_TO_CEF = {
 
 
 def _cef_escape_header(s: str) -> str:
-    """CEF header fields (Vendor, Product, etc.) escape backslash and pipe."""
-    return str(s).replace("\\", "\\\\").replace("|", "\\|")
+    """CEF header fields (Vendor, Product, etc.) escape backslash and pipe,
+    and strip CR/LF to prevent syslog/CEF record injection."""
+    return (
+        str(s)
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\\", "\\\\")
+        .replace("|", "\\|")
+    )
 
 
 def _cef_escape_ext(s: str) -> str:
@@ -47,11 +54,15 @@ def _cef_escape_ext(s: str) -> str:
 
 
 def finding_to_cef(f: Finding, device_label: str = "") -> str:
+    cfg = get_product_config()
+    vendor = cfg.get("cef_vendor", "Zscaler")
+    product = cfg.get("cef_product", "ZSA-Analyzer")
     cef_sev = _SEV_TO_CEF.get(f.severity, 5)
-    name = _cef_escape_header(f.name)[:512]
+    # Truncate BEFORE escaping so slicing never splits a \\ or \| escape sequence.
+    name = _cef_escape_header(str(f.name)[:512])
     sig_id = _cef_escape_header(f.id)
     header = (
-        f"CEF:0|{_cef_escape_header(_VENDOR)}|{_cef_escape_header(_PRODUCT)}"
+        f"CEF:0|{_cef_escape_header(vendor)}|{_cef_escape_header(product)}"
         f"|{_cef_escape_header(_VERSION)}|{sig_id}|{name}|{cef_sev}|"
     )
 
@@ -90,10 +101,11 @@ def write_cef_log(
     """Write one CEF record per finding to a UTF-8 log file. Returns count."""
     n = 0
     syslog_prefix = datetime.datetime.now().strftime("%b %d %H:%M:%S")
-    host = device_label or "zsa-analyzer"
+    clean_label = re.sub(r"\s+", "_", device_label.strip()) if device_label else ""
+    host = clean_label or "zsa-analyzer"
     with open(output_path, "w", encoding="utf-8") as fh:
         for f in findings:
-            line = f"{syslog_prefix} {host} {finding_to_cef(f, device_label=device_label)}"
+            line = f"{syslog_prefix} {host} {finding_to_cef(f, device_label=clean_label)}"
             fh.write(line + "\n")
             n += 1
     return n

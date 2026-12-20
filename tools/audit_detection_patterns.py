@@ -72,9 +72,9 @@ def _config_snapshot_value(p: str) -> str | None:
         r"(?:[a-z][a-zA-Z]{2,}|"          # camelCase like dropIpv6Traffic
         r"[a-z]+(?:_[a-z]+){1,})"          # snake_case like drop_ipv6_traffic
     )
-    if re.search(rf"\b{config_key_re}\s*=\s*\\?s?\*?\[?[01](?![\d])", p):
+    if re.search(rf"\b{config_key_re}\s*=\s*\\?s?\*?\[?[01](?![\dxX.])", p):
         return "matches config snapshot value (e.g. dropIpv6Traffic=0|1)"
-    if re.search(rf"\b{config_key_re}\s*[:.]\s*\\?s?\*?\[?[01](?![\d])", p):
+    if re.search(rf"\b{config_key_re}\s*:(?!\*)\s*\\?s?\*?\[?[01](?![\dxX.])", p):
         return "matches config snapshot value (e.g. dropIpv6Traffic:0|1)"
     return None
 
@@ -92,16 +92,15 @@ def _profile_dump_header(p: str) -> str | None:
 def _negative_telemetry(p: str) -> str | None:
     """Phrases that report routine 'we did NOT do X' decisions."""
     if re.search(
-        r"\bNot\s+(generating|sending|receiving|using|yet|configured|"
-        r"ready|present|found|attempting|forwarding|matching|set|"
+        r"(?<!Host\s)(?<!host\s)\bNot\s+(generating|sending|receiving|using|yet|configured|"
+        r"ready|attempting|forwarding|matching|set|"
         r"initialized|started|loaded|enabled)\b",
         p, re.IGNORECASE,
     ):
         return "negative-phrasing routine telemetry (matches healthy state)"
-    # "skipping" / "bypassing" / "will not" are usually routine.
-    # "cannot find" is removed — it's a real failure signal in
-    # service / interface contexts ("cannot find primary service").
-    if re.search(
+    # "skipping" / "bypassing" / "will not" are usually routine unless paired
+    # with an explicit error/invalid/conflict token.
+    if not _ERR_KEYWORDS.search(p) and re.search(
         r"\bskipping\b|\bbypassing\b|\bwill not\b",
         p, re.IGNORECASE,
     ):
@@ -138,12 +137,25 @@ def _gerund_pair(p: str) -> str | None:
     return None
 
 
+def _redos_risk(p: str) -> str | None:
+    """Flag nested repeating quantifiers or adjacent unbounded wildcards."""
+    if re.search(
+        r"\((?:\?[=!<:]*)?(?:[^()\\]|\\.)*(?:(?<!\(\?)[*+]|\{\d+,\s*\d*\})(?:[^()\\]|\\.)*\)\s*(?:[*+]|\{\d+,)",
+        p,
+    ):
+        return "nested repeating quantifier (catastrophic backtracking / ReDoS risk)"
+    if re.search(r"\.\*[+*?]?\.[\*+]", p):
+        return "adjacent unbounded wildcards (.*.*) — quadratic backtracking risk"
+    return None
+
+
 _CHECKERS = (
     _config_snapshot_value,
     _profile_dump_header,
     _negative_telemetry,
     _too_short,
     _gerund_pair,
+    _redos_risk,
     # _no_error_keyword is intentionally NOT in the active checker list:
     # it produced too many false positives on patterns that *are* specific
     # (service names, file paths, hex codes, EVT IDs, etc.) but happen
@@ -173,12 +185,22 @@ def audit_pattern(p: str) -> List[str]:
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _walk_for_any_of(node: Any) -> List[List[str]]:
-    """Return every `any_of` list found anywhere under `node`."""
+    """Return every symptom `any_of` list found under `node`.
+
+    Excludes `left:` inside `correlate: { presence_gate: true }` and
+    `recovery:` / `resolved_by:` resolution matchers, since neither can
+    fire a finding on its own.
+    """
     out: List[List[str]] = []
     if isinstance(node, dict):
+        is_pg = bool(node.get("presence_gate"))
         if "any_of" in node and isinstance(node["any_of"], list):
             out.append([str(p) for p in node["any_of"]])
-        for v in node.values():
+        for k, v in node.items():
+            if k in ("recovery", "resolved_by"):
+                continue
+            if is_pg and k == "left":
+                continue
             out.extend(_walk_for_any_of(v))
     elif isinstance(node, list):
         for item in node:
@@ -188,7 +210,7 @@ def _walk_for_any_of(node: Any) -> List[List[str]]:
 
 def audit_detection_file(path: Path) -> List[Dict]:
     try:
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except Exception as e:
         print(f"  ⚠  could not parse {path.name}: {e}", file=sys.stderr)
         return []

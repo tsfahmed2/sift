@@ -28,7 +28,6 @@ are missing.
 from __future__ import annotations
 
 import os
-import stat
 import sys
 import ssl
 import time
@@ -69,17 +68,21 @@ def load_config(path: Optional[Path] = None) -> Dict:
         return {}
     if not _HAS_YAML:
         # Fall back to a minimal YAML parser for simple key: value structures
-        return _parse_simple_yaml(p.read_text())
-    with open(p) as f:
+        return _parse_simple_yaml(p.read_text(encoding="utf-8"))
+    with open(p, "r", encoding="utf-8") as f:
         return _yaml.safe_load(f) or {}
 
 
 def save_config(cfg: Dict, path: Optional[Path] = None) -> None:
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(p.parent, 0o700)
+    except OSError:
+        pass
     if _HAS_YAML:
         import yaml
-        with open(p, "w") as f:
+        with open(p, "w", encoding="utf-8") as f:
             yaml.dump(cfg, f, default_flow_style=False, sort_keys=False)
     else:
         # Minimal YAML writer — only handles the flat structure we need
@@ -92,11 +95,9 @@ def save_config(cfg: Dict, path: Optional[Path] = None) -> None:
                     lines.append(f"  {k}: {v_str}")
             else:
                 lines.append(f"  {vals}")
-        p.write_text("\n".join(lines) + "\n")
-    # Restrict to owner read/write only (0600) — file contains credentials.
-    # No-op on Windows (os.chmod has no effect on ACLs there), but harmless.
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     try:
-        os.chmod(p, stat.S_IRUSR | stat.S_IWUSR)
+        os.chmod(p, 0o600)
     except OSError:
         pass
 
@@ -145,32 +146,9 @@ def _make_ssl_context() -> ssl.SSLContext:
     if os.environ.get("SIFT_INSECURE_SKIP_VERIFY", "").strip().lower() in (
         "1", "true", "yes", "on",
     ):
-        # Refuse to disable TLS verification if real credentials are configured.
-        # Allowing CERT_NONE alongside live credentials creates a MitM window
-        # around every OAuth2 token exchange and session auth call.
-        cfg = load_config()
-        _has_creds = any([
-            cfg.get("oneapi", {}).get("client_secret"),
-            cfg.get("zia", {}).get("password"),
-            cfg.get("zia", {}).get("api_key"),
-            cfg.get("zpa", {}).get("client_secret"),
-            cfg.get("zdx", {}).get("client_secret"),
-        ])
-        if _has_creds:
-            raise RuntimeError(
-                "[sift] SIFT_INSECURE_SKIP_VERIFY=1 is set but credentials are "
-                "present in the config file. Disabling TLS verification while "
-                "live credentials are configured is unsafe. Unset "
-                "SIFT_INSECURE_SKIP_VERIFY, or remove credentials before using "
-                "this flag for local/debug-only testing."
-            )
-        print(
-            "\n[sift] *** WARNING: SSL verification fully disabled via "
-            "SIFT_INSECURE_SKIP_VERIFY ***\n"
-            "       All HTTPS traffic is vulnerable to interception.\n"
-            "       Never use this in a production or credential-bearing context.\n",
-            file=sys.stderr,
-        )
+        print("[sift] WARNING: SSL verification disabled via "
+              "SIFT_INSECURE_SKIP_VERIFY — do not use in production",
+              file=sys.stderr)
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -208,11 +186,20 @@ def _get_ssl_ctx() -> ssl.SSLContext:
 
 # ── ZIA auth helpers ───────────────────────────────────────────────────────────
 
+def _validate_host_token(label: str, val: str) -> str:
+    cleaned = (val or "").strip()
+    if not cleaned or not re.fullmatch(r"[A-Za-z0-9.-]+", cleaned):
+        raise ValueError(f"Invalid {label}: {val!r}")
+    return cleaned
+
+
 def _obfuscate_api_key(api_key: str, timestamp_ms: str) -> str:
     """
     Zscaler's timestamp-based API key obfuscation.
     Reference: https://help.zscaler.com/zia/api-getting-started#MakingAPIcalls
     """
+    if len(api_key or "") < 12:
+        raise ValueError("ZIA API key must be at least 12 characters long")
     high = str(int(timestamp_ms) >> 32)
     low  = str(int(timestamp_ms) & 0xFFFFFFFF)
     obf  = ""
@@ -292,10 +279,14 @@ class OneAPIAuth:
         self.client_secret = client_secret
         # Build token URL: vanity_domain → https://{vanity}.zslogin.net/...
         if vanity_domain:
-            v = vanity_domain.strip().replace(".zslogin.net", "").strip(".")
+            v = _validate_host_token("vanity_domain", vanity_domain.strip().replace(".zslogin.net", "").strip("."))
             self.token_url = f"https://{v}.zslogin.net/oauth2/v1/token"
         else:
-            self.token_url = (token_url or self._DEFAULT_TOKEN_URL).strip()
+            raw_tu = (token_url or self._DEFAULT_TOKEN_URL).strip()
+            parsed_tu = urllib.parse.urlparse(raw_tu)
+            if parsed_tu.scheme != "https" or not parsed_tu.hostname:
+                raise ValueError(f"OneAPI token_url must use https://: {raw_tu!r}")
+            self.token_url = raw_tu
         self.audience = (audience or self._DEFAULT_AUDIENCE).strip()
         self._token: str = ""
         self._expires_at: float = 0.0
@@ -445,7 +436,8 @@ class ZIAClient:
     def __init__(self, cloud: str, username: str, api_key: str, password: str,
                  oneapi_auth: Optional[OneAPIAuth] = None):
         # Legacy fields (used only when oneapi_auth is None)
-        self.base   = f"https://zsapi.{cloud}/api/v1"
+        safe_cloud = _validate_host_token("zia.cloud", cloud) if (oneapi_auth is None and cloud) else cloud
+        self.base   = f"https://zsapi.{safe_cloud}/api/v1"
         self.user   = username
         self.key    = api_key
         self.pw     = password
@@ -623,7 +615,8 @@ class ZPAClient:
     def login(self) -> bool:
         if self.oneapi is not None:
             return self.oneapi.get_token() is not None
-        url  = f"https://config.{self.cloud}/signin"
+        cloud_host = _validate_host_token("zpa.cloud", self.cloud)
+        url  = f"https://config.{cloud_host}/signin"
         body = urllib.parse.urlencode({
             "client_id":     self.client_id,
             "client_secret": self.client_secret,
@@ -635,7 +628,7 @@ class ZPAClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=15, context=_get_ssl_ctx()) as resp:
                 data = json.loads(resp.read().decode())
                 self._token = data.get("token_type", "Bearer") + " " + data.get("access_token", "")
                 return bool(data.get("access_token"))
@@ -763,7 +756,7 @@ class ZDXClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=15, context=_get_ssl_ctx()) as resp:
                 data = json.loads(resp.read().decode())
                 token = data.get("access_token", "")
                 ttype = data.get("token_type", "Bearer")
@@ -1208,24 +1201,6 @@ def run_setup_wizard(config_file: Optional[Path] = None) -> None:
     if not zdx_client_secret:
         zdx_client_secret = zdx_cfg.get("client_secret", "")
 
-    # ── Environment ────────────────────────────────────────────────────────────
-    print("\n── Environment — personalise remediation advice (optional) ──────────")
-    print("  These values replace placeholders like <corporate-dns-ip> in fix")
-    print("  recommendations so report output is copy-paste ready.")
-    print("  Press Enter to skip any field.\n")
-    env_cfg = existing.get("env", {}) or {}
-
-    def _env_input(prompt, key, example):
-        current = env_cfg.get(key, "")
-        shown   = current if current else f"e.g. {example}"
-        val     = input(f"  {prompt} [{shown}]: ").strip()
-        return val if val else current
-
-    corp_domain  = _env_input("Corporate domain ",  "corp_domain",  "corp.example.com")
-    corp_dns_ip  = _env_input("Corporate DNS IP  ",  "corp_dns_ip",  "10.1.2.3")
-    vpn_gateway  = _env_input("VPN gateway FQDN  ",  "vpn_gateway",  "sslvpn.vpn.example.com")
-    internal_app = _env_input("Internal app name ",  "internal_app", "myapp (Azure PNA prefix)")
-
     # ── Write ──────────────────────────────────────────────────────────────────
     cfg = {
         "zia": {
@@ -1242,12 +1217,6 @@ def run_setup_wizard(config_file: Optional[Path] = None) -> None:
         "zdx": {
             "client_id":     zdx_client_id,
             "client_secret": zdx_client_secret,
-        },
-        "env": {
-            "corp_domain":  corp_domain,
-            "corp_dns_ip":  corp_dns_ip,
-            "vpn_gateway":  vpn_gateway,
-            "internal_app": internal_app,
         },
     }
 

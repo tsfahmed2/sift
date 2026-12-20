@@ -1,0 +1,4 @@
+2026-07-01 14:00:10 ERR MQTT_PINGRESP_TIMEOUT: broker heartbeat missed (attempt 1)
+2026-07-01 14:00:20 ERR MQTT_PINGRESP_TIMEOUT: broker heartbeat missed (attempt 2)
+2026-07-01 14:00:30 ERR MQTT_PINGRESP_TIMEOUT: broker heartbeat missed (attempt 3)
+2026-07-01 14:00:35 ERR MQTT_PINGRESP_TIMEOUT: broker heartbeat missed (attempt 4)

@@ -314,17 +314,19 @@ def render_evidence_diff_html(report: EvidenceDiffReport,
 
 def write_evidence_diff_report(
     bundle_a: str, bundle_b: str, output_path: str,
-    hours: int = 24,
+    hours: float = 24,
     log: Optional[Callable[[str], None]] = None,
     title: str = "Evidence Diff",
+    *,
+    redact: bool = False,
 ) -> EvidenceDiffReport:
     log = log or (lambda m: None)
     work_root = tempfile.mkdtemp(prefix="zsa_evidence_diff_")
     try:
         log(f"[1/2] analyzing A: {bundle_a}")
-        a = analyze_bundle(bundle_a, work_root, hours=hours, log=log)
+        a = analyze_bundle(bundle_a, work_root, hours=hours, log=log, redact=redact)
         log(f"[2/2] analyzing B: {bundle_b}")
-        b = analyze_bundle(bundle_b, work_root, hours=hours, log=log)
+        b = analyze_bundle(bundle_b, work_root, hours=hours, log=log, redact=redact)
         report = build_evidence_diff(a, b)
         html = render_evidence_diff_html(report, title=title)
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)

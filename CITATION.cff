@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "Sift: A Declarative Cross-Layer Telemetry and Causal Root-Cause Analysis Engine for Endpoint Systems"
+message: "If you use Sift in your research or operational analysis, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: Tausif Ahmed
+    family-names: Khan
+repository-code: "https://github.com/tsfahmed2/sift"
+url: "https://github.com/tsfahmed2/sift"
+license: MIT
+version: "3.8.1"
+date-released: "2026-12-20"
+keywords:
+  - diagnostics
+  - log-analysis
+  - network-measurement
+  - root-cause-analysis
+  - endpoint-observability
+  - domain-specific-language

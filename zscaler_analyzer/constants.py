@@ -19,7 +19,15 @@ from typing import Dict, List, Optional
 #  VERSION
 # ──────────────────────────────────────────────────────────────────────────────
 
-VERSION = "7.0"
+def _resolve_version() -> str:
+    try:
+        from importlib.metadata import version as _pkg_version
+        return _pkg_version("sift-diagnostics")
+    except Exception:
+        return "3.8.1"
+
+
+VERSION = _resolve_version()
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  SEVERITY LEVELS  (engine-level, product-agnostic)
@@ -69,3 +77,16 @@ BROAD_CATEGORY_MAP: Dict[str, str] = _broad_category_map()
 BROAD_CATEGORY_ORDER: List[str] = _broad_category_order()
 BROAD_CATEGORY_ICONS: Dict[str, str] = _broad_category_icons()
 BROAD_CATEGORY_DESCRIPTIONS: Dict[str, str] = _broad_category_descriptions()
+
+
+def refresh_constants() -> None:
+    """Refresh in-place module snapshots after a product configuration change."""
+    PROCESS_NAMES[:] = _process_names()
+    LOG_FILE_PATTERNS[:] = _log_file_patterns()
+    BROAD_CATEGORY_MAP.clear()
+    BROAD_CATEGORY_MAP.update(_broad_category_map())
+    BROAD_CATEGORY_ORDER[:] = _broad_category_order()
+    BROAD_CATEGORY_ICONS.clear()
+    BROAD_CATEGORY_ICONS.update(_broad_category_icons())
+    BROAD_CATEGORY_DESCRIPTIONS.clear()
+    BROAD_CATEGORY_DESCRIPTIONS.update(_broad_category_descriptions())

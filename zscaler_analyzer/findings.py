@@ -39,7 +39,7 @@ class Finding:
     # Domain-to-category mapping for ZPA-004 grouped display
     _ZPA_DOMAIN_CATEGORIES = [
         ("Corporate VPN Infrastructure", [
-            "sslvpn.", "vpn.", "gpproxy.",
+            "sslvpn", "vpn.", "gpproxy.",
             "globalprotect.", "anyconnect.",
         ]),
         ("Corporate PAC/Proxy", ["pac.", "proxy.", "wpad."]),
@@ -202,7 +202,10 @@ class Finding:
     def category(self) -> str:  return self.issue_def["category"]
     @property
     def broad_category(self) -> str:
-        return BROAD_CATEGORY_MAP.get(self.category, "Other")
+        from .product_config import broad_category_map as _cfg_broad_category_map
+        return _cfg_broad_category_map().get(
+            self.category, BROAD_CATEGORY_MAP.get(self.category, "Other")
+        )
     @property
     def description(self) -> str: return self.issue_def["description"]
     @property
@@ -407,9 +410,12 @@ class Finding:
             except re.error:
                 continue
 
-            # Find matching source files in our index
-            matching_sources = [s for s in self._source_lines.keys()
-                                if src_pat.search(s)]
+            # Find matching source files in our index (including *_log.zip / *.log.gz)
+            from .utils import normalize_archive_source_name
+            matching_sources = [
+                s for s in self._source_lines.keys()
+                if src_pat.search(s) or src_pat.search(normalize_archive_source_name(s))
+            ]
             if not matching_sources:
                 continue
 
@@ -469,9 +475,10 @@ class Finding:
                 extract_pat = re.compile(extract, re.MULTILINE)
             except re.error:
                 continue
-            # Find matching source files
+            # Find matching source files (including *_log.zip / *.log.gz)
+            from .utils import normalize_archive_source_name
             for src in self._source_lines.keys():
-                if not src_pat.search(src):
+                if not (src_pat.search(src) or src_pat.search(normalize_archive_source_name(src))):
                     continue
                 # Reconstruct the file body (source_lines stores it line-by-line)
                 body = "\n".join(self._source_lines[src])
@@ -1050,9 +1057,9 @@ class Finding:
                     break
 
             if match_idx is None:
-                # Try substring match for truncated lines
+                # Try substring match for truncated lines (guard against empty/tiny lines)
                 for i, fl in enumerate(file_lines):
-                    if match_line in fl or fl in match_line:
+                    if fl and len(fl) >= 16 and match_line and (match_line in fl or fl in match_line):
                         match_idx = i
                         break
 

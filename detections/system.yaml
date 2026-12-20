@@ -104,10 +104,10 @@
       - iptables.*DROP.*443
       - iptables.*REJECT.*zscaler
       - nftables.*reject.*zscaler
-      - nft.*drop.*443
+      - \bnft(?:ables)?\b[^\n]{0,80}?\bdrop\b[^\n]{0,60}?(?:dport|port)\s*443\b
       - conntrack.*drop.*zscaler
       - firewalld.*reject.*443
-      - ufw.*BLOCK.*443
+      - '\[UFW\s+BLOCK\][^\n]{0,120}?DPT=443\b'
       sources:
       - zdaemon.*\.log
       - ztunnel.*\.log
@@ -312,14 +312,14 @@
   detect:
     match:
       any_of:
-      - vpn.*conflict
-      - multiple.*vpn
-      - tunnel.*conflict
-      - utun.*conflict
+      - \bVPN\b[^\n]{0,50}?(?:tunnel|interface|route|adapter)\s+conflict
+      - multiple\s+active\s+VPN\s+(?:tunnels?|clients?|connections?)
+      - tunnel\s+(?:interface|adapter|route)\s+conflict
+      - \butun\d*\b[^\n]{0,50}?(?:route|interface|tunnel)\s+conflict
       - network.*extension.*conflict
       - cisco.*anyconnect.*conflict
       - palo.*alto.*conflict
-      - ivanti.*conflict
+      - \bIvanti\b[^\n]{0,50}?(?:VPN|tunnel|secure)\s+conflict
       - pulse.*secure.*conflict
       - globalprotect.*conflict
       sources:
@@ -356,9 +356,9 @@
   detect:
     match:
       any_of:
-      - high.*cpu.*zscaler
+      - high\s+CPU\s+usage[^\n]{0,60}?zscaler
       - memory.*leak.*zscaler
-      - zscaler.*cpu.*100
+      - zscaler[^\n]{0,60}?CPU[^\n]{0,30}?100%
       - performance.*degraded.*zscaler
       - out.*of.*memory.*zscaler
       sources:
@@ -395,12 +395,12 @@
   detect:
     match:
       any_of:
-      - mdm.*conflict
+      - \bMDM\b[^\n]{0,60}?profile\s+conflict
       - profile.*conflict
       - management.*profile.*zscaler
       - configuration.*profile.*override
-      - jamf.*conflict
-      - intune.*conflict
+      - \bJamf\b[^\n]{0,60}?profile\s+conflict
+      - \bIntune\b[^\n]{0,60}?profile\s+conflict
       sources:
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
@@ -431,15 +431,15 @@
   detect:
     match:
       any_of:
-      - tcc.*denied
+      - \bTCC\b[^\n]{0,80}?(?:access|permission)\s+denied[^\n]{0,80}?zscaler
       - privacy.*denied.*zscaler
       - full.?disk.?access.*denied
-      - fda.*denied
+      - Full\s+Disk\s+Access[^\n]{0,60}?denied[^\n]{0,60}?zscaler
       - transparency.*block
       - com\.apple\.security.*denied.*zscaler
       - permission denied.*zscaler
       - access denied.*zscaler
-      - uac.*denied
+      - \bUAC\b[^\n]{0,60}?(?:elevation|access|prompt)\s+denied[^\n]{0,60}?zscaler
       sources:
       - system\.log
       - syslog

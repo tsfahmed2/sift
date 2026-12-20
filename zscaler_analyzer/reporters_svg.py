@@ -591,8 +591,8 @@ def _build_interactive_timeline(findings: List[Finding], all_lines: List[Tuple] 
             if ts:
                 all_timestamps.append({"ts": ts.isoformat(), "sev": f.severity, "id": f.id})
 
-    entries_json = json.dumps(entries, default=str)
-    timestamps_json = json.dumps(all_timestamps[:5000], default=str)
+    entries_json = json.dumps(entries, default=str).replace("</", "<\\/").replace("<!--", "<\\!--")
+    timestamps_json = json.dumps(all_timestamps[:5000], default=str).replace("</", "<\\/").replace("<!--", "<\\!--")
 
     # ── Build compact findings rows (HTML, server-side) ──────────────────────
     sev_colors_py = {
@@ -634,8 +634,8 @@ def _build_interactive_timeline(findings: List[Finding], all_lines: List[Tuple] 
     num_entries = len(compact_rows)
 
     # Connectivity-impact ID sets come from product.yaml (`connectivity_impact:`)
-    _disconnect_ids_js = json.dumps(list(_cfg_disconnect_ids()))
-    _degrade_ids_js = json.dumps(list(_cfg_degrade_ids()))
+    _disconnect_ids_js = json.dumps(list(_cfg_disconnect_ids())).replace("</", "<\\/")
+    _degrade_ids_js = json.dumps(list(_cfg_degrade_ids())).replace("</", "<\\/")
 
     return f"""
     <div class="section" id="interactive-timeline-section">
@@ -1019,7 +1019,10 @@ def _build_interactive_timeline(findings: List[Finding], all_lines: List[Tuple] 
         if (bin.critical) html += ' <span style="color:#ef4444">(' + bin.critical + ' crit)</span>';
         if (bin.high) html += ' <span style="color:#f97316">(' + bin.high + ' high)</span>';
         html += '<br>';
-        bin.events.forEach(ev => {{ html += '<span style="color:' + (sevColors[ev.sev]||'#94a3b8') + '">' + ev.id + '</span> '; }});
+        bin.events.forEach(ev => {{
+          const safeId = String(ev.id || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+          html += '<span style="color:' + (sevColors[ev.sev]||'#94a3b8') + '">' + safeId + '</span> ';
+        }});
         tooltip.innerHTML = html;
         tooltip.style.display = 'block';
         tooltip.style.left = Math.min(mx + 10, rect.width - 200) + 'px';

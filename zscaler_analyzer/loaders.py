@@ -36,7 +36,7 @@ def _load_categories_from_yaml() -> Dict[str, List[str]]:
     if not os.path.isfile(filepath):
         return {}
     try:
-        with open(filepath, "r") as fh:
+        with open(filepath, "r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
     except Exception as exc:
         print(f"ERROR: Failed to load categories.yaml: {exc}", file=sys.stderr)
@@ -154,7 +154,7 @@ def _load_detections_from_yaml() -> List[Dict]:
 
     for filepath in yaml_files:
         try:
-            with open(filepath, "r") as fh:
+            with open(filepath, "r", encoding="utf-8") as fh:
                 data = yaml.safe_load(fh)
             if not isinstance(data, list):
                 print(f"WARNING: {filepath} does not contain a YAML list, skipping",
@@ -212,7 +212,7 @@ def _load_cause_effects_from_yaml() -> List[Tuple[str, str]]:
         return []
 
     try:
-        with open(filepath, "r") as fh:
+        with open(filepath, "r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
         if not isinstance(data, list):
             print(f"WARNING: cause_effects.yaml does not contain a list",
@@ -246,7 +246,7 @@ def load_detections_version() -> str:
     if not os.path.isfile(filepath):
         return "unknown"
     try:
-        with open(filepath, "r") as fh:
+        with open(filepath, "r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
         if isinstance(data, dict):
             return str(data.get("version", "unknown"))
@@ -264,7 +264,7 @@ def load_detections_manifest() -> Dict:
     if not os.path.isfile(filepath):
         return {}
     try:
-        with open(filepath, "r") as fh:
+        with open(filepath, "r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
         return data if isinstance(data, dict) else {}
     except Exception:
@@ -295,7 +295,7 @@ def load_yaml_version(filename: str) -> str:
     filepath = resolve_detection_file(filename)
     if os.path.isfile(filepath):
         try:
-            with open(filepath, "r") as fh:
+            with open(filepath, "r", encoding="utf-8") as fh:
                 data = yaml.safe_load(fh)
             if isinstance(data, dict):
                 v = data.get("version")
@@ -316,3 +316,17 @@ if not ISSUE_DEFINITIONS:
           "files are present.", file=sys.stderr)
 
 DETECTIONS_VERSION: str = load_detections_version()
+
+
+def reload_detections() -> List[Dict]:
+    """Reload detection definitions in-place so all imported references stay current."""
+    global DETECTIONS_VERSION
+    ISSUE_DEFINITIONS[:] = _load_detections_from_yaml()
+    DETECTIONS_VERSION = load_detections_version()
+    return ISSUE_DEFINITIONS
+
+
+def reload_product_context(*args, **kwargs) -> None:
+    """Delegate to ``zscaler_analyzer.reload_product_context`` for convenience."""
+    from . import reload_product_context as _rpc
+    _rpc(*args, **kwargs)

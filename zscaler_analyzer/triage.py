@@ -20,12 +20,12 @@ from .findings import Finding
 
 
 # Severity weights — chosen so a CRITICAL beats any combination of boosts on a
-# MEDIUM, and HIGH beats any combination on a LOW.
+# MEDIUM (max boost +90 vs min penalty -20), and HIGH beats any combination on a LOW.
 _SEVERITY_WEIGHT = {
-    "CRITICAL": 100,
-    "HIGH": 60,
-    "MEDIUM": 30,
-    "LOW": 10,
+    "CRITICAL": 200,
+    "HIGH": 130,
+    "MEDIUM": 60,
+    "LOW": 15,
     "INFO": 2,
 }
 
@@ -33,6 +33,7 @@ _SEVERITY_WEIGHT = {
 _RECENT_HOURS = 24
 _RECENCY_BOOST = 15
 _STALE_PENALTY = -20
+_SLEEP_PENALTY = -25
 
 # Root cause and downstream chain.
 _ROOT_CAUSE_BOOST = 25
@@ -119,7 +120,20 @@ def score_findings(
     `cause_effect_pairs` is the same list used by `RootCauseCorrelator`
     (List[Tuple[cause_id, effect_id]]).
     """
-    now = now or datetime.datetime.now()
+    if now is None:
+        latest = max(
+            (
+                f.timeline.last_seen
+                for f in findings
+                if getattr(f, "timeline", None) and getattr(f.timeline, "last_seen", None)
+            ),
+            default=None,
+        )
+        wall_now = datetime.datetime.now()
+        if latest is not None and (wall_now - latest).total_seconds() > _RECENT_HOURS * 3600:
+            now = latest
+        else:
+            now = wall_now
     root_cause_ids = {r.id for r in root_causes}
     present_ids = {f.id for f in findings}
     pairs_list = list(cause_effect_pairs)
@@ -152,6 +166,10 @@ def score_findings(
             chain_boost = min(_MAX_DOWNSTREAM_BOOST, downstream * _PER_DOWNSTREAM_BOOST)
             score += chain_boost
             reasons.append(f"+{chain_boost} {downstream} downstream effect(s)")
+
+        if getattr(f, "sleep_time", False):
+            score += _SLEEP_PENALTY
+            reasons.append(f"{_SLEEP_PENALTY} logged while device was suspended (sleep-cycle)")
 
         entries.append(TriageEntry(finding=f, score=score, reasons=reasons))
 

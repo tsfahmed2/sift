@@ -22,7 +22,7 @@ analyzer_tagline: "YAML-driven log diagnostics"
 # to users in the UI — see analyzer_name / report_title for visible text.
 product_name: "endpoint client"
 product_full_name: "endpoint client"
-author: "Tausif Ahmed"
+author: "Tausif Ahmed Khan"
 report_title: "Log Analysis Report"
 
 # Used for user-writable config dirs (~/.{app_id}/ or %LOCALAPPDATA%/{app_id}/)
@@ -66,6 +66,7 @@ log_file_patterns:
   - "ZscalerApp*.log*"
   - "ZscalerDaemon*.log*"
   - "Zscaler*.log*"
+  - "ZSA*.log*"
   - "zscaler*.log*"
   - "ztunnel*.log*"
   - "zdaemon*.log*"
@@ -78,6 +79,8 @@ log_file_patterns:
   # Generic log types
   - "*.log"
   - "*.log.zip"
+  - "*.log.gz"
+  - "*_log.gz"
   - "*.snapshot"
   - "*.diag"
   # Network state evidence — PowerShell snapshots, EVTX-CSV exports,
@@ -545,6 +548,34 @@ network_flow:
     DISC-004: 1
     DISC-005: 1
     DISC-006: 1
+
+# ── Power-state model ────────────────────────────────────────────────────────
+# Lets Sift tell events logged while the machine was asleep (short "dark wake"
+# windows) from events during normal use, and check which clock the client
+# logs are written in. `client_logs` is a regex on the file name: the logs
+# the client's own processes write, all in one format and one clock. The
+# patterns match the client's sleep / wake notification lines; `ledger` is
+# the client's event database, which records the same events as epochs.
+power_state:
+  client_logs: 'ZSA(?:Tunnel|Service|Tray|Upm)_|UPMServiceController_\d'
+  sleep_patterns:
+    - 'sleep notification recvd'
+  wake_patterns:
+    - 'wake:? notification recvd'
+  # Lines that prove the machine was up. They end a suspend when the wake
+  # notification is missing (the machine restarted while asleep, so the
+  # client never saw it wake). Not used to check the clock. The unlock line
+  # is debug level: zipped logs carry it only when debug lines are included.
+  running_patterns:
+    - 'Starting Service version'
+    - 'Screen getting Unlocked'
+  ledger:
+    file: 'upm_device_events.db'
+    table: 'EVENTS'
+    time_column: 'EVENT_TIME'      # Unix epoch, milliseconds
+    name_column: 'EVENT_NAME'
+    suspend_event: 'sys_os_suspend'
+    resume_event: 'sys_os_resume'
 
 # ── Connectivity-impact classification for the interactive timeline JS ───────
 # IDs in `disconnect` render as full-outage events (score 0.0); ids in `degrade`

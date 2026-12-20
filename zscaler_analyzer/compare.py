@@ -65,47 +65,62 @@ class FleetReport:
 # ── Bundle extraction ────────────────────────────────────────────────────────
 
 def _safe_extract_zip(zip_path: str, dest: str) -> None:
-    """Extract a zip into `dest` with size + path-traversal limits."""
+    """Extract a zip into `dest` with size, symlink, and path-traversal limits."""
     total = 0
+    dest_real = os.path.normcase(os.path.realpath(dest))
     with zipfile.ZipFile(zip_path, "r") as zf:
         infos = zf.infolist()
         if len(infos) > _MAX_MEMBERS:
             raise RuntimeError(f"too many zip members ({len(infos)})")
         for info in infos:
             name = info.filename
-            # Reject absolute paths and traversal segments.
-            if name.startswith(("/", "\\")) or ".." in name.replace("\\", "/").split("/"):
+            # Reject absolute paths, drive-letter prefixes, and traversal segments.
+            if (
+                name.startswith(("/", "\\"))
+                or (len(name) >= 2 and name[1] == ":")
+                or ".." in name.replace("\\", "/").split("/")
+            ):
+                continue
+            # Reject Unix symlinks embedded in zip attributes.
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
                 continue
             if info.file_size > _MAX_PER_MEMBER:
                 continue
             if total + info.file_size > _MAX_TOTAL_UNCOMPRESSED:
                 raise RuntimeError("bundle exceeds total uncompressed size cap")
             target = os.path.realpath(os.path.join(dest, name))
-            if not target.startswith(os.path.realpath(dest) + os.sep) and target != os.path.realpath(dest):
-                continue  # belt-and-braces against symlink/normalize tricks
+            target_nc = os.path.normcase(target)
+            try:
+                if os.path.commonpath([dest_real, target_nc]) != dest_real:
+                    continue
+            except ValueError:
+                continue
             if info.is_dir():
                 os.makedirs(target, exist_ok=True)
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
+            member_bytes = 0
             with zf.open(info) as src, open(target, "wb") as dst:
                 while True:
                     chunk = src.read(1024 * 1024)
                     if not chunk:
                         break
+                    member_bytes += len(chunk)
                     total += len(chunk)
+                    if member_bytes > _MAX_PER_MEMBER:
+                        raise RuntimeError(f"zip member {name!r} exceeds per-file size cap")
                     if total > _MAX_TOTAL_UNCOMPRESSED:
                         raise RuntimeError("bundle exceeds total uncompressed size cap")
                     dst.write(chunk)
 
 
 def _resolve_log_dir(bundle_path: str, work_dir: str) -> str:
-    """Return a usable log directory: extract zip, or use directory as-is."""
+    """Return a usable log directory: extract zip into a unique subdir, or use directory as-is."""
     p = os.path.abspath(os.path.expanduser(bundle_path))
     if os.path.isdir(p):
         return p
     if zipfile.is_zipfile(p):
-        extract_to = os.path.join(work_dir, Path(p).stem)
-        os.makedirs(extract_to, exist_ok=True)
+        extract_to = tempfile.mkdtemp(prefix=f"{Path(p).stem}_", dir=work_dir)
         _safe_extract_zip(p, extract_to)
         return extract_to
     raise FileNotFoundError(f"Not a zip or directory: {bundle_path}")
@@ -124,13 +139,16 @@ def _label_for(bundle_path: str) -> str:
 def analyze_bundle(
     bundle_path: str,
     work_dir: str,
-    hours: int = 24,
+    hours: float = 24,
     log: Optional[Callable[[str], None]] = None,
+    *,
+    redact: bool = False,
 ) -> BundleResult:
     """Run the standard collector → detector pipeline on one bundle."""
     log = log or (lambda m: None)
     label = _label_for(bundle_path)
     result = BundleResult(label=label, source_path=bundle_path)
+    collector: Optional[LogCollector] = None
     try:
         log_dir = _resolve_log_dir(bundle_path, work_dir)
         log(f"  [{label}] collecting logs from {log_dir}")
@@ -138,32 +156,48 @@ def analyze_bundle(
             log_dir=log_dir, hours=hours, verbose=False,
             skip_mtime_filter=True,  # offline bundles often have stale mtimes
         )
-        # build5 requires find_log_dir() to populate `found_log_dir` before
-        # collect_file_logs() will scan. Claude-code's older fork wired
-        # log_dir directly; build5 separates discovery from collection so
-        # the GUI can validate the path first.
         if not collector.find_log_dir():
             raise RuntimeError(
                 f"No usable log directory found inside {log_dir!r}")
         collector.collect_file_logs()
-        # Apply the bundle-end-anchored hours filter so the comparison
-        # respects the user's chosen window per-bundle.
         collector.filter_lines_by_timestamp()
         all_lines = list(collector.lines) + list(collector.unified_lines)
         log(f"  [{label}] {len(all_lines)} log line(s)")
 
         detector = IssueDetector(all_lines, verbose=False)
         result.findings = detector.detect()
+        if redact:
+            from .redaction import Redactor
+            red = Redactor()
+            red.redact_run(collector=collector, findings=result.findings)
+            result.label = red.redact_text(result.label)
         log(f"  [{label}] {len(result.findings)} finding(s)")
     except Exception as exc:
         result.error = str(exc)
         log(f"  [{label}] ERROR: {exc}")
+    finally:
+        if collector is not None:
+            collector.cleanup()
     return result
 
 
 # ── Aggregation ──────────────────────────────────────────────────────────────
 
+def _disambiguate_bundle_labels(bundles: List[BundleResult]) -> None:
+    """Ensure duplicate bundle labels (e.g. two `logs.zip` files) get distinct suffixes."""
+    counts: Dict[str, int] = {}
+    for b in bundles:
+        counts[b.label] = counts.get(b.label, 0) + 1
+    seen: Dict[str, int] = {}
+    for b in bundles:
+        if counts.get(b.label, 0) > 1:
+            idx = seen.get(b.label, 0) + 1
+            seen[b.label] = idx
+            b.label = f"{b.label} ({idx})"
+
+
 def build_fleet_report(bundles: List[BundleResult]) -> FleetReport:
+    _disambiguate_bundle_labels(bundles)
     sets = [b.finding_ids for b in bundles if not b.error]
     union = set().union(*sets) if sets else set()
     common = set.intersection(*sets) if sets and len(sets) > 1 else (sets[0] if sets else set())
@@ -172,7 +206,7 @@ def build_fleet_report(bundles: List[BundleResult]) -> FleetReport:
         if b.error:
             unique[b.label] = set()
             continue
-        others = [s for o, s in zip(bundles, sets) if o is not b]
+        others = [o.finding_ids for o in bundles if not o.error and o is not b]
         others_union = set().union(*others) if others else set()
         unique[b.label] = b.finding_ids - others_union
     return FleetReport(
@@ -360,9 +394,11 @@ def render_fleet_html(report: FleetReport, title: str = "Fleet Comparison") -> s
 def write_fleet_report(
     bundle_paths: List[str],
     output_path: str,
-    hours: int = 24,
+    hours: float = 24,
     log: Optional[Callable[[str], None]] = None,
     title: str = "Fleet Comparison",
+    *,
+    redact: bool = False,
 ) -> FleetReport:
     """Top-level helper: analyze each bundle and write the diff HTML to disk."""
     log = log or (lambda m: None)
@@ -374,7 +410,7 @@ def write_fleet_report(
         results: List[BundleResult] = []
         for i, bp in enumerate(bundle_paths, start=1):
             log(f"[{i}/{len(bundle_paths)}] analyzing {bp}")
-            results.append(analyze_bundle(bp, work_root, hours=hours, log=log))
+            results.append(analyze_bundle(bp, work_root, hours=hours, log=log, redact=redact))
         report = build_fleet_report(results)
         html = render_fleet_html(report, title=title)
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)

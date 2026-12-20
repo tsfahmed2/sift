@@ -187,7 +187,7 @@ RASMAN_GUID          = _guid_bytes("A5B92092-0E07-4234-9D5A-E3C8FDABE7CA")
 SCHANNEL_GUID        = _guid_bytes("37D2C3CD-C5D4-4587-8531-4696C44244C8")
 WDIAG_GUID           = _guid_bytes("E4FF9B43-B891-4A53-9A2E-2CA4F0B1E7F0")
 
-# Wi-Fi / network providers added 2026-05-20 after observing them in the field
+# Wi-Fi / network providers added 2026-05-20 after observing them in a
 # Win11 24H2 wlan-report-latest.cab. EapHost is the smoking gun for 802.1X
 # auth events that accompany the BE201 reconnect storms (NET-049 / WIN-020).
 EAPHOST_GUID         = _guid_bytes("6EB8DB94-FE96-443F-A366-5FE0CEE7FB1C")
@@ -949,7 +949,7 @@ def _parse_pcap_with_tshark(filepath: str, tshark: str, result: TraceAnalysis) -
         # Get capture duration and packet count
         r = subprocess.run(
             [tshark, "-r", filepath, "-q", "-z", "io,stat,0"],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         if r.returncode == 0:
             for line in r.stdout.splitlines():
@@ -963,7 +963,7 @@ def _parse_pcap_with_tshark(filepath: str, tshark: str, result: TraceAnalysis) -
             [tshark, "-r", filepath, "-Y", "dns.qry.name", "-T", "fields",
              "-e", "frame.time_relative", "-e", "dns.qry.name", "-e", "dns.a",
              "-e", "dns.flags.rcode"],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         if r.returncode == 0:
             for line in r.stdout.strip().splitlines():
@@ -979,7 +979,7 @@ def _parse_pcap_with_tshark(filepath: str, tshark: str, result: TraceAnalysis) -
         # Extract TCP connection summaries
         r = subprocess.run(
             [tshark, "-r", filepath, "-q", "-z", "conv,tcp"],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         if r.returncode == 0:
             for line in r.stdout.splitlines():
@@ -992,7 +992,7 @@ def _parse_pcap_with_tshark(filepath: str, tshark: str, result: TraceAnalysis) -
              "-T", "fields", "-e", "frame.time_relative",
              "-e", "tls.handshake.extensions_server_name",
              "-e", "ip.dst"],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         if r.returncode == 0:
             for line in r.stdout.strip().splitlines():
@@ -1008,7 +1008,7 @@ def _parse_pcap_with_tshark(filepath: str, tshark: str, result: TraceAnalysis) -
         r = subprocess.run(
             [tshark, "-r", filepath, "-T", "fields",
              "-e", "frame.time_epoch", "-c", "1"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
         )
         if r.returncode == 0 and r.stdout.strip():
             try:
@@ -2513,49 +2513,39 @@ def _extract_cab_native(filepath: str, outdir: str) -> bool:
             files.append((fname, usize, uoff, folder_idx))
             off = name_end + 1
 
-        # Read data blocks for each folder
+        # Read data blocks for each folder (capped at 256 MiB total to block CAB bombs)
+        _MAX_CAB_BYTES = 256 * 1024 * 1024
+        total_cab_bytes = 0
         folder_data: Dict[int, bytes] = {}
         for fi, (data_off, num_blocks, comp_type) in enumerate(folders):
             blk_off = data_off
-            raw_bytes = b""
+            raw_buf = bytearray()
             for _ in range(num_blocks):
-                if blk_off + 8 > len(data):
+                if blk_off + 8 > len(data) or total_cab_bytes >= _MAX_CAB_BYTES:
                     break
-                # checksum(4), compressed_size(2), uncompressed_size(2)
                 comp_sz = struct.unpack_from("<H", data, blk_off + 4)[0]
-                # uncomp_sz = struct.unpack_from("<H", data, blk_off + 6)[0]
                 blk_data = data[blk_off + 8: blk_off + 8 + comp_sz]
 
                 if comp_type == 0:  # No compression
-                    raw_bytes += blk_data
+                    raw_buf.extend(blk_data)
+                    total_cab_bytes += len(blk_data)
                 elif comp_type == 1:  # MSZIP
-                    # Each CFDATA block is independently deflate-compressed,
-                    # but blocks 2..N use the previous block's last 32KB of
-                    # *uncompressed* output as the sliding-window dictionary.
-                    # Calling zlib.decompress() without zdict only works for
-                    # block 1 — subsequent blocks decode to garbage (or raise
-                    # zlib.error), which was silently dropping ~85% of file
-                    # content from multi-block MSZIP cabinets (e.g.
-                    # wlan-report-latest.cab).
                     if blk_data[:2] == b"CK":
                         try:
                             import zlib
-                            zdict = raw_bytes[-32768:] if raw_bytes else b""
+                            zdict = bytes(raw_buf[-32768:]) if raw_buf else b""
                             d = zlib.decompressobj(-zlib.MAX_WBITS, zdict=zdict)
-                            raw_bytes += d.decompress(blk_data[2:]) + d.flush()
+                            chunk = d.decompress(blk_data[2:], 65536) + d.flush(65536)
+                            raw_buf.extend(chunk)
+                            total_cab_bytes += len(chunk)
                         except zlib.error:
-                            # malformed block — skip, don't pollute subsequent
-                            # block offsets with raw deflate bytes
                             pass
-                    # else: non-'CK' MSZIP block is invalid; skip
                 else:
-                    # LZX or Quantum — would need an external decoder.
-                    # Don't append raw bytes; that corrupts file offsets.
                     pass
 
                 blk_off += 8 + comp_sz
 
-            folder_data[fi] = raw_bytes
+            folder_data[fi] = bytes(raw_buf)
 
         # Extract files
         extracted_any = False
@@ -2602,7 +2592,11 @@ def parse_cab(filepath: str) -> TraceAnalysis:
             ["7z", "x", f"-o{tmpdir}", filepath],
         ]:
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                r = subprocess.run(
+                    cmd,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=60,
+                )
                 if r.returncode == 0:
                     extracted = True
                     break
@@ -2783,26 +2777,15 @@ def parse_winevent_csv(filepath: str) -> TraceAnalysis:
     rules and content-rule fallbacks apply (same as binary EVTX parsing).
     """
     import csv as _csv
+    import io as _io
+    from .utils import read_text_auto_encoding
     result = TraceAnalysis(file_path=filepath, file_type="winevent_csv",
                            file_size=os.path.getsize(filepath))
     try:
-        # PowerShell often writes UTF-16-LE with BOM; utf-8-sig handles
-        # both that and plain UTF-8 with BOM transparently.
-        with open(filepath, "r", encoding="utf-8-sig", errors="replace",
-                  newline="") as fh:
-            sample = fh.read(2048)
-            fh.seek(0)
-            # Robustness: detect UTF-16LE-encoded files (PowerShell default
-            # on older Export-Csv) by checking for null bytes between ASCII chars.
-            if "\x00" in sample[:200]:
-                fh.close()
-                with open(filepath, "r", encoding="utf-16",
-                          errors="replace", newline="") as fh2:
-                    reader = _csv.DictReader(fh2)
-                    rows = list(reader)
-            else:
-                reader = _csv.DictReader(fh)
-                rows = list(reader)
+        csv_text = read_text_auto_encoding(filepath).lstrip("\ufeff")
+        with _io.StringIO(csv_text, newline="") as fh:
+            reader = _csv.DictReader(fh)
+            rows = list(reader)
     except Exception as exc:
         result.errors.append(f"CSV read error: {exc}")
         return result
@@ -3008,8 +2991,8 @@ def parse_psblock_text(filepath: str) -> TraceAnalysis:
     result = TraceAnalysis(file_path=filepath, file_type="psblock_snapshot",
                            file_size=os.path.getsize(filepath))
     try:
-        with open(filepath, "r", encoding="utf-8-sig", errors="replace") as fh:
-            body = fh.read()
+        from .utils import read_text_auto_encoding
+        body = read_text_auto_encoding(filepath).lstrip("\ufeff")
     except Exception as exc:
         result.errors.append(f"Read error: {exc}")
         return result
@@ -3112,8 +3095,8 @@ def _parse_txt_dispatch(filepath: str) -> TraceAnalysis:
       3. Fall-through (let the line-scanner handle it)
     """
     try:
-        with open(filepath, "r", encoding="utf-8-sig", errors="replace") as fh:
-            head = fh.read(8192)
+        from .utils import read_text_auto_encoding
+        head = read_text_auto_encoding(filepath, max_bytes=16384).lstrip("\ufeff")
     except Exception:
         head = ""
 

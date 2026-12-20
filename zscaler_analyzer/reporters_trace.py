@@ -12,6 +12,11 @@ from typing import List, Optional, Dict
 from .utils import _escape
 
 
+def _safe_js_json(obj: object) -> str:
+    """Serialize JSON safely for inline <script> interpolation (prevents </script> breakout)."""
+    return json.dumps(obj, default=str).replace("</", "<\\/").replace("<!--", "<\\!--")
+
+
 def _build_trace_analysis_html(
     trace_analyses: Optional[List] = None,
     deep_results: Optional[List] = None,
@@ -225,6 +230,7 @@ def _build_trace_analysis_html(
             </div>
             <script>
             (function(){{
+              if (typeof Chart === 'undefined') return;
               const ctx = document.getElementById('{cid}_signal').getContext('2d');
               const labels = {labels_js};
               const data = {values_js};
@@ -312,13 +318,14 @@ def _build_trace_analysis_html(
             </div>
             <script>
             (function(){{
+              if (typeof Chart === 'undefined') return;
               const ctx = document.getElementById('{cid}_providers').getContext('2d');
               new Chart(ctx, {{
                 type: 'doughnut',
                 data: {{
-                  labels: {json.dumps(prov_names)},
+                  labels: {_safe_js_json(prov_names)},
                   datasets: [{{
-                    data: {json.dumps(prov_vals)},
+                    data: {_safe_js_json(prov_vals)},
                     backgroundColor: {colors_js},
                     borderWidth: 2,
                     borderColor: '#fff',
@@ -386,13 +393,13 @@ def _build_trace_analysis_html(
             datasets_js = "["
             for pi, (pname, buckets) in enumerate(sorted_provs[:5]):
                 c = density_colors[pi]
-                datasets_js += f'{{label:"{_escape(pname)}",data:{json.dumps(buckets)},backgroundColor:"{c}",borderRadius:2}},'
+                datasets_js += f'{{label:{_safe_js_json(pname)},data:{_safe_js_json(buckets)},backgroundColor:"{c}",borderRadius:2}},'
             if len(sorted_provs) > 5:
                 other = [0] * num_buckets
                 for _, buckets in sorted_provs[5:]:
                     for b in range(num_buckets):
                         other[b] += buckets[b]
-                datasets_js += f'{{label:"Other",data:{json.dumps(other)},backgroundColor:"#cbd5e1",borderRadius:2}},'
+                datasets_js += f'{{label:"Other",data:{_safe_js_json(other)},backgroundColor:"#cbd5e1",borderRadius:2}},'
             datasets_js += "]"
 
             h += f"""
@@ -404,11 +411,12 @@ def _build_trace_analysis_html(
             </div>
             <script>
             (function(){{
+              if (typeof Chart === 'undefined') return;
               const ctx = document.getElementById('{cid}_density').getContext('2d');
               new Chart(ctx, {{
                 type: 'bar',
                 data: {{
-                  labels: {json.dumps(bucket_labels)},
+                  labels: {_safe_js_json(bucket_labels)},
                   datasets: {datasets_js}
                 }},
                 options: {{
@@ -458,14 +466,15 @@ def _build_trace_analysis_html(
             </div>
             <script>
             (function(){{
+              if (typeof Chart === 'undefined') return;
               const ctx = document.getElementById('{cid}_evtbar').getContext('2d');
               new Chart(ctx, {{
                 type: 'bar',
                 data: {{
-                  labels: {json.dumps(evt_names)},
+                  labels: {_safe_js_json(evt_names)},
                   datasets: [{{
-                    data: {json.dumps(evt_counts)},
-                    backgroundColor: {json.dumps(evt_colors)},
+                    data: {_safe_js_json(evt_counts)},
+                    backgroundColor: {_safe_js_json(evt_colors)},
                     borderRadius: 4,
                     borderSkipped: false,
                     barPercentage: 0.7

@@ -493,8 +493,8 @@
   detect:
     match:
       any_of:
-        - "\\[HAR\\].*=> 50[0-9] "
-        - "\\[HAR\\].*=> 5[1-9][0-9] "
+        - "\\[HAR\\][^\n]+https?://[^\n]+ => 50[0-9] "
+        - "\\[HAR\\][^\n]+https?://[^\n]+ => 5[1-9][0-9] "
       sources:
         - ".*\\.har"
       threshold: 2
@@ -526,8 +526,7 @@
   fixes:
     - "Verify ZIA SSL Inspection policy is set to preserve HSTS headers for internal applications (ZIA Admin → Policy → SSL Inspection → Edit profile → Preserve HSTS)."
     - "Ensure the application server adds `Strict-Transport-Security: max-age=31536000; includeSubDomains` to all HTTPS responses."
-  enrich:
-    note: "Review [SEC-HEADERS:…] tags on 200 responses — absence of HSTS= indicates the header is missing or stripped."
+    - "Review [SEC-HEADERS:…] tags on 200 responses — absence of HSTS= indicates the header is missing or stripped."
 
 # ── Empty / zero-entry HAR ────────────────────────────────────────────────────
 

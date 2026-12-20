@@ -15,14 +15,14 @@
     match:
       any_of:
       - \bauthentication\b.*fail
-      - (?<!Pre)login.*fail
-      - credential.*fail
+      - (?<!Pre)\blogin\b[^\n]{0,60}?(?:failed|failure|error)
+      - \bcredentials?\b[^\n]{0,60}?(?:failed|failure|invalid)
       - 401.*unauthorized.*(?:zscaler|zpa|zia|saml|sso)
       - 403.*forbidden.*(?:zscaler|zpa|zia|saml|sso)
       - access.*denied.*auth.*(?:zscaler|zpa|zia|saml|sso)
-      - saml.*fail
-      - IdP.*fail
-      - \bSSO\b.*fail
+      - \bSAML\b[^\n]{0,60}?(?:authentication|assertion|login|response)[^\n]{0,40}?(?:failed|failure|error)
+      - \bIdP\b[^\n]{0,60}?(?:authentication|login|redirect|response)[^\n]{0,40}?(?:failed|failure|error)
+      - \bSSO\b[^\n]{0,60}?(?:authentication|login|token)[^\n]{0,40}?(?:failed|failure|error)
       sources:
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
@@ -70,12 +70,12 @@
   detect:
     match:
       any_of:
-      - saml.*token.*expir
-      - sso.*token.*expir
+      - \bSAML\b[^\n]{0,50}?token[^\n]{0,40}?expir(?:ed|y)
+      - \bSSO\b[^\n]{0,50}?token[^\n]{0,40}?expir(?:ed|y)
       - token.*refresh.*fail
-      - oauth.*fail
-      - oidc.*fail
-      - assertion.*expir
+      - \bOAuth2?\b[^\n]{0,60}?(?:token|refresh|authentication)[^\n]{0,40}?(?:failed|failure|error)
+      - \bOIDC\b[^\n]{0,60}?(?:token|refresh|authentication)[^\n]{0,40}?(?:failed|failure|error)
+      - \bSAML\b[^\n]{0,40}?assertion[^\n]{0,40}?expir(?:ed|y)
       - saml.*response.*invalid
       sources:
       - ZSATunnel.*\.log
@@ -99,10 +99,10 @@
       any_of:
       - certificate.*auth.*fail
       - client.*cert.*invalid
-      - mutual.*tls.*fail
-      - mtls.*fail
+      - mutual\s+TLS[^\n]{0,50}?(?:authentication|handshake|verification)?[^\n]{0,30}?(?:failed|failure|error)
+      - \bmTLS\b[^\n]{0,50}?(?:authentication|handshake|verification)[^\n]{0,30}?(?:failed|failure|error)
       - certificate.*expired
-      - cert.*not.*trusted
+      - certificate[^\n]{0,50}?not\s+trusted
       - ssl.*handshake.*fail
       - tls.*handshake.*fail
       sources:
@@ -139,14 +139,14 @@
   detect:
     match:
       any_of:
-      - clock.*skew
-      - time.*skew
+      - clock\s+skew[^\n]{0,60}?(?:detected|exceeded|error|fail|invalid|token|assertion)
+      - time\s+skew[^\n]{0,60}?(?:detected|exceeded|error|fail|invalid|token|assertion)
       - assertion.*not.*yet.*valid
       - token.*not.*yet.*valid
       - token.*issued.*in.*future
       - request.*timestamp.*out.*of.*range
       - signature.*validation.*time
-      - notbefore
+      - \bNotBefore\b[^\n]{0,60}?(?:fail|error|invalid|future|skew|yet\s+valid)
       sources:
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
@@ -283,15 +283,15 @@
       any_of:
       - 802\.1X authentication.*fail
       - EAP.*authentication.*fail
-      - EventID.*11006
+      - WLAN-AutoConfig[^\n]{0,80}?EventID[=\s:]*11006\b
       - RADIUS.*authentication.*reject
-      - EAP.*reason.*code
-      - EAPOL.*failure
+      - \bEAP\b[^\n]{0,60}?reason\s+code[^\n]{0,40}?(?:0x[0-9a-fA-F]+|[1-9]\d*)
+      - \bEAPOL\b[^\n]{0,60}?(?:authentication|handshake|key)\s+failure
       - 802\.1X.*supplicant.*error
       - EAP-TLS.*certificate.*fail
       - PEAP.*authentication.*error
       - NPS.*access.*reject
-      - 802\.1X.*timeout
+      - 802\.1X[^\n]{0,60}?(?:authentication|supplicant|handshake)\s+timed?\s*out
       sources:
       - ZSATunnel.*\.log
       - ZscalerTunnel.*\.log
@@ -327,14 +327,14 @@
   detect:
     match:
       any_of:
-      - enrollment.*fail
+      - \benrollment\b[^\n]{0,60}?(?:failed|failure|error)
       - provisioning.*key.*invalid
       - cloud.*name.*mismatch
       - device.*not.*enrolled
       - enrollment.*URL.*unreachable
       - enrollment.*error
-      - provision.*fail
-      - onboarding.*fail
+      - \bprovisioning?\b[^\n]{0,60}?(?:failed|failure|error)
+      - \bonboarding\b[^\n]{0,60}?(?:failed|failure|error)
       - enrollment.*token.*invalid
       - cloud_name.*not.*match
       sources:

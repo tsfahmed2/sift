@@ -333,25 +333,10 @@ _TS_PATTERNS = [
 
 
 def _extract_ts(line: str) -> Optional[datetime.datetime]:
-    """Local timestamp parser. Same future-cutoff guard as
-    timeline._extract_timestamp."""
-    future_cutoff = datetime.datetime.now() + datetime.timedelta(hours=1)
-    for pat, fmt in _TS_PATTERNS:
-        m = pat.search(line)
-        if m:
-            try:
-                if fmt:
-                    ts = datetime.datetime.strptime(m.group(1), fmt)
-                else:
-                    ts = datetime.datetime.strptime(
-                        f"{datetime.datetime.now().year} {m.group(1)}", "%Y %b %d %H:%M:%S",
-                    )
-            except ValueError:
-                continue
-            if ts > future_cutoff:
-                continue
-            return ts
-    return None
+    """Delegate to ``timeline._extract_timestamp`` for consistent ISO-8601 T/space,
+    custom ``product.yaml`` formats, UTC+14 future cutoff, and yearless syslog."""
+    from .timeline import _extract_timestamp as _tl_extract_ts
+    return _tl_extract_ts(line)
 
 
 # =============================================================================

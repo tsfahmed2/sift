@@ -156,7 +156,7 @@ _maybe_enable_gui_diagnostic()
 
 # tkinter is only needed for the GUI — imported after --cli check
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, scrolledtext
 
 GUI_VERSION = "2.5.0"
 
@@ -325,9 +325,10 @@ def _get_bundled_detections_dir() -> str:
         base = os.path.dirname(os.path.abspath(__file__))
     d = os.path.join(base, "detections")
     if not os.path.isdir(d) and ANALYZER_AVAILABLE and hasattr(zscaler_analyzer, '__file__'):
-        # Package: __file__ is zscaler_analyzer/__init__.py → go up to parent for detections/
+        # Wheel install (_bundled/detections) or editable/repo checkout (../detections)
         pkg_dir = os.path.dirname(os.path.abspath(zscaler_analyzer.__file__))
-        d = os.path.join(os.path.dirname(pkg_dir), "detections")
+        bundled_d = os.path.join(pkg_dir, "_bundled", "detections")
+        d = bundled_d if os.path.isdir(bundled_d) else os.path.join(os.path.dirname(pkg_dir), "detections")
     return d
 
 
@@ -436,7 +437,7 @@ def _load_all_detections() -> dict:
         if fname in skip:
             continue
         try:
-            with open(fpath, "r") as f:
+            with open(fpath, "r", encoding="utf-8") as f:
                 data = yaml.safe_load(f)
             if isinstance(data, list):
                 result[fname] = data
@@ -452,7 +453,7 @@ def _load_cause_effects() -> list:
     if not os.path.isfile(fpath):
         return []
     try:
-        with open(fpath, "r") as f:
+        with open(fpath, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
         return data if isinstance(data, list) else []
     except Exception:
@@ -467,7 +468,7 @@ def _bundled_file_version(filename: str) -> str:
     if not os.path.isfile(bundled_manifest):
         return "0"
     try:
-        with open(bundled_manifest, "r") as fh:
+        with open(bundled_manifest, "r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
     except Exception:
         return "0"
@@ -499,7 +500,7 @@ def _bump_user_manifest_version(filename: str) -> None:
     data = {}
     if os.path.isfile(user_manifest):
         try:
-            with open(user_manifest, "r") as fh:
+            with open(user_manifest, "r", encoding="utf-8") as fh:
                 data = yaml.safe_load(fh) or {}
         except Exception:
             data = {}
@@ -522,7 +523,7 @@ def _bump_user_manifest_version(filename: str) -> None:
         data.setdefault("version", _bundled_file_version("detections_manifest.yaml") or "0")
 
     try:
-        with open(user_manifest, "w") as fh:
+        with open(user_manifest, "w", encoding="utf-8") as fh:
             yaml.safe_dump(data, fh, default_flow_style=False, sort_keys=False)
     except Exception:
         pass
@@ -531,19 +532,35 @@ def _bump_user_manifest_version(filename: str) -> None:
 def _save_detections_file(filename: str, detections: list):
     """Save edited detections into the USER dir + bump per-file version.
 
-    Always writes to ``~/.sift/detections/`` so the bundled set inside
-    the .app stays read-only. The version bump in the user manifest is
-    what tells the resolver "this is a real override, prefer it over
-    the bundled copy."
+    Preserves any existing top-of-file `# ...` header comment block when
+    present so file-level metadata comments are not lost on form edits.
     """
     import yaml
+    existing_header: List[str] = []
+    prev_path = _resolve_detection_file(filename)
+    if prev_path and os.path.isfile(prev_path):
+        try:
+            with open(prev_path, "r", encoding="utf-8") as prev_f:
+                for ln in prev_f:
+                    if ln.lstrip().startswith("#") or not ln.strip():
+                        existing_header.append(ln)
+                    else:
+                        break
+        except OSError:
+            existing_header = []
+
     user_dir = _ensure_user_detections()
     fpath = os.path.join(user_dir, filename)
-    with open(fpath, "w") as f:
-        f.write(f"# {filename.replace('.yaml', '').title()} Issue Definitions\n")
-        f.write(f"# {len(detections)} detection(s)\n")
-        f.write("#\n# Severity levels: CRITICAL, HIGH, MEDIUM, LOW, INFO\n")
-        f.write("# Patterns are Python regex (re module)\n#\n\n")
+    with open(fpath, "w", encoding="utf-8") as f:
+        if existing_header and any(ln.lstrip().startswith("#") for ln in existing_header):
+            f.writelines(existing_header)
+            if existing_header[-1].strip():
+                f.write("\n")
+        else:
+            f.write(f"# {filename.replace('.yaml', '').title()} Issue Definitions\n")
+            f.write(f"# {len(detections)} detection(s)\n")
+            f.write("#\n# Severity levels: CRITICAL, HIGH, MEDIUM, LOW, INFO\n")
+            f.write("# Patterns are Python regex (re module)\n#\n\n")
         yaml.dump(detections, f, default_flow_style=False, sort_keys=False,
                   allow_unicode=True, width=120)
     _bump_user_manifest_version(filename)
@@ -553,7 +570,7 @@ def _save_cause_effects(pairs: list):
     """Save cause-effect pairs into the USER dir + bump per-file version."""
     user_dir = _ensure_user_detections()
     fpath = os.path.join(user_dir, "cause_effects.yaml")
-    with open(fpath, "w") as f:
+    with open(fpath, "w", encoding="utf-8") as f:
         f.write("# CAUSE-EFFECT PAIRS\n")
         f.write(f"# {len(pairs)} relationships\n")
         f.write("#\n# Format: [\"CAUSE-ID\", \"EFFECT-ID\"]\n#\n\n")
@@ -657,6 +674,8 @@ class DetectionEditorPanel(tk.Frame):
 
         _styled_button(top, "Reset to Defaults", self._reset_to_defaults,
                        bg=Theme.STOP_BG).pack(side="right")
+        _styled_button(top, "Test Rule vs Log…", self._test_selected_rule,
+                       bg=Theme.ACCENT).pack(side="right", padx=(0, 6))
 
         # Show active detections directory
         det_dir = _get_detections_dir()
@@ -1388,8 +1407,62 @@ class DetectionEditorPanel(tk.Frame):
         self._f_desc.delete("1.0", "end")
         self._f_patterns.delete("1.0", "end")
         self._f_fixes.delete("1.0", "end")
+        if hasattr(self, "_f_log_sources"):
+            self._f_log_sources.delete("1.0", "end")
+        if hasattr(self, "_f_match_sources"):
+            self._f_match_sources.delete("1.0", "end")
+        for plat_attr in ("_f_plat_windows", "_f_plat_macos", "_f_plat_linux"):
+            if hasattr(self, plat_attr):
+                getattr(self, plat_attr).set(False)
         self._pattern_status.set("")
         self._form_status.set("")
+
+    def _test_selected_rule(self):
+        """Run a step-by-step single-rule debug trace against a chosen log file."""
+        from zscaler_analyzer.authoring import test_rule, format_rule_test_report
+        rule_id = (self._f_id.get() or "").strip() if hasattr(self, "_f_id") else ""
+        fname = (self._f_file.get() or "").strip() if hasattr(self, "_f_file") else ""
+        if not fname:
+            filt = (self._file_filter.get() or "").strip() if hasattr(self, "_file_filter") else ""
+            if filt and filt != "All":
+                fname = filt
+        if not fname and rule_id and hasattr(self, "_all_flat"):
+            for fn, _, entry in self._all_flat:
+                if isinstance(entry, dict) and entry.get("id") == rule_id and fn:
+                    fname = fn
+                    break
+        if not fname or fname == "All":
+            messagebox.showinfo(
+                "Test Rule",
+                "Select a detection (or choose a specific YAML file in the File filter) first.",
+            )
+            return
+        yaml_path = fname if os.path.isabs(fname) else _resolve_detection_file(fname)
+        if not os.path.isfile(yaml_path):
+            messagebox.showerror("Test Rule", f"YAML file not found:\n{yaml_path}")
+            return
+        log_path = filedialog.askopenfilename(
+            title=f"Select sample log to test {rule_id or fname} against…",
+            filetypes=[("Log files", "*.log *.txt *.csv *.har *.ips *.gz *.zip"), ("All files", "*.*")],
+        )
+        if not log_path:
+            return
+        try:
+            trace = test_rule(yaml_path, log_path, rule_id=rule_id or None)
+            report = format_rule_test_report(trace)
+        except Exception as exc:
+            report = f"Error running test_rule: {exc}"
+        win = tk.Toplevel(self)
+        win.title(f"Rule Test Trace — {rule_id or os.path.basename(yaml_path)}")
+        win.geometry("760x480")
+        win.configure(bg=Theme.BG)
+        txt = scrolledtext.ScrolledText(
+            win, font=Theme.FONT_MONO, bg=Theme.BG_CARD, fg=Theme.FG,
+            relief="flat", wrap="word",
+        )
+        txt.pack(fill="both", expand=True, padx=12, pady=12)
+        txt.insert("1.0", report)
+        txt.configure(state="disabled")
 
     def _reset_to_defaults(self):
         """Reset all detections to bundled defaults."""
@@ -1534,19 +1607,15 @@ class DetectionEditorPanel(tk.Frame):
         fname = self._raw_file_var.get()
         if not fname:
             return
-        fpath = os.path.join(_get_detections_dir(), fname)
+        fpath = _resolve_detection_file(fname)
         if not os.path.isfile(fpath):
             return
         try:
-            with open(fpath, "r") as f:
+            with open(fpath, "r", encoding="utf-8") as f:
                 content = f.read()
             self._raw_text.delete("1.0", "end")
             self._raw_text.insert("1.0", content)
             self._highlight_yaml()
-            # Resolve and display the loaded file's version (per-file entry
-            # in detections_manifest.yaml's `files:` map, with fallback to
-            # the file's own top-level `version:` key, then the global
-            # manifest version).
             try:
                 ver = _load_yaml_version(fname)
             except Exception:
@@ -1561,7 +1630,6 @@ class DetectionEditorPanel(tk.Frame):
         fname = self._raw_file_var.get()
         if not fname:
             return
-        fpath = os.path.join(_get_detections_dir(), fname)
         content = self._raw_text.get("1.0", "end")
 
         # Validate YAML syntax before saving
@@ -1574,8 +1642,11 @@ class DetectionEditorPanel(tk.Frame):
             return
 
         try:
-            with open(fpath, "w") as f:
+            user_dir = _ensure_user_detections()
+            fpath = os.path.join(user_dir, os.path.basename(fname))
+            with open(fpath, "w", encoding="utf-8") as f:
                 f.write(content)
+            _bump_user_manifest_version(os.path.basename(fname))
             self._raw_status.set(f"✓ Saved {fname}")
             # Reload structured data
             self._load_data()
@@ -1630,7 +1701,7 @@ class DetectionEditorPanel(tk.Frame):
             return
         self._prod_path_var.set(fpath)
         try:
-            with open(fpath, "r") as f:
+            with open(fpath, "r", encoding="utf-8") as f:
                 content = f.read()
             self._prod_text.delete("1.0", "end")
             self._prod_text.insert("1.0", content)
@@ -1653,7 +1724,7 @@ class DetectionEditorPanel(tk.Frame):
                                  f"Cannot save — invalid YAML syntax:\n\n{e}")
             return
         try:
-            with open(fpath, "w") as f:
+            with open(fpath, "w", encoding="utf-8") as f:
                 f.write(content)
             self._prod_status.set("✓ Saved")
         except Exception as e:
@@ -2232,8 +2303,15 @@ class SiftApp(tk.Tk):
         card = tk.Frame(container, bg=Theme.BG_CARD, padx=20, pady=12,
                         highlightbackground=Theme.BORDER, highlightthickness=1)
         card.pack(fill="x", padx=24, pady=(0, 6))
-        tk.Label(card, text="Options", font=Theme.FONT_LG,
-                 fg=Theme.FG_HEADING, bg=Theme.BG_CARD).pack(anchor="w", pady=(0, 6))
+        hdr_row = tk.Frame(card, bg=Theme.BG_CARD); hdr_row.pack(fill="x", pady=(0, 6))
+        tk.Label(hdr_row, text="Options", font=Theme.FONT_LG,
+                 fg=Theme.FG_HEADING, bg=Theme.BG_CARD).pack(side="left")
+        tk.Button(
+            hdr_row, text="Recent Runs…", font=Theme.FONT_SM,
+            bg=Theme.BG_CARD, fg=Theme.FG, relief="flat", bd=1,
+            highlightbackground=Theme.BORDER, cursor="hand2",
+            command=self._open_recent_runs_dialog,
+        ).pack(side="right")
 
         r1 = tk.Frame(card, bg=Theme.BG_CARD); r1.pack(fill="x")
         _label(r1, "Time window:").grid(row=0, column=0, sticky="w", padx=(0, 6))
@@ -2299,20 +2377,48 @@ class SiftApp(tk.Tk):
         _label_sm(card, "Report outputs:").pack(anchor="w")
         chk1 = tk.Frame(card, bg=Theme.BG_CARD); chk1.pack(fill="x", pady=(2, 0))
         self.text_var = tk.BooleanVar(value=True)
-        _checkbox(chk1, "Text report (.txt)", self.text_var).pack(side="left", padx=(0, 16))
+        _checkbox(chk1, "Text report (.txt)", self.text_var).pack(side="left", padx=(0, 14))
+        self.markdown_var = tk.BooleanVar(value=False)
+        _checkbox(chk1, "Markdown (.md)", self.markdown_var).pack(side="left", padx=(0, 14))
         self.json_var = tk.BooleanVar(value=False)
-        _checkbox(chk1, "JSON report (.json)", self.json_var).pack(side="left", padx=(0, 16))
+        _checkbox(chk1, "JSON (.json)", self.json_var).pack(side="left", padx=(0, 14))
+        self.redact_var = tk.BooleanVar(value=False)
+        _checkbox(chk1, "Redact PII (--redact)", self.redact_var).pack(side="left", padx=(0, 14))
         self.auto_open_var = tk.BooleanVar(value=True)
-        _checkbox(chk1, "Open report when done", self.auto_open_var).pack(side="left", padx=(0, 16))
+        _checkbox(chk1, "Open report when done", self.auto_open_var).pack(side="left", padx=(0, 14))
         # Timeline is now built into the unified HTML report by default —
         # no separate checkbox needed. Keep the variable for internal use
         # (always True) so older code paths that reference it still work.
         self.timeline_var = tk.BooleanVar(value=True)
 
+        # Optional baseline/suppression YAML (--ignore)
+        ign_row = tk.Frame(card, bg=Theme.BG_CARD); ign_row.pack(fill="x", pady=(4, 0))
+        _label(ign_row, "Baseline ignore:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.ignore_path_var = tk.StringVar(value="")
+        ttk.Entry(ign_row, textvariable=self.ignore_path_var, width=50).grid(row=0, column=1, sticky="w")
+        tk.Button(ign_row, text="Browse…", font=Theme.FONT_SM,
+                  bg=Theme.BG_CARD, fg=Theme.FG, relief="flat", bd=1,
+                  highlightbackground=Theme.BORDER,
+                  command=self._browse_ignore_file).grid(row=0, column=2, sticky="w", padx=(6, 0))
+        _label_sm(ign_row, "(optional baselines.yaml to suppress known findings)").grid(
+            row=0, column=3, sticky="w", padx=(8, 0))
+
+        # Collapsible Advanced Options (keeps first-run UI clean & focused)
+        tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 4))
+        self._adv_open = tk.BooleanVar(value=False)
+        self._adv_btn = tk.Button(
+            card,
+            text="▸ Show Advanced Options (Sidecars, Traces, Zscaler API, Diagnostics)",
+            font=Theme.FONT_SM, bg=Theme.BG_CARD, fg=Theme.ACCENT,
+            relief="flat", bd=0, cursor="hand2", anchor="w",
+            command=self._toggle_advanced_options,
+        )
+        self._adv_btn.pack(fill="x")
+        self._adv_frame = tk.Frame(card, bg=Theme.BG_CARD)
+
         # ── Sidecar outputs (post-detection scoring + SIEM export) ─────
-        tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
-        _label_sm(card, "Sidecar outputs (saved next to the main report):").pack(anchor="w")
-        chk_side = tk.Frame(card, bg=Theme.BG_CARD); chk_side.pack(fill="x", pady=(2, 0))
+        _label_sm(self._adv_frame, "Sidecar outputs (saved next to the main report):").pack(anchor="w", pady=(4, 0))
+        chk_side = tk.Frame(self._adv_frame, bg=Theme.BG_CARD); chk_side.pack(fill="x", pady=(2, 0))
         self.triage_var = tk.BooleanVar(value=False)
         _checkbox(chk_side, "Triage / 'Fix Order' ranking",
                   self.triage_var).pack(side="left", padx=(0, 16))
@@ -2320,7 +2426,7 @@ class SiftApp(tk.Tk):
         _checkbox(chk_side, "Temporal anomaly detection",
                   self.anomaly_var).pack(side="left", padx=(0, 16))
 
-        cef_row = tk.Frame(card, bg=Theme.BG_CARD); cef_row.pack(fill="x", pady=(4, 0))
+        cef_row = tk.Frame(self._adv_frame, bg=Theme.BG_CARD); cef_row.pack(fill="x", pady=(4, 0))
         _label(cef_row, "CEF for SIEM:").grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.cef_path_var = tk.StringVar(value="")
         ttk.Entry(cef_row, textvariable=self.cef_path_var,
@@ -2333,9 +2439,9 @@ class SiftApp(tk.Tk):
             row=0, column=3, sticky="w", padx=(8, 0))
 
         # Log collection
-        tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
-        _label_sm(card, "Log collection:").pack(anchor="w")
-        chk2 = tk.Frame(card, bg=Theme.BG_CARD); chk2.pack(fill="x", pady=(2, 0))
+        tk.Frame(self._adv_frame, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
+        _label_sm(self._adv_frame, "Log collection:").pack(anchor="w")
+        chk2 = tk.Frame(self._adv_frame, bg=Theme.BG_CARD); chk2.pack(fill="x", pady=(2, 0))
         self.syslog_var = tk.BooleanVar(value=False)
         self.syslog_chk = _checkbox(chk2, "Include OS system log (local scan only)", self.syslog_var)
         self.syslog_chk.pack(side="left", padx=(0, 16))
@@ -2344,9 +2450,9 @@ class SiftApp(tk.Tk):
         _checkbox(chk2, f"Include DBG/DEBUG lines from {product_name()} logs", self.dbg_lines_var).pack(side="left")
 
         # Trace files (ETL, pcap, etc.)
-        tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
-        _label_sm(card, "Trace files (.har, .etl, .pcap, .pcapng, .evtx, .cab, .plist, .ips, .crash, .reg, .nettrace):").pack(anchor="w")
-        trace_row = tk.Frame(card, bg=Theme.BG_CARD); trace_row.pack(fill="x", pady=(2, 0))
+        tk.Frame(self._adv_frame, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
+        _label_sm(self._adv_frame, "Trace files (.har, .etl, .pcap, .pcapng, .evtx, .cab, .plist, .ips, .crash, .reg, .nettrace):").pack(anchor="w")
+        trace_row = tk.Frame(self._adv_frame, bg=Theme.BG_CARD); trace_row.pack(fill="x", pady=(2, 0))
         self.trace_files_var = tk.StringVar(value="")
         self.trace_files_entry = ttk.Entry(trace_row, textvariable=self.trace_files_var, width=60)
         self.trace_files_entry.pack(side="left", padx=(0, 6))
@@ -2360,9 +2466,9 @@ class SiftApp(tk.Tk):
         # report-generation time and cross-references it against observed
         # routing decisions in the bundle. Credentials live in
         # ~/.sift/config.yaml; the dialog edits that file.
-        tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
-        _label_sm(card, "Zscaler API enrichment:").pack(anchor="w")
-        api_row = tk.Frame(card, bg=Theme.BG_CARD); api_row.pack(fill="x", pady=(2, 0))
+        tk.Frame(self._adv_frame, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
+        _label_sm(self._adv_frame, "Zscaler API enrichment:").pack(anchor="w")
+        api_row = tk.Frame(self._adv_frame, bg=Theme.BG_CARD); api_row.pack(fill="x", pady=(2, 0))
         self.zia_enrich_var = tk.BooleanVar(value=False)
         _checkbox(
             api_row,
@@ -2378,23 +2484,19 @@ class SiftApp(tk.Tk):
             command=self._open_zscaler_api_dialog,
         ).pack(side="left", padx=(12, 0))
         _label_sm(
-            card,
+            self._adv_frame,
             "Credentials are saved to ~/.sift/config.yaml. Only sections you fill in are used.",
         ).pack(anchor="w", padx=(0, 0), pady=(2, 0))
 
         # Diagnostics
-        tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
-        _label_sm(card, "Diagnostics (saved to output folder):").pack(anchor="w")
-        chk3 = tk.Frame(card, bg=Theme.BG_CARD); chk3.pack(fill="x", pady=(2, 0))
+        tk.Frame(self._adv_frame, bg=Theme.BORDER, height=1).pack(fill="x", pady=(8, 6))
+        _label_sm(self._adv_frame, "Diagnostics (saved to output folder):").pack(anchor="w")
+        chk3 = tk.Frame(self._adv_frame, bg=Theme.BG_CARD); chk3.pack(fill="x", pady=(2, 0))
         self.trace_var = tk.BooleanVar(value=False)
         _checkbox(chk3, "Trace file (matched lines)", self.trace_var).pack(side="left", padx=(0, 16))
         self.debuglog_var = tk.BooleanVar(value=False)
         _checkbox(chk3, "Debug log (every script step)", self.debuglog_var).pack(side="left")
-        # Memory / performance diagnostic trace — captures RSS over time,
-        # tracemalloc top allocators per phase, per-source line counts, and a
-        # rendered RSS chart. Use this when a Sift run has been slow or
-        # consumed a lot of memory and you need to find the cause.
-        chk4 = tk.Frame(card, bg=Theme.BG_CARD); chk4.pack(fill="x", pady=(4, 0))
+        chk4 = tk.Frame(self._adv_frame, bg=Theme.BG_CARD); chk4.pack(fill="x", pady=(4, 0))
         self.diagnostic_var = tk.BooleanVar(value=False)
         _checkbox(
             chk4,
@@ -2567,7 +2669,7 @@ class SiftApp(tk.Tk):
     # ── Browse ──────────────────────────────────────────────────────────
     def _browse(self):
         mode = self.mode_var.get()
-        if mode in ("compare", "trend"):
+        if mode in ("compare", "trend", "fix_verify", "config_diff", "evidence_diff"):
             # Multi-file picker for zip bundles. For unpacked directories,
             # the dedicated "+ Folder" button is shown next to this one.
             files = filedialog.askopenfilenames(
@@ -2608,6 +2710,77 @@ class SiftApp(tk.Tk):
         uniq = [p for p in merged if not (p in seen or seen.add(p))]
         self.dir_var.set(";".join(uniq))
         self.file_count_var.set(f"{len(uniq)} bundle(s) selected")
+
+    def _toggle_advanced_options(self):
+        if self._adv_open.get():
+            self._adv_frame.pack_forget()
+            self._adv_open.set(False)
+            self._adv_btn.configure(
+                text="▸ Show Advanced Options (Sidecars, Traces, Zscaler API, Diagnostics)"
+            )
+        else:
+            self._adv_frame.pack(fill="x", pady=(4, 0))
+            self._adv_open.set(True)
+            self._adv_btn.configure(
+                text="▾ Hide Advanced Options (Sidecars, Traces, Zscaler API, Diagnostics)"
+            )
+
+    def _browse_ignore_file(self):
+        path = filedialog.askopenfilename(
+            title="Select baseline suppression YAML (--ignore)…",
+            filetypes=[("YAML files", "*.yaml *.yml"), ("All files", "*.*")],
+        )
+        if path:
+            self.ignore_path_var.set(path)
+
+    def _open_recent_runs_dialog(self):
+        """Show the last 20 analysis runs with one-click reopen or bundle reload."""
+        import json as _json
+        import webbrowser
+        rec_file = Path(os.path.expanduser("~/.sift/recent_runs.json"))
+        entries = []
+        if rec_file.is_file():
+            try:
+                entries = _json.loads(rec_file.read_text(encoding="utf-8"))
+            except Exception:
+                entries = []
+        win = tk.Toplevel(self)
+        win.title("Recent Sift Runs")
+        win.geometry("760x380")
+        win.configure(bg=Theme.BG)
+        if not entries:
+            tk.Label(win, text="No recent runs recorded yet.", font=Theme.FONT,
+                     fg=Theme.FG_DIM, bg=Theme.BG).pack(pady=32)
+            return
+        lb = tk.Listbox(win, font=Theme.FONT_MONO, bg=Theme.BG_CARD, fg=Theme.FG,
+                        selectbackground=Theme.ACCENT, selectforeground="#fff")
+        lb.pack(fill="both", expand=True, padx=12, pady=(12, 6))
+        for e in entries:
+            lb.insert("end", f"{e.get('timestamp', '')}  |  {e.get('summary', '')}  |  {os.path.basename(e.get('bundle', ''))}")
+
+        btns = tk.Frame(win, bg=Theme.BG); btns.pack(fill="x", padx=12, pady=(0, 12))
+
+        def _open_sel():
+            sel = lb.curselection()
+            if not sel:
+                return
+            rp = entries[sel[0]].get("report", "")
+            if rp and os.path.isfile(rp):
+                webbrowser.open(Path(rp).resolve().as_uri())
+            else:
+                messagebox.showwarning("Missing Report", f"Report not found:\n{rp}")
+
+        def _load_bundle():
+            sel = lb.curselection()
+            if not sel:
+                return
+            bp = entries[sel[0]].get("bundle", "")
+            if bp and (os.path.isdir(bp) or os.path.isfile(bp)):
+                self.dir_var.set(bp)
+                win.destroy()
+
+        _styled_button(btns, "Open HTML Report", _open_sel, bg=Theme.ACCENT).pack(side="left", padx=(0, 8))
+        _styled_button(btns, "Load Bundle Path", _load_bundle, bg=Theme.BG_CARD).pack(side="left")
 
     def _browse_cef_output(self):
         path = filedialog.asksaveasfilename(
@@ -2731,7 +2904,6 @@ class SiftApp(tk.Tk):
         zia_cfg = existing.get("zia", {}) or {}
         zpa_cfg = existing.get("zpa", {}) or {}
         zdx_cfg = existing.get("zdx", {}) or {}
-        env_cfg = existing.get("env", {}) or {}
 
         dlg = tk.Toplevel(self)
         dlg.title("Zscaler API Credentials")
@@ -2815,46 +2987,6 @@ class SiftApp(tk.Tk):
         zdx_cid_var,      _ = _row(dlg, "Client ID", zdx_cfg.get("client_id", ""))
         zdx_sec_var,      _ = _row(dlg, "Client secret", zdx_cfg.get("client_secret", ""), show="*")
 
-        # ── Environment ────────────────────────────────────────────────
-        _section(
-            "Environment — personalise remediation advice",
-            "Optional. When set, Sift replaces placeholders like "
-            "<corporate-dns-ip> and <your-vpn-gateway> in fix recommendations "
-            "with your actual values so the report is copy-paste ready.",
-        )
-
-        # Placeholder hint helper: shows dim hint text when the field is empty
-        # and clears it on focus so the user types into a clean field.
-        def _hint_row(parent, label, current, hint, width=42):
-            var, ent = _row(parent, label, current, width=width)
-            def _focus_in(_e):
-                if var.get() == hint:
-                    var.set("")
-                    ent.configure(foreground=Theme.FG)
-            def _focus_out(_e):
-                if not var.get().strip():
-                    var.set(hint)
-                    ent.configure(foreground=Theme.FG_DIM)
-            if not current:
-                var.set(hint)
-                ent.configure(foreground=Theme.FG_DIM)
-            ent.bind("<FocusIn>",  _focus_in)
-            ent.bind("<FocusOut>", _focus_out)
-            return var, ent
-
-        env_domain_var, _ = _hint_row(dlg, "Corporate domain",
-                                      env_cfg.get("corp_domain",  ""),
-                                      "e.g. corp.example.com")
-        env_dns_var,    _ = _hint_row(dlg, "Corporate DNS IP",
-                                      env_cfg.get("corp_dns_ip",  ""),
-                                      "e.g. 10.1.2.3")
-        env_vpn_var,    _ = _hint_row(dlg, "VPN gateway FQDN",
-                                      env_cfg.get("vpn_gateway",  ""),
-                                      "e.g. sslvpn.vpn.example.com")
-        env_app_var,    _ = _hint_row(dlg, "Internal app name",
-                                      env_cfg.get("internal_app", ""),
-                                      "e.g. myapp  (Azure PNA prefix)")
-
         # ── Status line ────────────────────────────────────────────────
         # Scrollable Text widget instead of a fixed-height Label so long
         # error bodies (e.g. multi-line JSON responses from the token
@@ -2896,17 +3028,6 @@ class SiftApp(tk.Tk):
         footer = tk.Frame(dlg, bg=Theme.BG_CARD)
         footer.pack(fill="x", padx=12, pady=(4, 12))
 
-        # Hint text constants — strip before saving so we never persist placeholder text.
-        _ENV_HINTS = {
-            "corp_domain":  "e.g. corp.example.com",
-            "corp_dns_ip":  "e.g. 10.1.2.3",
-            "vpn_gateway":  "e.g. sslvpn.vpn.example.com",
-            "internal_app": "e.g. myapp  (Azure PNA prefix)",
-        }
-        def _env_val(var, key):
-            v = var.get().strip()
-            return "" if v == _ENV_HINTS.get(key, "") else v
-
         def _gather() -> dict:
             return {
                 # OneAPI takes priority at fetch time when populated. Saving
@@ -2932,14 +3053,6 @@ class SiftApp(tk.Tk):
                 "zdx": {
                     "client_id":     zdx_cid_var.get().strip(),
                     "client_secret": zdx_sec_var.get(),
-                },
-                # Environment — empty string when not filled so 'env' key
-                # exists and the first-run prompt won't re-fire.
-                "env": {
-                    "corp_domain":  _env_val(env_domain_var, "corp_domain"),
-                    "corp_dns_ip":  _env_val(env_dns_var,    "corp_dns_ip"),
-                    "vpn_gateway":  _env_val(env_vpn_var,    "vpn_gateway"),
-                    "internal_app": _env_val(env_app_var,    "internal_app"),
                 },
             }
 
@@ -3068,38 +3181,6 @@ class SiftApp(tk.Tk):
             dlg.geometry(f"+{max(px, 0)}+{max(py, 0)}")
         except Exception:
             pass
-
-    # ── First-run environment prompt ────────────────────────────────────
-    def _check_first_run(self):
-        """Called once after the window appears. If the config has no 'env'
-        block yet, offer to open the credentials dialog so the user can fill
-        in their environment values (corporate domain, DNS IP, VPN gateway).
-        Skipping writes env:{} so the prompt won't re-appear next launch."""
-        try:
-            from zscaler_analyzer import zia_client as _zia
-        except Exception:
-            return
-        cfg = _zia.load_config()
-        if "env" in cfg:
-            return
-        from tkinter import messagebox
-        answer = messagebox.askyesno(
-            "Set up your environment?",
-            "Sift can personalise remediation steps in reports with your\n"
-            "environment's specific values — corporate domain, DNS server,\n"
-            "and VPN gateway — so fix commands are copy-paste ready.\n\n"
-            "Would you like to set these up now?\n"
-            "(You can always update them later via Configure → API Credentials.)",
-            parent=self,
-        )
-        if answer:
-            self._open_credentials_dialog()
-        else:
-            cfg["env"] = {}
-            try:
-                _zia.save_config(cfg)
-            except Exception:
-                pass
 
     def _build_cmd(self, log_dir: str, output_path: str) -> List[str]:
         """Build the CLI command to run the analyzer."""
@@ -3233,6 +3314,15 @@ class SiftApp(tk.Tk):
         # and don't go through the standard report renderer that consumes
         # these flags.
         if mode not in _MULTI_BUNDLE_FLAG:
+            if getattr(self, "redact_var", None) and self.redact_var.get():
+                cmd.append("--redact")
+            if getattr(self, "markdown_var", None) and self.markdown_var.get():
+                md_out = output_path.replace(".html", ".md") if output_path.endswith(".html") else output_path + ".md"
+                cmd.extend(["--markdown", md_out])
+            ign_path = (getattr(self, "ignore_path_var", None) and
+                        self.ignore_path_var.get().strip())
+            if ign_path:
+                cmd.extend(["--ignore", ign_path])
             if getattr(self, "triage_var", None) and self.triage_var.get():
                 cmd.append("--triage")
             if getattr(self, "anomaly_var", None) and self.anomaly_var.get():
@@ -3682,11 +3772,6 @@ def main():
         _gui_diag_finish()
         app.destroy()
     app.protocol("WM_DELETE_WINDOW", _on_close)
-
-    # Deferred first-run environment prompt — fires once the window is
-    # visible and the event loop is running. 700 ms gives the GUI time to
-    # finish layout before showing the dialog.
-    app.after(700, app._check_first_run)
 
     _gui_phase("mainloop_start")
     try:

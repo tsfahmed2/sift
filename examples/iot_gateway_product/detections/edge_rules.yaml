@@ -1,0 +1,48 @@
+- id: EDGE-001
+  name: Aggressive MQTT Keepalive Timeout Configuration
+  severity: MEDIUM
+  category: Configuration
+  description: Edge agent keepalive budget is set below 5 seconds on a cellular uplink.
+  log_sources:
+    - 'edge_agent.*\.log'
+  detect:
+    match:
+      any_of:
+        - 'mqtt_keepalive_sec=[1-4]\b'
+      sources:
+        - 'edge_agent.*\.log'
+  fixes:
+    - Increase mqtt_keepalive_sec to at least 15 seconds for cellular links.
+
+- id: EDGE-002
+  name: MQTT Broker Heartbeat Timeout Storm
+  severity: HIGH
+  category: Connectivity
+  description: Repeated MQTT PINGRESP timeouts forced uplink session resets.
+  log_sources:
+    - 'mqtt_uplink.*\.log'
+  detect:
+    match:
+      any_of:
+        - 'ERR MQTT_PINGRESP_TIMEOUT: broker heartbeat missed'
+      sources:
+        - 'mqtt_uplink.*\.log'
+      threshold: 3
+  fixes:
+    - Verify cellular RTT and relax mqtt_keepalive_sec.
+
+- id: EDGE-003
+  name: Telemetry Spool Queue Backpressure Drop
+  severity: MEDIUM
+  category: System
+  description: Local ring buffer dropped batches while uplink session was disconnected.
+  log_sources:
+    - 'edge_agent.*\.log'
+  detect:
+    match:
+      any_of:
+        - 'WAR SPOOL_BUFFER_FULL: dropping telemetry batch'
+      sources:
+        - 'edge_agent.*\.log'
+  fixes:
+    - Restore MQTT uplink stability to drain the local spool.

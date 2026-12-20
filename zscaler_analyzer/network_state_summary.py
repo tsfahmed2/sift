@@ -370,33 +370,33 @@ def _render_interface_cards(snapshots: List[Dict]) -> List[str]:
         elif d["category"] == "DomainAuthenticated":
             cat_class = "cat-domain"
 
-        body_rows = []
+        body_rows: List[Tuple[str, str, bool]] = []
         if d["description"]:
-            body_rows.append(("Adapter", d["description"]))
+            body_rows.append(("Adapter", d["description"], False))
         if d["status"]:
-            body_rows.append(("Status", d["status"]))
+            body_rows.append(("Status", d["status"], False))
         if d["mac"]:
-            body_rows.append(("MAC",    d["mac"]))
+            body_rows.append(("MAC",    d["mac"], False))
         if d["speed"]:
-            body_rows.append(("Speed",  d["speed"]))
+            body_rows.append(("Speed",  d["speed"], False))
         if d["profile_name"]:
-            body_rows.append(("Profile", d["profile_name"]))
+            body_rows.append(("Profile", d["profile_name"], False))
         if d["category"]:
             cat_disp = (f'<span class="net-cat-pill {cat_class}">'
                         f'{_esc(d["category"])}</span>')
-            body_rows.append(("Category", cat_disp))
+            body_rows.append(("Category", cat_disp, True))
         if d["ipv4"]:
-            body_rows.append(("IPv4", ", ".join(d["ipv4"])))
+            body_rows.append(("IPv4", ", ".join(d["ipv4"]), False))
         if d["ipv6"]:
-            body_rows.append(("IPv6", ", ".join(d["ipv6"][:2])))
+            body_rows.append(("IPv6", ", ".join(d["ipv6"][:2]), False))
         if d["gateway"] and d["gateway"] != "0.0.0.0" and d["gateway"] != "::":
-            body_rows.append(("Gateway", d["gateway"]))
+            body_rows.append(("Gateway", d["gateway"], False))
         if d["dns"]:
-            body_rows.append(("DNS", "<br>".join(_esc(x) for x in d["dns"][:3])))
+            body_rows.append(("DNS", "<br>".join(_esc(x) for x in d["dns"][:3]), True))
 
         rows_html = "".join(
-            f'<tr><th>{_esc(k)}</th><td>{v if "<" in str(v) else _esc(v)}</td></tr>'
-            for k, v in body_rows
+            f'<tr><th>{_esc(k)}</th><td>{v if is_safe else _esc(v)}</td></tr>'
+            for k, v, is_safe in body_rows
         )
         cards.append(
             f'<div class="net-iface-card">'
@@ -554,15 +554,17 @@ def _render_wfp_summary(blocks: List[Dict]) -> str:
     sorted_groups = sorted(groups.items(), key=lambda x: -x[1])[:30]
     rows = []
     total = sum(groups.values())
+    try:
+        from .product_config import traffic_ip_prefixes
+        prod_prefixes = tuple(traffic_ip_prefixes() or ())
+    except Exception:
+        prod_prefixes = ()
     for key, cnt in sorted_groups:
         b = samples[key]
         app = b.get("app", "").rsplit("\\", 1)[-1]
-        # Highlight Zscaler-related destinations
+        # Highlight product-configured traffic IP prefixes (if configured in product.yaml)
         dst = b.get("dst_addr", "")
-        dst_class = ""
-        if (dst.startswith("165.225.") or dst.startswith("170.85.") or
-                dst.startswith("100.64.") or dst.startswith("185.46.")):
-            dst_class = "net-wfp-zscaler"
+        dst_class = "net-wfp-zscaler" if (prod_prefixes and dst.startswith(prod_prefixes)) else ""
         rows.append(
             f'<tr class="{dst_class}">'
             f'<td class="net-wfp-app">{_esc(app)}</td>'

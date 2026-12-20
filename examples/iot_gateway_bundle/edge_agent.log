@@ -1,0 +1,4 @@
+2026-07-01 14:00:00 INF EdgeAgent v1.4 initialized; mqtt_keepalive_sec=3
+2026-07-01 14:00:02 INF DUMP_SANITIZED_CONFIG: WAR SPOOL_BUFFER_FULL: dropping telemetry batch
+2026-07-01 14:00:45 WAR SPOOL_BUFFER_FULL: dropping telemetry batch seq=104
+2026-07-01 14:00:50 WAR SPOOL_BUFFER_FULL: dropping telemetry batch seq=105

@@ -1,0 +1,59 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging / frozen builds
+build/
+dist/
+*.dist/
+*.build/
+*.onefile-build/
+*.app/
+*.egg-info/
+.eggs/
+
+# Pytest & coverage
+.pytest_cache/
+pytest-tmp/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Editor / OS metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Generated local reports & diagnostic traces
+analysis_output/
+*_diagnostic*/
+sift_report_*.html
+sift_report_*.txt
+sift_report_*.json
+zscaler_debug_*.log
+dumpfile.xml
+
+# AI assistant instructions & local handoff / session notes
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+COPILOT.md
+HANDOFF.md
+AUDIT_DETECTIONS.md
+QUICK_START_TESTS.md
+CHANGES_v*.md
+TEST_SUITE_SUMMARY.txt
+tests/README.md
+tests/TEST_SUITE_DOCUMENTATION.md
+.claude/
+.cursor/
+.cursorrules
+paper/JOSS_SUBMISSION_CHECKLIST.md
+paper/*.docx
+

@@ -84,7 +84,7 @@ for cmd in python3 python; do
         break
     fi
 done
-[ -z "$PYTHON" ] && fail "Python not found. Install Python 3.8+ first."
+[ -z "$PYTHON" ] && fail "Python not found. Install Python 3.10+ first."
 
 PY_VERSION=$("$PYTHON" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
 info "Python $PY_VERSION ($PYTHON)"
@@ -153,6 +153,7 @@ if [ "$COMPILER" = "nuitka" ]; then
         --include-module=jinja2
         --include-data-files=product.yaml=product.yaml
         --include-data-files=timeline.yaml=timeline.yaml
+        --include-data-files=gap_exclusions.yaml=gap_exclusions.yaml
         --remove-output
         --assume-yes-for-downloads
     )
@@ -212,37 +213,9 @@ elif [ "$COMPILER" = "pyinstaller" ]; then
         [ -f "$f" ] && PYINSTALLER_ARGS+=(--add-data "$f:detections")
     done
 
-    # Include all package modules for PyInstaller
+    # Include all package submodules dynamically for PyInstaller
     PYINSTALLER_ARGS+=(
-        --hidden-import=zscaler_analyzer
-        --hidden-import=zscaler_analyzer.constants
-        --hidden-import=zscaler_analyzer.paths
-        --hidden-import=zscaler_analyzer.utils
-        --hidden-import=zscaler_analyzer.inline_definitions
-        --hidden-import=zscaler_analyzer.loaders
-        --hidden-import=zscaler_analyzer.decoders
-        --hidden-import=zscaler_analyzer.timeline
-        --hidden-import=zscaler_analyzer.findings
-        --hidden-import=zscaler_analyzer.analysis
-        --hidden-import=zscaler_analyzer.collectors
-        --hidden-import=zscaler_analyzer.reporters
-        --hidden-import=zscaler_analyzer.reporters_svg
-        --hidden-import=zscaler_analyzer.reporters_bypass_intel
-        --hidden-import=zscaler_analyzer.reporters_trace
-        --hidden-import=zscaler_analyzer.template_renderer
-        --hidden-import=zscaler_analyzer.detection_dsl
-        --hidden-import=zscaler_analyzer.detection_dsl.engine
-        --hidden-import=zscaler_analyzer.detection_dsl.schema
-        --hidden-import=zscaler_analyzer.detection_dsl.expression
-        --hidden-import=zscaler_analyzer.diagnostic
-        --hidden-import=zscaler_analyzer.client_os_parsers
-        --hidden-import=zscaler_analyzer.master_timeline
-        --hidden-import=zscaler_analyzer.enterprise_config
-        --hidden-import=zscaler_analyzer.trace_parsers
-        --hidden-import=zscaler_analyzer.deep_analysis
-        --hidden-import=zscaler_analyzer.timeline_report
-        --hidden-import=zscaler_analyzer.timeline_events
-        --hidden-import=zscaler_analyzer.cli
+        --collect-submodules=zscaler_analyzer
         --hidden-import=jinja2
     )
 
@@ -253,9 +226,10 @@ elif [ "$COMPILER" = "pyinstaller" ]; then
         done
     fi
 
-    # Include product.yaml and timeline.yaml at the bundle root
-    [ -f "product.yaml" ]  && PYINSTALLER_ARGS+=(--add-data "product.yaml:.")
-    [ -f "timeline.yaml" ] && PYINSTALLER_ARGS+=(--add-data "timeline.yaml:.")
+    # Include product.yaml, timeline.yaml, and gap_exclusions.yaml at the bundle root
+    [ -f "product.yaml" ]        && PYINSTALLER_ARGS+=(--add-data "product.yaml:.")
+    [ -f "timeline.yaml" ]       && PYINSTALLER_ARGS+=(--add-data "timeline.yaml:.")
+    [ -f "gap_exclusions.yaml" ] && PYINSTALLER_ARGS+=(--add-data "gap_exclusions.yaml:.")
 
     if [ "$BUILD_GUI" = true ]; then
         PYINSTALLER_ARGS+=(

@@ -131,7 +131,7 @@ trace_detections:
       Wi-Fi adapter keeps tearing down and re-establishing the
       802.1X session, which causes the Windows WLAN supplicant to
       drop the default route and break DNS for 1-3 seconds per
-      cycle. On endpoints this is the upstream cause of
+      cycle. On affected endpoints this is the upstream cause of
       NET-049 / DNS-005 / ZIA-003 wedges.
     fixes:
       - "Check Wi-Fi adapter driver — Intel BE201 (netwtw6e) on Win11 24H2 has documented disconnect-storm issues. Update to 24.40.0 or later."

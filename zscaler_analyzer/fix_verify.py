@@ -134,7 +134,17 @@ def render_fix_verify_html(report: FixVerifyReport,
     counts = {kind: len(report.filter(kind)) for kind in _KIND_META}
 
     # Verdict banner — single line that says whether the fix landed.
-    if counts["regressed"] == 0 and counts["resolved"] >= 1 and counts["worsened"] == 0:
+    if report.before.error or report.after.error:
+        verdict = ("ANALYSIS ERROR",
+                   "One or both bundles failed to analyze — check the bundle error details below.",
+                   "#ef4444")
+    elif (
+        counts["regressed"] == 0
+        and counts["resolved"] >= 1
+        and counts["worsened"] == 0
+        and counts["improved"] == 0
+        and counts["unchanged"] == 0
+    ):
         verdict = ("FIX VERIFIED",
                    "All targeted findings resolved with no regressions.",
                    "#22c55e")
@@ -255,18 +265,20 @@ def write_fix_verify_report(
     before_path: str,
     after_path: str,
     output_path: str,
-    hours: int = 24,
+    hours: float = 24,
     log: Optional[Callable[[str], None]] = None,
     title: str = "Fix Verification",
+    *,
+    redact: bool = False,
 ) -> FixVerifyReport:
     """Analyze two bundles, build the diff report, write the HTML to disk."""
     log = log or (lambda m: None)
     work_root = tempfile.mkdtemp(prefix="zsa_fix_verify_")
     try:
         log(f"[1/2] analyzing BEFORE: {before_path}")
-        before = analyze_bundle(before_path, work_root, hours=hours, log=log)
+        before = analyze_bundle(before_path, work_root, hours=hours, log=log, redact=redact)
         log(f"[2/2] analyzing AFTER:  {after_path}")
-        after  = analyze_bundle(after_path, work_root, hours=hours, log=log)
+        after  = analyze_bundle(after_path, work_root, hours=hours, log=log, redact=redact)
         report = build_fix_verify_report(before, after)
         html = render_fix_verify_html(report, title=title)
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)

@@ -127,12 +127,21 @@ def _compile_source_filters(spec: Dict[str, Any]) -> List[re.Pattern]:
 
 
 def _source_matches(filters: List[re.Pattern], event_source: str) -> bool:
-    """No filters → match anything. Else any filter matching the basename
-    OR full path counts."""
+    """No filters → match anything. Else any filter matching the basename,
+    archive-normalized basename (e.g. ``*_log.zip`` -> ``*.log``), OR full path counts."""
     if not filters:
         return True
+    from ..utils import normalize_archive_source_name
     base = _basename(event_source)
-    return any(f.search(base) or f.search(event_source) for f in filters)
+    norm_base = normalize_archive_source_name(base)
+    norm_full = normalize_archive_source_name(event_source)
+    return any(
+        f.search(base)
+        or (norm_base != base and f.search(norm_base))
+        or f.search(event_source)
+        or (norm_full != event_source and f.search(norm_full))
+        for f in filters
+    )
 
 
 def _apply_extract(pattern: re.Pattern, match_obj: re.Match,
@@ -150,8 +159,22 @@ def _apply_extract(pattern: re.Pattern, match_obj: re.Match,
     return out
 
 
+def _compile_extract_record_patterns(
+    extract_record_spec: Optional[Dict[str, str]],
+) -> Dict[str, Optional[re.Pattern]]:
+    if not extract_record_spec:
+        return {}
+    compiled: Dict[str, Optional[re.Pattern]] = {}
+    for name, regex_str in extract_record_spec.items():
+        try:
+            compiled[name] = re.compile(str(regex_str), re.IGNORECASE)
+        except re.error:
+            compiled[name] = None
+    return compiled
+
+
 def _apply_extract_record(record_text: Optional[str], event_text: str,
-                          extract_record_spec: Optional[Dict[str, str]]
+                          extract_record_spec: Optional[Dict[str, Any]]
                           ) -> Dict[str, Any]:
     """Pull fields from the WHOLE record this event belongs to (not just
     the matched line). Falls back to the event's own text when the
@@ -161,12 +184,18 @@ def _apply_extract_record(record_text: Optional[str], event_text: str,
         return {}
     haystack = record_text if record_text is not None else event_text
     out: Dict[str, Any] = {}
-    for name, regex_str in extract_record_spec.items():
-        try:
-            m = re.search(str(regex_str), haystack)
-        except re.error:
+    for name, pat_or_str in extract_record_spec.items():
+        if pat_or_str is None:
             out[name] = None
             continue
+        if isinstance(pat_or_str, re.Pattern):
+            m = pat_or_str.search(haystack)
+        else:
+            try:
+                m = re.search(str(pat_or_str), haystack, re.IGNORECASE)
+            except re.error:
+                out[name] = None
+                continue
         if m and m.groups():
             out[name] = m.group(1)
         elif m:
@@ -205,8 +234,17 @@ def evaluate_match(spec: Dict[str, Any],
         return []
 
     src_filters = _compile_source_filters(spec)
+    # not_any_of: exclusion patterns — an event matching ANY of these is
+    # skipped even if a positive pattern matched. This was silently
+    # ignored as an unknown key before (MAC-021's exclusions were dead).
+    neg_patterns = []
+    for _p in (spec.get("not_any_of") or []):
+        try:
+            neg_patterns.append(_compile_pattern(str(_p)))
+        except re.error:
+            pass
     extract_spec = spec.get("extract") or {}
-    extract_record_spec = spec.get("extract_record") or {}
+    extract_record_compiled = _compile_extract_record_patterns(spec.get("extract_record") or {})
 
     where_ast: Optional[Node] = None
     where_src = spec.get("where")
@@ -221,6 +259,9 @@ def evaluate_match(spec: Dict[str, Any],
     for ev in events:
         # Source filter
         if not _source_matches(src_filters, ev.source):
+            continue
+        # Exclusion patterns (not_any_of) — skip excluded events outright
+        if neg_patterns and any(np.search(ev.text) for np in neg_patterns):
             continue
         # Pattern match — first hit wins (for any_of)
         match_obj: Optional[re.Match] = None
@@ -237,7 +278,7 @@ def evaluate_match(spec: Dict[str, Any],
         # Build extracted fields
         fields = _apply_extract(winning_pat, match_obj, extract_spec)
         record_fields = _apply_extract_record(
-            ev.record_text, ev.text, extract_record_spec)
+            ev.record_text, ev.text, extract_record_compiled)
         # Record-level fields override line-level on conflict (record is
         # the authoritative source when both apply)
         all_fields = {**fields, **record_fields}
@@ -280,12 +321,22 @@ _TS_PATTERNS = [
 def _extract_event_timestamp(ev: Event) -> Optional[datetime.datetime]:
     """Resolve the event's effective timestamp.
 
-    Order: event.timestamp (if set by parser) → regex-extract from event.text.
+    Order: event.timestamp (if set by parser) → unified timeline extractor →
+    built-in fallback regexes.
     Returns None if no timestamp is recoverable.
     """
     if ev.timestamp is not None:
         return ev.timestamp
     text = ev.text or ""
+    if not text:
+        return None
+    try:
+        from ..timeline import _extract_timestamp
+        ts = _extract_timestamp(text)
+        if ts is not None:
+            return ts
+    except Exception:
+        pass
     for pat, fmt_a, fmt_b in _TS_PATTERNS:
         m = pat.search(text)
         if not m:
@@ -580,8 +631,14 @@ def _dedupe_within(matches: List[MatchResult],
 
 def _group_key(fields: Dict[str, Any], group_by: List[str]) -> Tuple:
     """Build a stable hashable key from extracted fields per group_by spec.
+
+    Accepts a bare string too — `group_by: host` used to be iterated
+    character-wise into fields h/o/s/t (all None), collapsing every event
+    into one group and defeating per-key partitioning entirely.
     Missing fields contribute None — events with all-None group keys still
     group together (degenerate case)."""
+    if isinstance(group_by, str):
+        group_by = [group_by]
     return tuple(fields.get(g) for g in group_by)
 
 
@@ -653,49 +710,71 @@ def evaluate_burst(spec: Dict[str, Any],
     _SENTINEL = datetime.datetime.max
     matches.sort(key=lambda m: m.event.timestamp or _SENTINEL)
 
-    # 4. Dedupe
-    if dedupe_sec:
-        matches = _dedupe_within(matches, dedupe_sec)
-
     if window_sec is None:
         window_sec = 0
 
-    # 5/6. Sliding window check
+    def _matches_in_firing_windows(ms: List[MatchResult], win_s: float, thresh: int) -> List[MatchResult]:
+        """Return the subset of timed matches participating in any sliding window >= thresh (plus untimed)."""
+        timed = [m for m in ms if m.event.timestamp is not None]
+        if not timed or len(timed) < thresh:
+            return ms
+        import bisect
+        ts_list = [m.event.timestamp for m in timed]  # already sorted
+        included_idx: set = set()
+        delta = datetime.timedelta(seconds=win_s)
+        for i, t0 in enumerate(ts_list):
+            j = bisect.bisect_right(ts_list, t0 + delta)  # type: ignore[operator]
+            if j - i >= thresh:
+                included_idx.update(range(i, j))
+        if not included_idx:
+            return ms
+        untimed = [m for m in ms if m.event.timestamp is None]
+        return [timed[i] for i in sorted(included_idx)] + untimed
+
+    # 4/5/6. Sliding window check (with per-group dedupe so group A never drops group B)
     if group_by:
-        # Bucket by extracted key
         buckets: Dict[Tuple, List[MatchResult]] = {}
         for m in matches:
             key = _group_key(m.fields, group_by)
             buckets.setdefault(key, []).append(m)
         fired = False
         per_group_diag: Dict[str, int] = {}
+        firing_matches: List[MatchResult] = []
         for key, group_matches in buckets.items():
+            if dedupe_sec:
+                group_matches = _dedupe_within(group_matches, dedupe_sec)
             tses = [m.event.timestamp for m in group_matches
                     if m.event.timestamp is not None]
             cnt_in_window = _max_count_in_window(tses, window_sec)
-            # Without timestamps, fall back to total count
             if not tses:
                 cnt_in_window = len(group_matches)
             key_str = "|".join(str(x) for x in key)
             per_group_diag[key_str] = cnt_in_window
             if cnt_in_window >= threshold:
                 fired = True
+                firing_matches.extend(
+                    _matches_in_firing_windows(group_matches, window_sec, threshold)
+                    if tses else group_matches
+                )
         diag["groups"] = per_group_diag
         diag["max_in_window"] = max(per_group_diag.values()) \
             if per_group_diag else 0
-        return matches, fired, diag
+        return (firing_matches if fired else matches), fired, diag
 
-    # No group_by — global window
+    # No group_by — global dedupe + window
+    if dedupe_sec:
+        matches = _dedupe_within(matches, dedupe_sec)
     tses = [m.event.timestamp for m in matches
             if m.event.timestamp is not None]
     if not tses:
-        # Without timestamps the burst degenerates to a plain count check
         diag["max_in_window"] = len(matches)
         return matches, len(matches) >= threshold, diag
 
     cnt_in_window = _max_count_in_window(tses, window_sec)
     diag["max_in_window"] = cnt_in_window
-    return matches, cnt_in_window >= threshold, diag
+    is_fired = cnt_in_window >= threshold
+    scoped_matches = _matches_in_firing_windows(matches, window_sec, threshold) if is_fired else matches
+    return scoped_matches, is_fired, diag
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -888,23 +967,22 @@ def evaluate_enrich_aggregate(
         if not isinstance(agg_spec, dict):
             continue
 
-        # Get the rows to aggregate over: either re-match against parent
-        # events (if `match:` provided) or use the parent matches' fields
-        # directly.
+        # Get the rows to aggregate over: copy dicts before normalizing so we
+        # never mutate parent MatchResult.fields in place.
         sub_match_spec = agg_spec.get("match")
         if isinstance(sub_match_spec, dict):
             rows = evaluate_match(sub_match_spec, parent_events)
-            row_fields_list = [r.fields for r in rows]
+            row_fields_list = [dict(r.fields) for r in rows]
         else:
-            row_fields_list = [m.fields for m in matches]
+            row_fields_list = [dict(m.fields) for m in matches]
 
-        # Apply normalize to each row's fields BEFORE grouping
+        # Apply normalize to each row's copied fields BEFORE grouping
         norm_spec = agg_spec.get("normalize") or {}
         if norm_spec:
             for fields in row_fields_list:
-                for f_name, kind in norm_spec.items():
+                for f_name, kind_norm in norm_spec.items():
                     if f_name in fields:
-                        fields[f_name] = _normalize_value(fields[f_name], kind)
+                        fields[f_name] = _normalize_value(fields[f_name], kind_norm)
 
         # Apply where: filter (operates per-row over extracted fields)
         where_src = agg_spec.get("where")
@@ -921,36 +999,64 @@ def evaluate_enrich_aggregate(
 
         # Group by the named fields
         group_by = agg_spec.get("group_by") or []
+        if isinstance(group_by, str):
+            group_by = [group_by]
         kind = (agg_spec.get("as") or "count").lower()
+        val_field = agg_spec.get("field")
+
+        def _compute_agg_value(rows_in_bucket: List[Dict[str, Any]]) -> Any:
+            if kind == "count":
+                return len(rows_in_bucket)
+            # Pick target value field (explicit `field:` or first non-group_by field)
+            target_f = val_field
+            if not target_f and rows_in_bucket:
+                for fk in rows_in_bucket[0]:
+                    if fk not in group_by:
+                        target_f = fk
+                        break
+            raw_vals = [r.get(target_f) for r in rows_in_bucket if target_f and r.get(target_f) is not None]
+            if kind == "list":
+                return raw_vals
+            if kind == "first":
+                return raw_vals[0] if raw_vals else None
+            if kind == "last":
+                return raw_vals[-1] if raw_vals else None
+            nums: List[float] = []
+            for v in raw_vals:
+                try:
+                    nums.append(float(v))
+                except (TypeError, ValueError):
+                    continue
+            if not nums:
+                return None
+            if kind == "sum":
+                return sum(nums)
+            if kind == "min":
+                return min(nums)
+            if kind == "max":
+                return max(nums)
+            if kind == "avg":
+                return round(sum(nums) / len(nums), 3)
+            return None
 
         if group_by:
-            buckets: Dict[Tuple, int] = {}
+            row_buckets: Dict[Tuple, List[Dict[str, Any]]] = {}
             for fields in row_fields_list:
                 key = tuple(fields.get(g) for g in group_by)
-                buckets[key] = buckets.get(key, 0) + 1
-            # Convert to ordered name → count, sorted desc by count
-            sorted_items = sorted(buckets.items(),
-                                  key=lambda kv: (-kv[1],
-                                                   _format_group_key(kv[0])))
+                row_buckets.setdefault(key, []).append(fields)
+            sorted_items = sorted(
+                row_buckets.items(),
+                key=lambda kv: (-len(kv[1]), _format_group_key(kv[0])),
+            )
             top = agg_spec.get("top")
             if isinstance(top, int) and top > 0:
                 sorted_items = sorted_items[:top]
             grouped: Dict[str, Any] = {}
-            for key, val in sorted_items:
-                if kind == "count":
-                    grouped[_format_group_key(key)] = val
-                # Other kinds (sum/min/max/avg/first/last/list) require
-                # tracking a value field; not yet implemented — leave
-                # explicit so consumers can detect.
-                else:
-                    grouped[_format_group_key(key)] = None
+            for key, bucket_rows in sorted_items:
+                grouped[_format_group_key(key)] = _compute_agg_value(bucket_rows)
             out[name] = grouped
         else:
-            # No group_by — return a single scalar
-            if kind == "count":
-                out[name] = {"_total": len(row_fields_list)}
-            else:
-                out[name] = {"_total": None}
+            out[name] = {"_total": _compute_agg_value(row_fields_list)}
     return out
 
 
@@ -1225,6 +1331,21 @@ def evaluate_enrich_rate(
 #  matching resolver event after it.
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _evaluate_sub_operand(op_spec: Any, events: List[Event]) -> List[MatchResult]:
+    """Evaluate a sub-operand (`match:`, `burst:`, or `correlate:`) inside correlate/unresolved/recovery."""
+    if not isinstance(op_spec, dict):
+        return []
+    if "match" in op_spec and isinstance(op_spec["match"], dict):
+        return evaluate_match(op_spec["match"], events)
+    if "burst" in op_spec and isinstance(op_spec["burst"], dict):
+        m, fired, _ = evaluate_burst(op_spec["burst"], events)
+        return m if fired else []
+    if "correlate" in op_spec and isinstance(op_spec["correlate"], dict):
+        m, fired, _ = evaluate_correlate(op_spec["correlate"], events)
+        return m if fired else []
+    return []
+
+
 def evaluate_unresolved(
         spec: Dict[str, Any],
         events: Iterable[Event]
@@ -1267,16 +1388,19 @@ def evaluate_unresolved(
     if not isinstance(spec, dict):
         return [], False, diag
 
-    cond_spec = (spec.get("condition") or {}).get("match")
-    resolver_spec = (spec.get("resolved_by") or {}).get("match")
-    if not cond_spec or not resolver_spec:
+    cond_op = spec.get("condition")
+    resolver_op = spec.get("resolved_by")
+    if not isinstance(cond_op, dict) or not isinstance(resolver_op, dict):
         return [], False, diag
+
+    events_list = events if isinstance(events, list) else list(events)
+    seq_by_id = {id(ev): idx for idx, ev in enumerate(events_list)}
 
     threshold = int(spec.get("threshold", 1))
     resolved_within_sec = _parse_duration(spec.get("resolved_within"))
 
-    cond_matches = evaluate_match(cond_spec, events)
-    resolver_matches = evaluate_match(resolver_spec, events)
+    cond_matches = _evaluate_sub_operand(cond_op, events_list)
+    resolver_matches = _evaluate_sub_operand(resolver_op, events_list)
     _populate_timestamps(cond_matches)
     _populate_timestamps(resolver_matches)
     diag["condition_count"] = len(cond_matches)
@@ -1285,61 +1409,62 @@ def evaluate_unresolved(
     if not cond_matches:
         return [], False, diag
 
-    # Sort both by timestamp
+    # Sort both by (timestamp, stream_index) so same-second resolutions preserve log order
     cond_matches.sort(
-        key=lambda m: m.event.timestamp or datetime.datetime.min)
+        key=lambda m: (m.event.timestamp or datetime.datetime.min, seq_by_id.get(id(m.event), 0)))
     resolver_matches.sort(
-        key=lambda m: m.event.timestamp or datetime.datetime.min)
+        key=lambda m: (m.event.timestamp or datetime.datetime.min, seq_by_id.get(id(m.event), 0)))
 
-    # Resolver timestamps for lookup
-    resolver_ts = [m.event.timestamp for m in resolver_matches
-                   if m.event.timestamp is not None]
+    resolver_keys = [
+        (m.event.timestamp, seq_by_id.get(id(m.event), 0))
+        for m in resolver_matches
+        if m.event.timestamp is not None
+    ]
 
     if resolved_within_sec is not None:
-        # Per-condition windowed mode: a condition is "stranded" if no
-        # resolver event happens within `resolved_within` after it.
         stranded: List[MatchResult] = []
         import bisect
         for m in cond_matches:
             ts = m.event.timestamp
             if ts is None:
-                # Without a timestamp we can't reason temporally — treat
-                # as stranded (errs on the side of detection)
                 stranded.append(m)
                 continue
-            # Find first resolver after this condition
-            idx = bisect.bisect_right(resolver_ts, ts)
-            if idx >= len(resolver_ts):
+            ckey = (ts, seq_by_id.get(id(m.event), 0))
+            idx = bisect.bisect_right(resolver_keys, ckey)
+            if idx >= len(resolver_keys):
                 stranded.append(m)
                 continue
-            delta = (resolver_ts[idx] - ts).total_seconds()
+            delta = (resolver_keys[idx][0] - ts).total_seconds()
             if delta > resolved_within_sec:
                 stranded.append(m)
         diag["unresolved_count"] = len(stranded)
         diag["resolved"] = len(stranded) == 0
         return stranded, len(stranded) >= threshold, diag
 
-    # End-of-stream mode: only the last condition matters. If a resolver
-    # exists after it, the situation was resolved by capture-end.
-    last_cond_ts = next((m.event.timestamp for m in reversed(cond_matches)
-                         if m.event.timestamp is not None), None)
-    if last_cond_ts is None:
-        # No timestamps at all — fire if we have enough condition events
+    # End-of-stream mode: count conditions occurring after the last resolver
+    timed_conds = [
+        (m, (m.event.timestamp, seq_by_id.get(id(m.event), 0)))
+        for m in cond_matches
+        if m.event.timestamp is not None
+    ]
+    if not timed_conds:
         diag["unresolved_count"] = len(cond_matches)
         diag["resolved"] = False
         return cond_matches, len(cond_matches) >= threshold, diag
 
-    has_later_resolver = any(rt > last_cond_ts for rt in resolver_ts)
-    if has_later_resolver:
-        diag["resolved"] = True
-        diag["unresolved_count"] = 0
-        return [], False, diag
+    if resolver_keys:
+        last_res_key = resolver_keys[-1]
+        if last_res_key > timed_conds[-1][1]:
+            diag["resolved"] = True
+            diag["unresolved_count"] = 0
+            return [], False, diag
+        unres_matches = [m for m, ck in timed_conds if ck > last_res_key]
+    else:
+        unres_matches = list(cond_matches)
 
-    # Unresolved → return all condition events (for evidence) and fire
-    # if threshold is met
-    diag["unresolved_count"] = len(cond_matches)
+    diag["unresolved_count"] = len(unres_matches)
     diag["resolved"] = False
-    return cond_matches, len(cond_matches) >= threshold, diag
+    return unres_matches, len(unres_matches) >= threshold, diag
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1405,15 +1530,14 @@ def evaluate_correlate(
     if not isinstance(spec, dict):
         return [], False, diag
 
-    # Resolve left/right operands. Each can be a {match:...}, {burst:...},
-    # or nested {correlate:...}. Today we only support match.
-    left_spec = (spec.get("left") or {}).get("match")
-    right_spec = (spec.get("right") or {}).get("match")
-    if not left_spec or not right_spec:
+    left_op = spec.get("left")
+    right_op = spec.get("right")
+    if not isinstance(left_op, dict) or not isinstance(right_op, dict):
         return [], False, diag
 
-    left_matches = evaluate_match(left_spec, events)
-    right_matches = evaluate_match(right_spec, events)
+    events_list = events if isinstance(events, list) else list(events)
+    left_matches = _evaluate_sub_operand(left_op, events_list)
+    right_matches = _evaluate_sub_operand(right_op, events_list)
     _populate_timestamps(left_matches)
     _populate_timestamps(right_matches)
     diag["left_count"] = len(left_matches)
@@ -1421,6 +1545,30 @@ def evaluate_correlate(
 
     threshold = int(spec.get("threshold", 1))
     within_sec = _parse_duration(spec.get("within"))
+
+    # O(|L| + |R|) presence-gate mode: checks that left has >= 1 match and
+    # right has >= threshold matches (distinct from the single left match),
+    # without constructing an O(|L| x |R|) Cartesian product.
+    if spec.get("presence_gate"):
+        if not left_matches or not right_matches:
+            return [], False, diag
+        if len(left_matches) == 1:
+            only_left = left_matches[0].event
+            effective_right = [r for r in right_matches if r.event is not only_left]
+        else:
+            effective_right = list(right_matches)
+        diag["pair_count"] = len(effective_right)
+        fired = len(effective_right) >= threshold
+        if not fired:
+            return [], False, diag
+        seen_events = set()
+        flat: List[MatchResult] = []
+        for mr in list(left_matches) + effective_right:
+            if id(mr.event) in seen_events:
+                continue
+            seen_events.add(id(mr.event))
+            flat.append(mr)
+        return flat, True, diag
 
     # where: AST
     where_ast: Optional[Node] = None
@@ -1431,7 +1579,7 @@ def evaluate_correlate(
         except Exception:
             where_ast = None
 
-    # Cardinality guardrail
+    # Cardinality guardrail & bisect-accelerated window join
     pair_estimate = len(left_matches) * len(right_matches)
     if (pair_estimate > _CORRELATE_MAX_PAIRS
             and within_sec is None and where_ast is None):
@@ -1439,29 +1587,75 @@ def evaluate_correlate(
         diag["pair_estimate"] = pair_estimate
         return [], False, diag
 
-    # Cartesian join with both filters
     pairs: List[CorrelatePair] = []
-    for l in left_matches:
-        for r in right_matches:
-            # Skip self-pairs (l and r refer to the same event in self-joins)
-            if l.event is r.event:
+    _seen_pairs: set = set()  # unordered event-pair dedupe for self-joins
+    evaluated_candidates = 0
+
+    if within_sec is not None:
+        import bisect
+        timed_right = sorted(
+            [r for r in right_matches if r.event.timestamp is not None],
+            key=lambda r: r.event.timestamp,  # type: ignore[arg-type,return-value]
+        )
+        right_ts_list = [r.event.timestamp for r in timed_right]
+        win_td = datetime.timedelta(seconds=within_sec)
+        for l in left_matches:
+            lts = l.event.timestamp
+            if lts is None:
                 continue
-            # Temporal bound
-            delta_sec: Optional[float] = None
-            if within_sec is not None:
-                if l.event.timestamp is None or r.event.timestamp is None:
-                    # Without timestamps we can't honor `within:` — skip
+            lo = bisect.bisect_left(right_ts_list, lts - win_td)  # type: ignore[arg-type]
+            hi = bisect.bisect_right(right_ts_list, lts + win_td)  # type: ignore[arg-type]
+            for r in timed_right[lo:hi]:
+                if l.event is r.event:
                     continue
-                delta = abs((l.event.timestamp - r.event.timestamp).total_seconds())
-                if delta > within_sec:
+                evaluated_candidates += 1
+                if evaluated_candidates > _CORRELATE_MAX_PAIRS:
+                    diag["guardrail_skipped"] = True
+                    diag["pair_estimate"] = evaluated_candidates
+                    break
+                _key = frozenset((id(l.event), id(r.event)))
+                if _key in _seen_pairs:
                     continue
-                delta_sec = delta
-            # Predicate
-            if where_ast is not None:
-                ctx = {"left": dict(l.fields), "right": dict(r.fields)}
-                if not _safe_eval(where_ast, ctx):
+                delta_sec = abs((lts - r.event.timestamp).total_seconds())  # type: ignore[operator]
+                if where_ast is not None:
+                    ctx = {"left": {**l.fields, "ts": lts},
+                           "right": {**r.fields, "ts": r.event.timestamp}}
+                    try:
+                        if not bool(eval_expr(where_ast, ctx)):
+                            continue
+                    except Exception:
+                        diag["where_errors"] = diag.get("where_errors", 0) + 1
+                        continue
+                _seen_pairs.add(_key)
+                pairs.append(CorrelatePair(l, r, delta_sec))
+            if diag.get("guardrail_skipped"):
+                break
+    else:
+        for l in left_matches:
+            for r in right_matches:
+                if l.event is r.event:
                     continue
-            pairs.append(CorrelatePair(l, r, delta_sec))
+                evaluated_candidates += 1
+                if evaluated_candidates > _CORRELATE_MAX_PAIRS:
+                    diag["guardrail_skipped"] = True
+                    diag["pair_estimate"] = pair_estimate
+                    break
+                _key = frozenset((id(l.event), id(r.event)))
+                if _key in _seen_pairs:
+                    continue
+                if where_ast is not None:
+                    ctx = {"left": {**l.fields, "ts": l.event.timestamp},
+                           "right": {**r.fields, "ts": r.event.timestamp}}
+                    try:
+                        if not bool(eval_expr(where_ast, ctx)):
+                            continue
+                    except Exception:
+                        diag["where_errors"] = diag.get("where_errors", 0) + 1
+                        continue
+                _seen_pairs.add(_key)
+                pairs.append(CorrelatePair(l, r, None))
+            if diag.get("guardrail_skipped"):
+                break
 
     diag["pair_count"] = len(pairs)
     if pairs:
@@ -1672,75 +1866,68 @@ def compute_recovery_state(
     """
     if not isinstance(recovery_spec, dict):
         return "unknown", None, ""
-    resolved_by = (recovery_spec.get("resolved_by") or {}).get("match")
-    if not isinstance(resolved_by, dict):
+    resolved_by_op = recovery_spec.get("resolved_by")
+    if not isinstance(resolved_by_op, dict):
         return "unknown", None, ""
     if not matches:
         return "unknown", None, ""
 
-    # Populate timestamps on the matches too — the legacy scanner
-    # builds MatchResult objects with no timestamps (they're regex
-    # hits with no parsing), and the temporal classification below
-    # needs `event.timestamp`. Idempotent: events that already have
-    # a timestamp are skipped.
     _populate_timestamps(matches)
 
-    resolver_results = evaluate_match(resolved_by, all_events)
+    seq_by_id = {id(ev): idx for idx, ev in enumerate(all_events)}
+    for fallback_i, m in enumerate(matches):
+        seq_by_id.setdefault(id(m.event), -len(matches) + fallback_i)
+
+    resolver_results = _evaluate_sub_operand(resolved_by_op, all_events)
     _populate_timestamps(resolver_results)
 
-    # Sort matches and resolvers by timestamp; events without timestamps
-    # can't participate in temporal classification.
     timestamped_matches = sorted(
         [m for m in matches if m.event.timestamp is not None],
-        key=lambda m: m.event.timestamp)
-    resolver_ts = sorted([
-        r.event.timestamp for r in resolver_results
+        key=lambda m: (m.event.timestamp, seq_by_id.get(id(m.event), 0)))
+    resolver_keys = sorted([
+        (r.event.timestamp, seq_by_id.get(id(r.event), 0))
+        for r in resolver_results
         if r.event.timestamp is not None])
 
-    if not timestamped_matches or not resolver_ts:
-        # Without temporal info, can't classify — fall back to "active"
-        # if matches exist (otherwise nothing to classify).
-        if matches and not resolver_ts:
+    if not timestamped_matches or not resolver_keys:
+        if matches and not resolver_keys:
             return "active", None, _label(recovery_spec, "active")
         return "unknown", None, ""
 
-    last_match_ts = timestamped_matches[-1].event.timestamp
     resolved_within = _parse_duration(recovery_spec.get("resolved_within"))
 
-    # Helper: does this match have a resolver after it (within window)?
     import bisect
-    def _resolver_after(t: datetime.datetime) -> Optional[datetime.datetime]:
-        idx = bisect.bisect_right(resolver_ts, t)
-        if idx >= len(resolver_ts):
+    def _resolver_after(m: MatchResult) -> Optional[datetime.datetime]:
+        t = m.event.timestamp
+        if t is None:
             return None
-        candidate = resolver_ts[idx]
+        mkey = (t, seq_by_id.get(id(m.event), 0))
+        idx = bisect.bisect_right(resolver_keys, mkey)
+        if idx >= len(resolver_keys):
+            return None
+        candidate_ts = resolver_keys[idx][0]
         if resolved_within is not None:
-            if (candidate - t).total_seconds() > resolved_within:
+            if (candidate_ts - t).total_seconds() > resolved_within:
                 return None
-        return candidate
+        return candidate_ts
 
-    last_resolver = _resolver_after(last_match_ts)
+    last_resolver = _resolver_after(timestamped_matches[-1])
 
     if last_resolver is None:
-        # Last match wasn't followed by a resolver — but some EARLIER
-        # match might have been. That means the issue self-healed and
-        # came back: intermittent.
         any_earlier_resolved = any(
-            _resolver_after(m.event.timestamp) is not None
+            _resolver_after(m) is not None
             for m in timestamped_matches[:-1]
         )
         if any_earlier_resolved:
             return "intermittent", None, _label(recovery_spec, "intermittent")
         return "active", None, _label(recovery_spec, "active")
 
-    # Last match has a resolver after it. Check if EVERY match has one.
     all_resolved = all(
-        _resolver_after(m.event.timestamp) is not None
+        _resolver_after(m) is not None
         for m in timestamped_matches
     )
     if all_resolved:
         return "recovered", last_resolver, _label(recovery_spec, "recovered")
-    # Some earlier match had no resolver, but the last one did — flapping
     return "intermittent", last_resolver, _label(recovery_spec, "intermittent")
 
 
@@ -1757,7 +1944,9 @@ def _label(recovery_spec: Dict[str, Any], state: str) -> str:
 
 
 def evaluate_detection(detection: Dict[str, Any],
-                       events: Iterable[Event]) -> DetectionResult:
+                       events: Iterable[Event],
+                       *,
+                       recovery_events: Optional[Iterable[Event]] = None) -> DetectionResult:
     """Run a full detection (detect + enrich stages) against events.
 
     For detections with only `patterns:` (legacy), returns an empty
@@ -1806,7 +1995,8 @@ def evaluate_detection(detection: Dict[str, Any],
     # events that may not be in the matched set.
     recovery_state, recovery_at, recovery_label = "unknown", None, ""
     if fired and "recovery" in detection:
-        events_list = events if isinstance(events, list) else list(events)
+        rec_source = recovery_events if recovery_events is not None else events
+        events_list = rec_source if isinstance(rec_source, list) else list(rec_source)
         recovery_state, recovery_at, recovery_label = compute_recovery_state(
             detection["recovery"], matches, events_list)
 

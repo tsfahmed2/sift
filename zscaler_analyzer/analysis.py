@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import collections
 import datetime
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from .constants import SEV_CRITICAL, SEV_HIGH, SEV_MEDIUM, SEV_LOW, SEV_INFO, SEVERITY_ORDER
-from .utils import _log, _debug, _extract_literal_hint
+from .utils import _log, _debug, _extract_literal_hint, _extract_pattern_anchors, normalize_archive_source_name
 from .loaders import ISSUE_DEFINITIONS, _load_cause_effects_from_yaml
 from .product_config import skip_substrings as _get_skip_substrings
 from .findings import Finding
@@ -115,17 +116,17 @@ def _build_anchor_filter(detect_spec: Dict[str, Any]
     _collect_any_of_patterns(detect_spec, pats)
     if not pats:
         return None
-    anchors: List[str] = []
+    anchors: Set[str] = set()
     for pat in pats:
-        hint = _extract_literal_hint(pat)
-        if not hint or len(hint) < 4:
-            # Pattern can match too generically — abort prefilter for
-            # the entire detection. We'd rather over-scan than miss.
+        pat_anchors = _extract_pattern_anchors(pat, min_len=4)
+        if not pat_anchors:
+            # Pattern can match without any >=4-char mandatory literal —
+            # abort prefilter for the entire detection so we never drop a valid hit.
             return None
-        anchors.append(hint)
+        anchors.update(pat_anchors)
     # Dedupe + sort longest-first so the regex engine's literal
     # alternation prefix-matches the most selective anchor first.
-    uniq = sorted(set(anchors), key=len, reverse=True)
+    uniq = sorted(anchors, key=len, reverse=True)
     try:
         return re.compile("|".join(re.escape(a) for a in uniq), re.IGNORECASE)
     except re.error:
@@ -191,7 +192,8 @@ def _scoped_events(detect_spec: Dict[str, Any],
             return out
     scoped: List = []
     for base, evs in events_by_basename.items():
-        if any(c.search(base) for c in compiled):
+        norm_base = normalize_archive_source_name(base)
+        if any(c.search(base) or (norm_base != base and c.search(norm_base)) for c in compiled):
             scoped.extend(evs)
     return scoped
 
@@ -312,7 +314,9 @@ class IssueDetector:
         if evidence_source_patterns:
             all_sources = {src for src, _ in self.lines}
             for src in all_sources:
-                if any(pat.search(src) for pat in evidence_source_patterns):
+                norm_src = normalize_archive_source_name(src)
+                if any(pat.search(src) or (norm_src != src and pat.search(norm_src))
+                       for pat in evidence_source_patterns):
                     evidence_sources.add(src)
 
         # All sources go into the index (capped per-source). The DSL
@@ -377,35 +381,44 @@ class IssueDetector:
                 # operators like dedupe_within / state_machine / correlate
                 # work on those formats out of the box. The line-event stream
                 # carries the raw log content for everything else.
-                dsl_events = lines_to_events(self.lines, skip_subs=_skip_subs)
+                need_unfiltered = bool(
+                    _skip_subs and any(
+                        issue.get("ignore_skip_substrings")
+                        for issue in self._dsl_detections
+                    )
+                )
+                # Build Event objects in a single pass and share instances across
+                # filtered/unfiltered buckets instead of allocating 2x Event streams.
+                base_events = lines_to_events(
+                    self.lines,
+                    skip_subs=() if need_unfiltered else _skip_subs,
+                )
                 trace_analyses = getattr(self, "_trace_analyses", None) or []
                 for ta in trace_analyses:
                     try:
                         for ev in trace_events_to_events(
                                 getattr(ta, "events", []) or []):
-                            dsl_events.append(ev)
+                            base_events.append(ev)
                     except Exception as _exc:
                         _log(f"  ⚠  DSL engine: trace adapter error: {_exc}")
                 if trace_analyses:
                     _log(f"  DSL engine: {len(self.lines):,} log lines + "
                          f"{sum(len(getattr(ta, 'events', []) or []) for ta in trace_analyses):,} "
                          f"trace events fed to detections")
-                # Pre-bucket events by source basename so each detection
-                # only sees the events its `sources:` filter cares about.
-                # On a typical 590k-event bundle this turns a per-detection
-                # full-stream walk into a tiny union of buckets, often a
-                # 5-15x scan-time speedup. Detections without any
-                # `sources:` filter still see the full stream.
-                events_by_basename = _bucket_events_by_basename(dsl_events)
+                raw_events_by_basename: Optional[Dict[str, List]] = None
+                if need_unfiltered:
+                    raw_events_by_basename = _bucket_events_by_basename(base_events)
+                    dsl_events = [
+                        ev for ev in base_events
+                        if not any(sub in ev.text for sub in _skip_subs)
+                    ]
+                    events_by_basename = _bucket_events_by_basename(dsl_events)
+                else:
+                    events_by_basename = _bucket_events_by_basename(base_events)
+                    dsl_events = None
+                base_events = None  # type: ignore[assignment]
                 _log(f"  DSL engine: bucketed events into "
                      f"{len(events_by_basename)} source group(s) for fast scoping")
-                # Release the parallel list reference. The buckets dict
-                # holds every Event already; keeping `dsl_events` alive
-                # for the duration of the scan was pinning ~84 bytes ×
-                # line_count of working memory we don't need (496k lines
-                # → ~42 MB on the bundle that motivated this fix).
-                # `_scoped_events` reconstructs the no-source-filter
-                # case from the bucket dict on demand.
                 dsl_events = None
                 # Pre-build a per-detection anchor regex so we can skip
                 # detections whose required literal substrings don't
@@ -418,23 +431,47 @@ class IssueDetector:
                 _log(f"  DSL engine: literal-anchor prefilter armed for "
                      f"{_anchored}/{len(self._dsl_detections)} detection(s)")
                 for issue in self._dsl_detections:
+                    _t0_det = time.perf_counter()
                     try:
+                        buckets = (
+                            raw_events_by_basename
+                            if (issue.get("ignore_skip_substrings")
+                                and raw_events_by_basename is not None)
+                            else events_by_basename
+                        )
                         scoped = _scoped_events(
                             issue.get("detect") or {},
-                            events_by_basename)
+                            buckets)
                         # Cheap second pass: drop scoped events that
                         # can't possibly satisfy ANY of this detection's
                         # alternations because the required literal
                         # isn't present. Skip evaluate_detection
                         # entirely if the result is empty.
-                        scoped = _filter_by_anchor(
+                        anchored = _filter_by_anchor(
                             scoped, anchor_filters.get(issue["id"]))
-                        if not scoped:
+                        if not anchored:
+                            if self._diag:
+                                self._diag.add_detection_stat(
+                                    issue.get("id", "?"), 0,
+                                    (time.perf_counter() - _t0_det) * 1000.0,
+                                )
                             self._vprint(
                                 f"[dsl] - {issue['id']:10} "
                                 f"{issue['name'][:50]:50} → not fired (anchor)")
                             continue
-                        result = evaluate_detection(issue, scoped)
+                        rec_events = None
+                        if "recovery" in issue:
+                            rec_spec = (issue.get("recovery") or {}).get("resolved_by") or {}
+                            rec_events = _scoped_events(rec_spec, buckets) if rec_spec else scoped
+                        result = evaluate_detection(
+                            issue, anchored, recovery_events=rec_events,
+                        )
+                        if self._diag:
+                            self._diag.add_detection_stat(
+                                issue.get("id", "?"),
+                                len(result.matched_lines) if result.fired else 0,
+                                (time.perf_counter() - _t0_det) * 1000.0,
+                            )
                     except Exception as _exc:
                         _log(f"  ⚠  DSL engine error on {issue.get('id', '?')}: {_exc}")
                         continue
@@ -470,6 +507,20 @@ class IssueDetector:
             self._diag.phase("after_detection_passes")
         _log(f"  Building timelines for {len(self.findings)} finding(s)...")
         self.findings.sort(key=lambda f: SEVERITY_ORDER[f.severity])
+        if trace_file:
+            with trace_file:
+                for f in self.findings:
+                    for src, line in f.matched_lines:
+                        trace_file.write(f"{f.id}\t{os.path.basename(src)}\t{line}\n")
+
+        # Mark untimed / snapshot-only findings (e.g. SQLite event DB or crash
+        # report artifacts with no parsed line timestamps) so reports can badge
+        # them clearly when a time window is active.
+        for f in self.findings:
+            if not f.timeline.timestamps:
+                setattr(f, "snapshot_only", True)
+            else:
+                setattr(f, "snapshot_only", False)
 
         # ── Temporal staleness detection ──
         # Compute the global log window by sampling timestamps from all lines,
@@ -537,22 +588,63 @@ class RootCauseCorrelator:
 
     # Cause-effect pairs loaded from detections/cause_effects.yaml (YAML-only, no fallback)
     CAUSE_EFFECT_PAIRS: List[Tuple[str, str]] = _load_cause_effects_from_yaml()
+    _EXPLICIT_TZ_RE = re.compile(
+        r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s*(Z)|(?<!\()\s*([+-])(\d{2}):?(\d{2}))"
+    )
 
-    def __init__(self, findings: List[Finding]) -> None:
+    def __init__(
+        self,
+        findings: List[Finding],
+        clock_info: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.findings = findings
         self.finding_ids: Set[str] = {f.id for f in findings}
         self._finding_map: Dict[str, Finding] = {f.id: f for f in findings}
         self.root_causes: List[Finding] = []
         self.secondary: Set[str] = set()
         self.correlation_confidence: Dict[Tuple[str, str], str] = {}
+        self.active_edges: List[Tuple[str, str]] = []
+        self.clock_info: Dict[str, Any] = clock_info or {}
+        self._client_src_re: Optional[re.Pattern] = None
+        try:
+            from .product_config import power_state_config
+            ps_cfg = power_state_config()
+            if ps_cfg and ps_cfg.get("client_logs"):
+                self._client_src_re = re.compile(ps_cfg["client_logs"])
+        except Exception:
+            pass
 
     def _get_first_seen(self, finding: Finding) -> Optional[datetime.datetime]:
-        """Extract the earliest timestamp from a finding's matched lines."""
+        """Extract the earliest timestamp from a finding's matched lines,
+        normalizing to UTC when ``clock_info`` proves client logs are UTC
+        while non-client OS logs use device-local time."""
+        ts: Optional[datetime.datetime] = None
         if hasattr(finding, 'timeline') and finding.timeline and hasattr(finding.timeline, 'first_seen'):
-            return finding.timeline.first_seen
-        if hasattr(finding, 'first_seen') and finding.first_seen:
-            return finding.first_seen
-        return None
+            ts = finding.timeline.first_seen
+        elif hasattr(finding, 'first_seen') and finding.first_seen:
+            ts = finding.first_seen
+        if ts is None:
+            return None
+        if self.clock_info.get("clock") == "utc" and isinstance(
+            self.clock_info.get("offset"), datetime.timedelta
+        ):
+            dev_offset: datetime.timedelta = self.clock_info["offset"]
+            matched = getattr(finding, "matched_lines", None) or []
+            if matched and isinstance(matched[0], (tuple, list)) and len(matched[0]) >= 2:
+                src0, line0 = str(matched[0][0]), str(matched[0][1])
+                if self._client_src_re and self._client_src_re.search(os.path.basename(src0)):
+                    return ts  # Client log is already calibrated UTC
+                m_tz = self._EXPLICIT_TZ_RE.search(line0)
+                if m_tz:
+                    if m_tz.group(1):  # 'Z'
+                        return ts
+                    sign = -1 if m_tz.group(2) == "-" else 1
+                    line_off = sign * datetime.timedelta(
+                        hours=int(m_tz.group(3)), minutes=int(m_tz.group(4))
+                    )
+                    return ts - line_off
+                return ts - dev_offset
+        return ts
 
     def _check_temporal_order(self, cause_id: str, effect_id: str) -> str:
         """Check temporal ordering of cause vs effect. Returns confidence level."""
@@ -578,8 +670,15 @@ class RootCauseCorrelator:
         _log(f"  Checking {len(self.CAUSE_EFFECT_PAIRS)} cause→effect rules against {len(self.findings)} findings...")
         matched_rules = 0
         inverted_rules = 0
+        self.active_edges = []
         for cause_id, symptom_id in self.CAUSE_EFFECT_PAIRS:
             if cause_id in self.finding_ids and symptom_id in self.finding_ids:
+                cause_f = self._finding_map.get(cause_id)
+                symptom_f = self._finding_map.get(symptom_id)
+                # Prevent sleep-cycle glitches from suppressing awake daytime findings
+                if getattr(cause_f, "sleep_time", False) and not getattr(symptom_f, "sleep_time", False):
+                    _log(f"    {cause_id} → {symptom_id}  SKIPPED (sleep-time cause cannot explain awake finding)")
+                    continue
                 confidence = self._check_temporal_order(cause_id, symptom_id)
                 self.correlation_confidence[(cause_id, symptom_id)] = confidence
                 if confidence == "INVERTED":
@@ -588,6 +687,8 @@ class RootCauseCorrelator:
                     inverted_rules += 1
                 else:
                     self.secondary.add(symptom_id)
+                    if (cause_id, symptom_id) not in self.active_edges:
+                        self.active_edges.append((cause_id, symptom_id))
                     conf_label = f" [{confidence}]" if confidence != "UNKNOWN" else ""
                     _log(f"    {cause_id} → {symptom_id}  (cause → symptom{conf_label}, marking {symptom_id} as secondary)")
                     matched_rules += 1
@@ -596,9 +697,62 @@ class RootCauseCorrelator:
             if f.id not in self.secondary:
                 self.root_causes.append(f)
 
+        # ── Unexplained-symptom net ──────────────────────────────────────
+        # Root-by-default inflates root_causes: on the 2026-06-09 reference
+        # bundle 28 of 35 findings were presented as root causes. Partition
+        # the non-secondary findings using the cause-effect catalog:
+        #   • modeled as a CAUSE anywhere      → genuine root candidate
+        #   • modeled ONLY as an EFFECT        → its cause didn't fire:
+        #     "unexplained symptom — review" (don't present as root)
+        #   • unmodeled but HIGH/CRITICAL      → unexplained (push toward
+        #     adding cause_effects coverage; the validator already warns
+        #     about unpaired detections)
+        #   • unmodeled low-severity           → keep as root (harmless)
+        catalog_causes = {c for c, _ in self.CAUSE_EFFECT_PAIRS}
+        catalog_effects = {e for _, e in self.CAUSE_EFFECT_PAIRS}
+        self.unexplained: List[Finding] = []
+        # Findings whose hits fall while the machine was asleep (set by
+        # power_model.annotate_findings) are neither roots nor unexplained
+        # symptoms of anything a user saw. They get their own bucket.
+        self.sleep_time: List[Finding] = []
+        kept_roots: List[Finding] = []
+        for f in self.root_causes:
+            if getattr(f, "sleep_time", False):
+                self.sleep_time.append(f)
+            elif f.id in catalog_causes:
+                kept_roots.append(f)
+            elif f.id in catalog_effects:
+                f.unexplained = True
+                self.unexplained.append(f)
+            elif str(getattr(f, "severity", "")).upper() in ("HIGH", "CRITICAL"):
+                f.unexplained = True
+                self.unexplained.append(f)
+            else:
+                kept_roots.append(f)
+        self.root_causes = kept_roots
+
+        # Annotate Finding instances so Causal DAG SVG and Markdown summaries
+        # render actual root/secondary status and directed explanation edges.
+        root_id_set = {rc.id for rc in self.root_causes}
+        caused_by_map: Dict[str, List[str]] = {}
+        for c_id, e_id in self.active_edges:
+            lst = caused_by_map.setdefault(c_id, [])
+            if e_id not in lst:
+                lst.append(e_id)
+        for f in self.findings:
+            f.is_root_cause = (f.id in root_id_set)
+            f.is_secondary = (f.id in self.secondary)
+            f.caused_findings = list(caused_by_map.get(f.id, []))
+
         _log(f"  {matched_rules} correlation rule(s) matched, {inverted_rules} inverted (skipped)")
         for rc in self.root_causes:
             _log(f"    ROOT CAUSE: [{rc.severity}] {rc.id} — {rc.name}")
+        for uf in self.unexplained:
+            _log(f"    UNEXPLAINED (review): [{uf.severity}] {uf.id} — {uf.name}"
+                 f"  (no fired cause in the correlation graph)")
+        for sf in self.sleep_time:
+            _log(f"    SLEEP-TIME: [{sf.severity}] {sf.id} — {sf.name}"
+                 f"  (logged while the machine was asleep or waking)")
         for sid in sorted(self.secondary):
             _log(f"    SECONDARY:  {sid}")
 

@@ -1,0 +1,10 @@
+# Sift needs Python 3.10 or newer.
+PyYAML>=6.0
+
+# Optional. Sift runs without these; each one adds the feature named.
+# psutil         memory figures in --diagnostic output
+# python-evtx    reading Windows .evtx event logs
+# cryptography   decoding certificates found in traces
+# certifi        CA bundle for --zia-enrich API calls
+# Jinja2         legacy template report (not used by the default report)
+# pytest         running tests/

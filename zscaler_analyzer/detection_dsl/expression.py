@@ -558,6 +558,40 @@ def evaluate(node: Node, context: Dict[str, Any]) -> Any:
     if isinstance(node, BinaryNode):
         l = evaluate(node.left, context)
         r = evaluate(node.right, context)
+        # Timestamp arithmetic: `right.ts - left.ts` yields a timedelta;
+        # duration literals parse to seconds (numbers). Coerce timedeltas
+        # to float seconds so comparisons and arithmetic against numbers
+        # work instead of raising TypeError (which _safe_eval would have
+        # silently swallowed as False — the never-fires failure mode).
+        import datetime as _dt
+        if isinstance(l, _dt.timedelta):
+            l = l.total_seconds()
+        if isinstance(r, _dt.timedelta):
+            r = r.total_seconds()
+        # datetime minus datetime → seconds (so the result composes with
+        # numeric comparisons in the same expression)
+        if (node.op == "-" and isinstance(l, _dt.datetime)
+                and isinstance(r, _dt.datetime)):
+            return (l - r).total_seconds()
+        # String/number coercion: extract/extract_record yield STRINGS.
+        # '250' > 100 raised TypeError and the match was silently dropped,
+        # so every numeric where-clause over extracted fields was dead.
+        # When one side is numeric and the other a numeric-looking string,
+        # compare numerically.
+        if node.op in ("<", "<=", ">", ">=", "==", "!=", "+", "-", "*", "/"):
+            def _coerce(a, b):
+                if isinstance(a, str) and isinstance(b, (int, float)):
+                    try:
+                        return float(a), b
+                    except ValueError:
+                        return a, b
+                if isinstance(b, str) and isinstance(a, (int, float)):
+                    try:
+                        return a, float(b)
+                    except ValueError:
+                        return a, b
+                return a, b
+            l, r = _coerce(l, r)
         if node.op == "and":
             return bool(l) and bool(r)
         if node.op == "or":
@@ -575,20 +609,20 @@ def evaluate(node: Node, context: Dict[str, Any]) -> Any:
         if node.op == ">=":
             return l is not None and r is not None and l >= r
         if node.op == "+":
-            return (l or 0) + (r or 0)
+            return (l + r) if (l is not None and r is not None) else None
         if node.op == "-":
-            return (l or 0) - (r or 0)
+            return (l - r) if (l is not None and r is not None) else None
         if node.op == "*":
-            return (l or 0) * (r or 0)
+            return (l * r) if (l is not None and r is not None) else None
         if node.op == "/":
-            return (l or 0) / r if r else None
+            return (l / r) if (l is not None and r not in (None, 0)) else None
         raise ValueError(f"unknown binary op: {node.op}")
     if isinstance(node, UnaryNode):
         v = evaluate(node.operand, context)
         if node.op == "not":
             return not bool(v)
         if node.op == "-":
-            return -(v or 0)
+            return (-v) if v is not None else None
         raise ValueError(f"unknown unary op: {node.op}")
     if isinstance(node, MatchesNode):
         v = evaluate(node.field, context)

@@ -1,0 +1,15 @@
+# Vendor-neutral example product schema for Sift (--product-dir)
+analyzer_name: "Sift"
+product_name: "OpenEdge Telemetry Gateway"
+product_full_name: "OpenEdge Telemetry Gateway"
+report_title: "OpenEdge Gateway Diagnostic Report"
+app_id: "sift_openedge"
+cef_vendor: "OpenEdge"
+cef_product: "EdgeAgent"
+
+log_file_patterns:
+  - "edge_agent*.log"
+  - "mqtt_uplink*.log"
+
+skip_substrings:
+  - "DUMP_SANITIZED_CONFIG:"

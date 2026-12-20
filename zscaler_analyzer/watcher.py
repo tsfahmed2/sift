@@ -29,6 +29,7 @@ import smtplib
 import ssl
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from email.message import EmailMessage
@@ -102,7 +103,12 @@ class Notifier:
 
 class SlackWebhookNotifier(Notifier):
     def __init__(self, webhook_url: str):
-        self.url = webhook_url
+        u = urllib.parse.urlparse((webhook_url or "").strip())
+        if u.scheme != "https" or not u.hostname:
+            raise ValueError("slack: webhook URL must use https://")
+        if u.hostname.lower() in ("localhost", "127.0.0.1", "::1") or u.hostname.startswith("169.254."):
+            raise ValueError("slack: webhook URL must not target loopback or link-local addresses")
+        self.url = webhook_url.strip()
 
     def send(self, n: Notification) -> None:
         emoji = {"CRIT": ":rotating_light:", "WARN": ":warning:", "INFO": ":information_source:"}.get(n.severity, "")
@@ -142,8 +148,12 @@ class EmailNotifier(Notifier):
                 s.send_message(msg)
         else:
             with smtplib.SMTP(self.host, self.port, timeout=15) as s:
-                if self.port == 587:
+                s.ehlo()
+                if self.port == 587 or s.has_extn("starttls"):
                     s.starttls(context=ssl.create_default_context())
+                    s.ehlo()
+                elif self.user and self.host.lower() not in ("localhost", "127.0.0.1", "::1"):
+                    raise RuntimeError("Refusing to send SMTP credentials over unencrypted connection without STARTTLS")
                 if self.user:
                     s.login(self.user, self.pw)
                 s.send_message(msg)
@@ -153,27 +163,11 @@ def parse_notify_spec(spec: str) -> Notifier:
     """Turn a CLI string into a Notifier.
 
     Forms:
-      slack:https://hooks.slack.com/services/...   # URL inline (avoid — ends up in shell history)
-      slack:env                                     # read URL from SIFT_SLACK_WEBHOOK env var
+      slack:https://hooks.slack.com/services/...
       email:user@host.com,other@host.com
-
-    Preferred usage for Slack to avoid leaking the webhook URL into shell
-    history and process listings:
-      export SIFT_SLACK_WEBHOOK="https://hooks.slack.com/services/..."
-      sift watch --notify slack:env
     """
     if spec.startswith("slack:"):
-        raw = spec[len("slack:"):]
-        if raw.strip().lower() == "env":
-            url = os.environ.get("SIFT_SLACK_WEBHOOK", "").strip()
-            if not url:
-                raise ValueError(
-                    "slack:env specified but SIFT_SLACK_WEBHOOK environment "
-                    "variable is not set."
-                )
-        else:
-            url = raw
-        return SlackWebhookNotifier(url)
+        return SlackWebhookNotifier(spec[len("slack:"):])
     if spec.startswith("email:"):
         recips = [r.strip() for r in spec[len("email:"):].split(",") if r.strip()]
         if not recips:
@@ -275,10 +269,19 @@ def watch_folder(
     if not os.path.isdir(folder):
         raise FileNotFoundError(f"watch folder does not exist: {folder}")
 
+    try:
+        from .product_config import analyzer_name as _cfg_analyzer_name
+        alert_tag = _cfg_analyzer_name() or "Sift"
+    except Exception:
+        alert_tag = "Sift"
+
     state = _load_state()
-    seen_paths: Set[str] = {
-        s["last_bundle"] for s in state.values() if s.get("last_bundle")
-    }
+    seen_paths: Set[str] = set()
+    for s in state.values():
+        if s.get("last_bundle"):
+            seen_paths.add(s["last_bundle"])
+        for pb in s.get("processed_bundles", []) or []:
+            seen_paths.add(pb)
     log(f"[watcher] watching {folder} (poll={poll_seconds}s, devices known={len(state)})")
 
     while True:
@@ -292,13 +295,13 @@ def watch_folder(
                 device = _device_label(bundle_path, device_regex)
                 log(f"[watcher] new bundle for {device!r}: {os.path.basename(bundle_path)}")
 
-                with tempfile.TemporaryDirectory(prefix="zsa_watch_") as work:
+                with tempfile.TemporaryDirectory(prefix="zsa_watch_", ignore_cleanup_errors=True) as work:
                     result = analyze_bundle(bundle_path, work, hours=hours, log=log)
 
                 if result.error:
                     diff_text = f"ERROR analyzing {bundle_path}: {result.error}"
                     n = Notification(
-                        title=f"[ZSA] {device} bundle failed",
+                        title=f"[{alert_tag}] {device} bundle failed",
                         body=diff_text,
                         severity="WARN",
                     )
@@ -306,7 +309,7 @@ def watch_folder(
                     prev = state.get(device, {}).get("last_finding_ids", [])
                     diff = _build_diff(prev, result, device, os.path.basename(bundle_path))
                     n = Notification(
-                        title=f"[ZSA] {device} — {len(diff.new_ids)} new, "
+                        title=f"[{alert_tag}] {device} — {len(diff.new_ids)} new, "
                               f"{len(diff.resolved_ids)} resolved",
                         body=diff.to_text(),
                         severity=diff.severity,
@@ -316,4 +319,25 @@ def watch_folder(
                     try:
                         notifier.send(n)
                     except Exception as e:
-                        l
+                        log(f"[watcher] notifier {type(notifier).__name__} failed: {e}")
+
+                prev_processed = list(state.get(device, {}).get("processed_bundles", []) or [])
+                if bundle_path not in prev_processed:
+                    prev_processed.append(bundle_path)
+                state[device] = {
+                    "last_bundle": bundle_path,
+                    "processed_bundles": prev_processed[-200:],
+                    "last_analyzed_at": datetime.datetime.now().isoformat(),
+                    "last_finding_ids": sorted(result.finding_ids) if not result.error else state.get(device, {}).get("last_finding_ids", []),
+                }
+                _save_state(state)
+                seen_paths.add(bundle_path)
+
+            if once:
+                return
+        except KeyboardInterrupt:
+            log("[watcher] interrupted, exiting")
+            return
+        except Exception as e:
+            log(f"[watcher] loop error: {e}")
+        time.sleep(poll_seconds)

@@ -144,8 +144,8 @@
   detect:
     match:
       any_of:
-      - ExitCode:\s*1060
-      - FAILED\s+1060
+      - (?:zsawdrv|ztap|Zscaler\w*|sc\s+query)[^\n]{0,80}?ExitCode:\s*1060\b
+      - (?:OpenService|QueryService|StartService|zsawdrv|ztap)[^\n]{0,60}?FAILED\s+1060\b
       - specified service does not exist as an installed service
       - OpenService FAILED 1060
       - zsawdrv.*not.*exist
@@ -153,10 +153,10 @@
       - FIREWALL_BLOCK_ERROR[^\n]*?(?:zsawdrv|zdp|WFP\s+(?:driver|filter))
       - (?:zsawdrv|zdp|WFP\s+(?:driver|filter))[^\n]*?FIREWALL_BLOCK_ERROR
       - WFP.*driver.*missing
-      - WFP.*filter.*fail
-      - zsawdrv.*fail
-      - ztap.*1060
-      - ztap.*not.*exist
+      - WFP[^\n]{0,60}?filter[^\n]{0,60}?(?:failed|failure|error)
+      - \bzsawdrv\b[^\n]{0,80}?(?:failed|failure|error|not\s+installed)
+      - \bztap\b[^\n]{0,80}?(?:error|code|FAILED)[^\n]{0,30}?\b1060\b
+      - \bztap\b[^\n]{0,80}?does\s+not\s+exist
       sources:
       - ZscalerTunnel.*\.log
       - ZscalerService.*\.log
@@ -292,13 +292,13 @@
   detect:
     match:
       any_of:
-      - npcap.*1\.\d+.*npcap.*1\.\d+
+      - npcap[^\n]{0,60}?version\s+1\.\d+[^\n]{0,80}?npcap[^\n]{0,60}?version\s+1\.\d+
       - wpcap\.dll.*conflict
-      - heap.*corrupt
-      - '0xC0000374'
+      - (?:ZSATunnel|ZSAService|ZSATray\w*|Zscaler\w*|npcap|wpcap)[^\n]{0,120}?heap[^\n]{0,40}?corrupt
+      - (?:ZSATunnel|ZSAService|ZSATray\w*|Zscaler\w*|ntdll\.dll)[^\n]{0,120}?0xC0000374\b
       - ntdll\.dll.*crash.*zscaler
-      - npcap.*multiple
-      - npcap\.inf.*oem\d+
+      - \bnpcap\b[^\n]{0,60}?multiple\s+(?:versions?|installations?|drivers?)
+      - npcap\.inf[^\n]{0,60}?oem\d+\.inf
       sources:
       - ZscalerTunnel.*\.log
       - ZscalerService.*\.log
@@ -341,14 +341,14 @@
       - Domain:\s+WORKGROUP
       - Applied Group Policy Objects.*N/A
       - Group Policy was applied from:\s+N/A
-      - domain.*join.*fail
+      - domain\s+join[^\n]{0,60}?(?:failed|failure|error)
       - Kerberos.*TGT.*fail
       - WinUserUtils\.cpp\(\d+\)
       - ZSASecurityShared\.cpp\(\d+\)
       - signature.*verification.*fail
       - SID did not match with system SID
-      - SID.*mismatch
-      - ZEP.*fail.*user
+      - \bSID\b[^\n]{0,60}?mismatch[^\n]{0,60}?(?:user|system|domain|ZSA)
+      - \bZEP\b[^\n]{0,60}?failed[^\n]{0,60}?user\s+(?:context|SID|session|lookup)
       sources:
       - ZscalerTunnel.*\.log
       - ZscalerService.*\.log
@@ -816,13 +816,13 @@
   detect:
     match:
       any_of:
-      - '0x426'
+      - (?:StartService|OpenService|ControlService|Zscaler\w*|ZSAService|ZSATunnel)[^\n]{0,80}?\b0x0*426\b
       - service has not been started
       - ERROR_SERVICE_NOT_ACTIVE
       - StartService.*FAILED
       - Service Control Manager.*Zscaler.*failed to start
-      - SCM.*7000.*Zscaler
-      - SCM.*7009.*Zscaler
+      - Service Control Manager[^\n]{0,80}?\b7000\b[^\n]{0,80}?Zscaler
+      - Service Control Manager[^\n]{0,80}?\b7009\b[^\n]{0,80}?Zscaler
       sources:
       - ZscalerTunnel.*\.log
       - ZscalerService.*\.log
@@ -978,7 +978,7 @@
     connections drop, and Windows getaddrinfo returns WSAHOST_NOT_FOUND
     (error 11001) for every hostname for ~1-3 seconds.
 
-    Triggers (in order of frequency observed in field 2026-05-20):
+    Triggers (in order of frequency observed 2026-05-20):
       1. Intel Wi-Fi 7 BE201 (driver netwtw6e, e.g. v24.20.0.4) on Win11 24H2:
          driver-side disconnect events documented in Intel Community forums
          (community.intel.com → BE201 "constant wi-fi disconnecting" thread).

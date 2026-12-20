@@ -42,12 +42,21 @@ def _find_product_yaml() -> str:
     Returns the first existing path; if none exist, returns the base-dir
     candidate (so load_product_config can print a clear error message).
     """
+    # 0. An explicit product folder (--product-dir / SIFT_PRODUCT_DIR) wins outright.
+    explicit = os.environ.get("SIFT_PRODUCT_YAML")
+    if explicit:
+        return explicit
+
     candidates = []
 
     # 1. User override — check FIRST so devs can shadow the bundled YAML
     # without rebuilding. app_id defaults to "sift" but we can't call
     # app_id() from here (circular), so probe current + legacy names.
     for app_name in ("sift", "zscaler_analyzer", "log_analyzer"):
+        if sys.platform == "win32":
+            local_app = os.environ.get("LOCALAPPDATA")
+            if local_app:
+                candidates.append(os.path.join(local_app, app_name, "product.yaml"))
         candidates.append(
             os.path.expanduser(f"~/.config/{app_name}/product.yaml")
         )
@@ -110,6 +119,8 @@ def _find_timeline_yaml(product_yaml_path: str) -> Optional[str]:
     sibling = os.path.join(os.path.dirname(product_yaml_path), "timeline.yaml")
     if os.path.isfile(sibling):
         return sibling
+    if os.environ.get("SIFT_PRODUCT_YAML"):
+        return None      # another product: never borrow this product's timeline
     # Also probe the other canonical locations (user overrides)
     candidates = [
         os.path.expanduser("~/.config/sift/timeline.yaml"),
@@ -179,6 +190,13 @@ def get_product_config() -> Dict:
     if _product_config is None:
         return load_product_config()
     return _product_config
+
+
+def reset_product_config(path: Optional[str] = None) -> Dict:
+    """Invalidate cached product config and reload (optionally from ``path``)."""
+    global _product_config
+    _product_config = None
+    return load_product_config(path)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -629,6 +647,79 @@ def connectivity_impact_degrade_ids() -> Tuple[str, ...]:
     """Finding IDs that render as degraded-service on the interactive timeline."""
     raw = get_product_config().get("connectivity_impact", {}).get("degrade") or []
     return tuple(str(x) for x in raw)
+
+
+def power_state_config() -> Dict:
+    """Return the `power_state:` block (client log names, sleep/wake
+    notification and running-line patterns, ledger schema) used by
+    power_model.py."""
+    return get_product_config().get("power_state") or {}
+
+
+def timestamp_formats() -> List[Dict[str, str]]:
+    """Return optional custom timestamp format specs from ``product.yaml``.
+
+    Each entry is a mapping with ``regex`` (containing one capture group for
+    the timestamp substring, or matching the prefix) and optional ``strptime``
+    format string (omit or set to ``"unix"`` for Unix epoch seconds).
+    """
+    raw = get_product_config().get("timestamp_formats") or []
+    out: List[Dict[str, str]] = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if isinstance(item, dict) and item.get("regex"):
+            entry = {"regex": str(item["regex"])}
+            if item.get("strptime"):
+                entry["strptime"] = str(item["strptime"])
+            if item.get("line_start_regex"):
+                entry["line_start_regex"] = str(item["line_start_regex"])
+            out.append(entry)
+    return out
+
+
+def resolve_named_product(name: str) -> Optional[str]:
+    """Resolve a named product pack (``--product NAME``) to a directory
+    containing ``product.yaml``.
+
+    Search order:
+      1. Direct directory path (if ``name`` is already a folder with ``product.yaml``)
+      2. ``~/.sift/products/<name>`` (and ``%LOCALAPPDATA%/sift/products/<name>`` on Windows)
+      3. ``<base_dir>/examples/<name>`` and ``<base_dir>/examples/<name>_product``
+      4. Installed Python entry points in group ``sift.products``
+    """
+    if not name:
+        return None
+    direct = os.path.abspath(os.path.expanduser(name))
+    if os.path.isfile(os.path.join(direct, "product.yaml")):
+        return direct
+
+    candidates: List[str] = [
+        os.path.expanduser(f"~/.sift/products/{name}"),
+        os.path.join(_get_base_dir(), "examples", name),
+        os.path.join(_get_base_dir(), "examples", f"{name}_product"),
+    ]
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            candidates.insert(0, os.path.join(local, "sift", "products", name))
+
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, "product.yaml")):
+            return os.path.abspath(cand)
+
+    try:
+        from importlib.metadata import entry_points
+        eps = entry_points(group="sift.products")
+        for ep in eps:
+            if ep.name == name:
+                target = ep.load()
+                resolved = target() if callable(target) else str(target)
+                if resolved and os.path.isfile(os.path.join(str(resolved), "product.yaml")):
+                    return os.path.abspath(str(resolved))
+    except Exception:
+        pass
+    return None
 
 
 def fine_category_icons() -> Dict[str, str]:

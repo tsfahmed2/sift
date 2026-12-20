@@ -51,8 +51,16 @@ def _get_base_dir() -> str:
     if getattr(sys, 'frozen', False):
         return getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
 
-    # ── Normal Python execution ───────────────────────────────────────────
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # ── Normal Python execution (source checkout or installed wheel) ──────
+    pkg_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.dirname(pkg_dir)
+    bundled_root = os.path.join(pkg_dir, "_bundled")
+    if (
+        not os.path.isfile(os.path.join(repo_root, "product.yaml"))
+        and os.path.isfile(os.path.join(bundled_root, "product.yaml"))
+    ):
+        return bundled_root
+    return repo_root
 
 
 def _get_bundled_detections_dir() -> str:
@@ -127,7 +135,7 @@ def _read_manifest_file_versions(manifest_path: str) -> Dict[str, str]:
     try:
         # Local import keeps yaml off the import-time critical path.
         import yaml
-        with open(manifest_path, "r") as fh:
+        with open(manifest_path, "r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
     except Exception:
         return {}
@@ -149,13 +157,21 @@ def _read_manifest_top_version(manifest_path: str) -> str:
         return "unknown"
     try:
         import yaml
-        with open(manifest_path, "r") as fh:
+        with open(manifest_path, "r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
     except Exception:
         return "unknown"
     if isinstance(data, dict) and "version" in data:
         return str(data["version"])
     return "unknown"
+
+
+def _detections_override() -> str:
+    """The folder named by SIFT_DETECTIONS_DIR (set by --product-dir and by
+    the detection preview), or '' when it is unset or missing. When set it
+    is the only source: bundled and user copies belong to another product."""
+    override = os.environ.get("SIFT_DETECTIONS_DIR")
+    return override if override and os.path.isdir(override) else ""
 
 
 def resolve_detection_file(filename: str) -> str:
@@ -171,6 +187,10 @@ def resolve_detection_file(filename: str) -> str:
     e.g. local custom detections). The manifest itself uses its own
     top-level ``version:`` key for comparison.
     """
+    override = _detections_override()
+    if override:
+        return os.path.join(override, filename)
+
     bundled_dir = _get_bundled_detections_dir()
     user_dir = _get_user_detections_dir()
 
@@ -222,8 +242,9 @@ def _warn_stale_user_override(filename: str, user_v: str, bundled_v: str) -> Non
     if filename in _warned_stale:
         return
     _warned_stale.add(filename)
+    user_path = os.path.join(_get_user_detections_dir(), filename)
     print(
-        f"NOTE: ~/.sift/detections/{filename} is older "
+        f"NOTE: {user_path} is older "
         f"(v{user_v}) than the bundled copy (v{bundled_v}); using bundled. "
         f"Move your overrides aside or re-edit if you want them to win.",
         file=sys.stderr,
@@ -237,6 +258,11 @@ def list_detection_yaml_files() -> List[str]:
     basename resolved through :func:`resolve_detection_file` so per-file
     version-gating is applied.
     """
+    override = _detections_override()
+    if override:
+        return sorted(os.path.join(override, f) for f in os.listdir(override)
+                      if f.endswith(".yaml"))
+
     bundled_dir = _get_bundled_detections_dir()
     user_dir = _get_user_detections_dir()
 

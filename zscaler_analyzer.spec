@@ -11,11 +11,13 @@ For a single-file executable, change the EXE/COLLECT blocks below.
 """
 
 import os
+from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
+repo_root = os.path.dirname(os.path.abspath(SPECPATH))
 
 # Dynamically collect all YAML + MD files from detections/
-detections_dir = os.path.join(os.path.dirname(os.path.abspath(SPECPATH)), 'detections')
+detections_dir = os.path.join(repo_root, 'detections')
 detection_files = []
 if os.path.isdir(detections_dir):
     for fname in os.listdir(detections_dir):
@@ -23,48 +25,24 @@ if os.path.isdir(detections_dir):
             src = os.path.join(detections_dir, fname)
             detection_files.append((src, 'detections'))
 
+root_yamls = [
+    (os.path.join(repo_root, fn), '.')
+    for fn in ('product.yaml', 'timeline.yaml', 'gap_exclusions.yaml')
+    if os.path.isfile(os.path.join(repo_root, fn))
+]
+
+templates_dir = os.path.join(repo_root, 'zscaler_analyzer', 'templates')
+template_data = [(templates_dir, os.path.join('zscaler_analyzer', 'templates'))] if os.path.isdir(templates_dir) else []
+
 # Entry point: the package's __main__.py
 a = Analysis(
     [os.path.join('zscaler_analyzer', '__main__.py')],
-    pathex=[],
+    pathex=[repo_root],
     binaries=[],
-    datas=detection_files + [
-        (os.path.join('zscaler_analyzer', 'templates'), os.path.join('zscaler_analyzer', 'templates')),
-    ],
+    datas=detection_files + root_yamls + template_data,
     hiddenimports=[
         'yaml', 'sqlite3', 'jinja2', 'certifi',
-        'zscaler_analyzer',
-        'zscaler_analyzer.cli',
-        'zscaler_analyzer.collectors',
-        'zscaler_analyzer.analysis',
-        'zscaler_analyzer.findings',
-        'zscaler_analyzer.reporters',
-        'zscaler_analyzer.reporters_svg',
-        'zscaler_analyzer.reporters_bypass_intel',
-        'zscaler_analyzer.reporters_trace',
-        'zscaler_analyzer.template_renderer',
-        'zscaler_analyzer.extractor_registry',
-        'zscaler_analyzer.extractors',
-        'zscaler_analyzer.extractors.vpn',
-        'zscaler_analyzer.extractors.windows',
-        'zscaler_analyzer.extractors.zia',
-        'zscaler_analyzer.extractors.pac',
-        'zscaler_analyzer.extractors.storm',
-        'zscaler_analyzer.extractors.mdm',
-        'zscaler_analyzer.extractors.network',
-        'zscaler_analyzer.timeline',
-        'zscaler_analyzer.constants',
-        'zscaler_analyzer.utils',
-        'zscaler_analyzer.loaders',
-        'zscaler_analyzer.inline_definitions',
-        'zscaler_analyzer.enterprise_config',
-        'zscaler_analyzer.paths',
-        'zscaler_analyzer.decoders',
-        'zscaler_analyzer.trace_parsers',
-        'zscaler_analyzer.deep_analysis',
-        'zscaler_analyzer.timeline_report',
-        'zscaler_analyzer.timeline_events',
-    ],
+    ] + collect_submodules('zscaler_analyzer'),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -107,7 +85,7 @@ coll = COLLECT(
 #     coll,
 #     name='ZscalerAnalyzer.app',
 #     icon=None,  # Set to 'icon.icns' if you have one
-#     bundle_identifier='com.example.zscaler-analyzer',
+#     bundle_identifier='com.example.sift',
 #     info_plist={
 #         'CFBundleShortVersionString': '1.0.0',
 #         'NSHighResolutionCapable': True,
