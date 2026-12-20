@@ -13,6 +13,7 @@ from zscaler_analyzer import (
     __version__,
     analyze_bundle,
     apply_product_dir,
+    compute_signal_quality,
     main,
     reload_product_context,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "__version__",
     "ISSUE_DEFINITIONS",
     "analyze_bundle",
+    "compute_signal_quality",
     "run_ablation",
     "format_ablation_markdown",
     "evaluate_corpus",

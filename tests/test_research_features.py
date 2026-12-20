@@ -217,3 +217,24 @@ def test_opentelemetry_otlp_spans_and_logs_ingestion(tmp_path):
     run = sift.analyze_bundle(str(bundle), product_dir=str(prod))
     assert [f["id"] for f in run["findings"]] == ["OTLP-SPAN-001"]
     assert "duration_ms=1250.00" in run["findings"][0]["sample_lines"][0]["line"]
+
+
+def test_signal_quality_readiness_validation():
+    run_ok = sift.analyze_bundle(
+        str(REPO_ROOT / "examples" / "linux_systemd_bundle"),
+        product_dir=str(REPO_ROOT / "examples" / "linux_systemd_product"),
+    )
+    sq = run_ok["signal_quality"]
+    assert sq["analyzable"] is True
+    assert sq["timestamp_parse_ratio"] >= 0.95
+    assert sq["distinct_sources"] >= 3
+    assert sq["collapsed_record_warnings"] == 0
+
+    # Unparseable / collapsed log lines fail signal-readiness check
+    bad_sq = sift.compute_signal_quality(
+        [("broken.log", "no timestamp line 1"), ("broken.log", "no timestamp line 2")],
+        ["broken.log: 50 of 52 lines carry a time of day but were merged"],
+    )
+    assert bad_sq["analyzable"] is False
+    assert bad_sq["collapsed_record_warnings"] == 1
+

@@ -154,6 +154,57 @@ from .cli import main  # noqa: E402
 __version__ = VERSION
 
 
+def compute_signal_quality(
+    all_lines,
+    collection_warnings,
+    power_dict: Optional[dict] = None,
+):
+    """Fail-fast telemetry readiness & signal-quality metrics for a collected bundle.
+
+    Quantifies whether an offline bundle carries sufficient timestamped structure
+    and uncollapsed records for temporal operators (``burst``, ``correlate``,
+    ``unresolved``) and causal ordering.
+    """
+    from .timeline import _extract_timestamp
+
+    total = len(all_lines)
+    sources = {src for src, _ in all_lines}
+    snapshot_exts = (".db", ".sqlite", ".sqlite3", ".plist", ".reg", ".ips", ".crash", ".dmp", ".mdmp")
+    text_lines = 0
+    snapshot_lines = 0
+    timestamps = []
+    for src, ln in all_lines:
+        is_snap = str(src).lower().endswith(snapshot_exts)
+        if is_snap:
+            snapshot_lines += 1
+        else:
+            text_lines += 1
+        ts = _extract_timestamp(ln)
+        if ts is not None:
+            timestamps.append(ts)
+    denom = text_lines if text_lines > 0 else total
+    ts_ratio = round(min(1.0, len(timestamps) / denom), 4) if denom else 0.0
+    span_s = round((max(timestamps) - min(timestamps)).total_seconds(), 2) if len(timestamps) >= 2 else 0.0
+    collapsed_warnings = sum(
+        1 for w in (collection_warnings or [])
+        if "merged" in str(w).lower() or "carry a time" in str(w).lower()
+    )
+    clock_status = ((power_dict or {}).get("clock") or {}).get("client_log_clock") or "n/a"
+    analyzable = bool(total > 0 and (text_lines == 0 or ts_ratio >= 0.5) and collapsed_warnings == 0)
+    return {
+        "total_lines": total,
+        "text_log_lines": text_lines,
+        "snapshot_lines": snapshot_lines,
+        "distinct_sources": len(sources),
+        "timestamped_lines": len(timestamps),
+        "timestamp_parse_ratio": ts_ratio,
+        "temporal_span_seconds": span_s,
+        "collapsed_record_warnings": collapsed_warnings,
+        "clock_status": clock_status,
+        "analyzable": analyzable,
+    }
+
+
 def analyze_bundle(
     path: str,
     *,
@@ -229,6 +280,8 @@ def analyze_bundle(
 
         stats = Statistics(collector, findings)
         root_cause_ids = {r.id for r in root_causes}
+        pm_dict = _pm.to_dict(power) if power else None
+        sig_qual = compute_signal_quality(all_lines, collector.errors, pm_dict)
         return {
             "meta": {
                 "version": VERSION,
@@ -236,6 +289,7 @@ def analyze_bundle(
                 "log_directory": getattr(collector, "source_bundle_path", None) or collector.found_log_dir,
                 "log_files": list(collector.log_files),
             },
+            "signal_quality": sig_qual,
             "stats": {
                 "total_findings": stats.total_findings,
                 "critical": stats.critical_count,
@@ -255,7 +309,7 @@ def analyze_bundle(
             ],
             "active_edges": list(correlator.active_edges),
             "edge_diagnostics": list(correlator.edge_diagnostics),
-            "power_model": _pm.to_dict(power) if power else None,
+            "power_model": pm_dict,
             "suppressed_findings": suppressed_records,
             "collection_warnings": list(collector.errors),
         }
@@ -273,6 +327,7 @@ def analyze_bundle(
 __all__ = [
     "main",
     "analyze_bundle",
+    "compute_signal_quality",
     "ISSUE_DEFINITIONS",
     "VERSION",
     "apply_product_dir",
