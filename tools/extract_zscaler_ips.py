@@ -38,6 +38,13 @@ import ipaddress
 from collections import defaultdict
 from datetime import datetime
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
+
 
 # ─── Known Zscaler infrastructure IP ranges ────────────────────────────────
 # These are the Zscaler-owned ASN ranges. IPs outside these ranges that appear

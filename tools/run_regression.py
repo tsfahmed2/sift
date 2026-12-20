@@ -32,6 +32,13 @@ import tempfile
 
 import yaml
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
+
 
 def run_case(case_path: str, keep_json: bool = False) -> bool:
     with open(case_path, encoding="utf-8") as fh:

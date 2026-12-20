@@ -2844,7 +2844,7 @@ def parse_winevent_csv(filepath: str) -> TraceAnalysis:
                     "%Y-%m-%d %H:%M:%S"):
             try:
                 if fmt is None:
-                    return datetime.datetime.fromisoformat(s)
+                    return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
                 return datetime.datetime.strptime(s, fmt)
             except (ValueError, TypeError):
                 continue

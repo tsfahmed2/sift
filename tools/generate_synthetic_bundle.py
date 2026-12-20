@@ -34,6 +34,13 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EPOCH_NAIVE = dt.datetime(1970, 1, 1)
 

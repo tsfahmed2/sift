@@ -38,6 +38,13 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 _PRODUCT_YAML = r"""analyzer_name: "Sift"

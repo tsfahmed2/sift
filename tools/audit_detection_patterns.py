@@ -25,6 +25,13 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
+
 try:
     import yaml
 except ImportError:

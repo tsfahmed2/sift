@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import sqlite3
 import tempfile
-import tomllib
 import zipfile
 from pathlib import Path
+
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    tomllib = None  # type: ignore[assignment]
 
 from zscaler_analyzer.analysis import IssueDetector
 from zscaler_analyzer.collectors import LogCollector
@@ -22,8 +27,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_version_matches_pyproject():
-    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert VERSION == data["project"]["version"]
+    raw = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    if tomllib is not None:
+        ver = tomllib.loads(raw)["project"]["version"]
+    else:
+        m = re.search(r'^version\s*=\s*"([^"]+)"', raw, re.MULTILINE)
+        assert m is not None
+        ver = m.group(1)
+    assert VERSION == ver
 
 
 def test_presence_gate_correlate_linear_no_guardrail():
