@@ -1,24 +1,39 @@
 # Sift
 
-Sift reads a folder of device logs and writes a self-contained HTML report
-of what went wrong: findings with evidence, likely root causes, and fixes.
-Detections are YAML files, so the engine can be pointed at another product
-without code changes.
+Sift reads a folder or archive (`.zip`, `.tar.gz`, `.tgz`, `.tar`) of device
+logs and writes a self-contained HTML report of what went wrong: findings with
+evidence, likely root causes, and fixes. Detections are YAML files, so the
+engine can be pointed at another product without code changes.
 
 The detections shipped here are for Zscaler Client Connector, with some
 coverage of Cisco Secure Client and of macOS and Windows system logs.
 
-## Requirements
+## Install
 
-- Python 3.10 or newer
-- Install editable/core package: `pip install -e .` (or `pip install -r requirements.txt`; PyYAML is the only required runtime dependency)
+Requires **Python 3.10 or newer** (tested on Python 3.10–3.14). `PyYAML` is the only required runtime dependency.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
+
+# Core CLI, GUI, and MCP entry points (sift, sift-gui, sift-mcp)
+pip install -e .
+
+# Or install with all optional extras (Jinja2, python-evtx, psutil, cryptography, certifi) and pytest
+pip install -e ".[all,dev]"
+```
+
+Optional extras can also be installed individually: `html` (`Jinja2`), `traces` (`python-evtx`), `diagnostics` (`psutil`), `crypto` (`cryptography`), `zia` (`certifi`), and `dev` (`pytest`).
 
 ## Run
 
 ```bash
-# analyze an exported log bundle (positional path or --analyze-dir)
-sift /path/to/bundle --output report.html
+# analyze an exported log folder or archive (.zip / .tar.gz / .tgz)
+sift /path/to/bundle.zip --output report.html
 sift analyze /path/to/bundle --redact --markdown summary.md --json-output run.json
+
+# launch the Tkinter desktop GUI (analyzer + rule editor/debugger)
+sift-gui                           # or: python3 sift_gui.py
 
 # try the included zero-PII synthetic bundles
 python3 tools/generate_synthetic_bundle.py --output-dir examples --verify
@@ -44,11 +59,40 @@ python3 -m zscaler_analyzer --help
 The window ends at the newest log line in the bundle, not at the current
 time. The exit code is 1 when a CRITICAL finding is present.
 
-Use `--analyze-dir` for a bundle someone sent you. `--log-dir` is for a
-machine's live log folder and skips files not modified in the last 24
-hours, which is every file of an older bundle.
+Use `--analyze-dir` (or pass a positional path) for a bundle someone sent you.
+`--log-dir` is for a machine's live log folder and skips files not modified in
+the last 24 hours, which is every file of an older bundle.
 
-`sift_gui.py` is a Tk front end for the same analyzer.
+## Build standalone binaries
+
+`build.sh` (macOS / Linux) and `build.bat` (Windows) compile standalone CLI or
+GUI executables using **Nuitka** (preferred if installed) or **PyInstaller**,
+bundling `detections/*.yaml`, `product.yaml`, `timeline.yaml`,
+`gap_exclusions.yaml`, and HTML templates automatically.
+
+```bash
+# Install a compiler inside your virtual environment first
+pip install pyinstaller            # or: pip install nuitka
+pip install -e ".[html]"           # build scripts bundle Jinja2 templates
+```
+
+**macOS / Linux (`./build.sh`):**
+```bash
+./build.sh                         # single-file CLI binary (./sift or ./dist/sift)
+./build.sh --gui                   # single-file GUI binary (includes --cli mode)
+./build.sh --gui --app             # macOS Sift.app bundle (Nuitka)
+./build.sh --pyinstaller --onedir  # folder distribution with editable YAMLs
+```
+
+**Windows (`build.bat`):**
+```bat
+build.bat                          REM single-file CLI executable (sift.exe / dist\sift.exe)
+build.bat --gui                    REM single-file GUI executable (sift_gui.exe)
+build.bat --pyinstaller --onedir   REM folder distribution with editable YAMLs
+```
+
+You can also invoke PyInstaller directly with the Checked-in spec files:
+`pyinstaller zscaler_analyzer.spec` (CLI) or `pyinstaller sift_gui.spec` (GUI).
 
 ## What the report tells you
 
@@ -117,11 +161,13 @@ See `detections/AUTHORING_GUIDE.md` for the detection format and run
 
 Three limits matter for a new product:
 
-- A log line starts a record only if it begins with a timestamp in one of
-  these shapes: `2026-04-27 12:44:24`, `2026-04-27T12:44:24Z`,
-  `04/27/2026 12:44:24`, `Apr 27 12:44:24`, `[Apr 27 12:44:24]`,
-  `12:44:24.123`. Other lines are joined to the line before them. A file in
-  another format collapses into a few very long lines.
+- A log line starts a record only if it begins with a recognized timestamp
+  shape (such as `2026-04-27 12:44:24`, `2026-04-27T12:44:24Z`,
+  `2026/04/27 12:44:24`, `04/27/2026 12:44:24`, `Apr 27 12:44:24`,
+  `[Apr 27 12:44:24]`, `<134>Apr 27 12:44:24`, `(P123-T456) ... 04/27/26 12:44:24`,
+  `12:44:24.123`) or a custom `timestamp_formats:` entry in `product.yaml`.
+  Other lines are joined to the line before them. A file in an unrecognized
+  format collapses into a few very long lines.
 - Records in any other shape carry no usable time, so the time window and
   the time-based operators (`burst`, `unresolved`, `within`) give wrong
   answers on them. Sift warns in the console and at the top of the report
@@ -139,14 +185,17 @@ Three limits matter for a new product:
   else before using it.
 - Zip and tar input is unpacked into a temporary folder; entries that point
   outside it (and symlinks) are skipped. Extraction enforces file-count and
-  decompressed-size caps (2 GiB / 10,000 files for ZIP bundles; 512 MiB for
-  rotated `.log.zip` and `sysdiagnose` `.tar.gz` archives).
+  decompressed-size caps (2 GiB / 10,000 files for `.zip` and `.tar*` bundles;
+  512 MiB for rotated `.log.zip`, `_log.zip`, `.log.gz`, and `sysdiagnose`
+  `.tar.gz` archives).
 
 ## Tests
 
 ```bash
 python3 -m zscaler_analyzer --validate-detections
-PYTHONPATH=. python3 -m pytest tests/ -q
+python3 tools/audit_detection_patterns.py --min 1 --quiet
+python3 experiments/run_sensor_grid.py --verify
+python3 -m pytest tests/ -q
 ```
 
 ## Known limits

@@ -1,6 +1,6 @@
 # Detection definitions
 
-*Last refreshed: 2026-05-01 — manifest v2.7, 200 detections.*
+*Last refreshed: 2026-12-20 — v3.8.1 (286 DSL detections, 482 cause-effect pairs).*
 
 This directory holds Sift's detection rules, the cause-effect
 correlation graph, and the supporting metadata files. Each detection
@@ -26,11 +26,10 @@ the per-file map and the at-a-glance schema reference.
 | `windows.yaml` | WIN-*, MDM-*, WLAN-*, NLA-*, NCSI-* | 22 | Windows, Intune MDM, WLAN, NLA/NCSI |
 | `zia.yaml` | ZIA-*, PAC-*, ZDX-*, ZCC-*, TLS-*, M365-*, PERF-*, CONN-* | 21 | ZIA proxy, PAC, ZDX, performance — includes ZIA-009/010 echo-timeout-storm pair (2026-04-29) |
 | `zpa.yaml` | ZPA-* | 11 | ZPA app segments, DNS, broker |
-| `cause_effects.yaml` | — | 286 pairs | Cause-effect correlation graph |
+| `cause_effects.yaml` | — | 482 pairs | Cause-effect correlation graph |
 
-Counts include detections through manifest v2.7. Run
-`python3 -m zscaler_analyzer --validate-detections` to print the
-authoritative current totals.
+Run `python3 -m zscaler_analyzer --validate-detections` to print the
+authoritative current totals across all detection files.
 
 ### Supporting files (not detection definitions themselves)
 
@@ -45,7 +44,7 @@ authoritative current totals.
 
 ## Schema (DSL-only)
 
-All 200 current detections use the DSL `detect:` block. The legacy
+All 286 detections use the DSL `detect:` block. The legacy
 top-level `patterns:` field is no longer accepted — the validator
 rejects detections without `detect:`.
 
@@ -73,9 +72,9 @@ Minimum viable detection:
     - 'VERIFY: how to confirm the fix worked.'
 ```
 
-Full field reference and the worked example for ZIA-009 are in
-`AUTHORING_GUIDE.md`. The four DSL operators (`match`, `burst`,
-`correlate`, `unresolved`) are documented in `../DSL_DESIGN.md`.
+Full field reference, the four DSL operators (`match`, `burst`,
+`correlate`, `unresolved`), and worked examples are in
+`AUTHORING_GUIDE.md` and `dsl_examples.yaml`.
 
 ## Severity guidelines
 

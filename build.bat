@@ -66,6 +66,11 @@ if "%PYTHON%"=="" (
     exit /b 1
 )
 for /f "tokens=*" %%v in ('%PYTHON% -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"') do set PY_VERSION=%%v
+%PYTHON% -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+if errorlevel 1 (
+    echo [x] Python 3.10+ is required ^(found %PY_VERSION%^).
+    exit /b 1
+)
 echo [+] Python %PY_VERSION% (%PYTHON%)
 
 REM -- Check PyYAML ------------------------------------------------------------

@@ -4,14 +4,14 @@ Thank you for your interest in contributing to **Sift**. Sift is designed as a p
 
 ## Development Setup
 
-Sift requires **Python 3.10 or newer** (tested across Python 3.10–3.13).
+Sift requires **Python 3.10 or newer** (tested across Python 3.10–3.14).
 
 ```bash
 git clone https://github.com/tsfahmed2/sift.git
 cd sift
 python3 -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-pip install -e ".[dev,html]"
+source .venv/bin/activate  # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[all,dev]"
 ```
 
 Run an end-to-end check using the bundled synthetic fixtures (or regenerate them via `tools/generate_synthetic_bundle.py`):
@@ -37,7 +37,7 @@ Read `detections/AUTHORING_GUIDE.md` before writing a new rule. All detections m
 
 - **Use the typed `detect:` DSL:** Every rule uses `match`, `burst`, `correlate`, or `unresolved` (plus optional `enrich:` blocks).
 - **Keep rules enterprise-independent:** Do not hardcode organization domains, internal IP ranges, or site-specific hostnames. Public cloud suffixes and standard protocol tokens are fine.
-- **Avoid matching healthy state:** Do not match configuration dumps, neutral progress messages, or negative-phrasing debug lines in `detect.match`. Move contextual counters into `enrich.aggregate` or `enrich.counters`, and wire upstream/downstream relationships into `detections/cause_effects.yaml` without introducing cycles.
+- **Avoid matching healthy state:** Do not match configuration dumps, neutral progress messages, or negative-phrasing debug lines in `detect.match`. Move contextual counters into `enrich.aggregate` or `enrich.counters`, and wire upstream/downstream relationships into `detections/cause_effects.yaml`.
 
 ### 2. Retargeting Sift to Another Product (`--product-dir`)
 
@@ -55,17 +55,21 @@ New binary or OS trace parsers belong in `zscaler_analyzer/trace_parsers.py` or 
 
 ## Mandatory Quality Gates
 
-Run all three verification checks locally before opening a pull request:
+Run all verification checks locally before opening a pull request:
 
 ```bash
-# 1. DSL schema compiler & acyclic cause-effect graph check
+# 1. DSL schema compiler & cause-effect reference check
 python3 -m zscaler_analyzer --validate-detections
 
-# 2. Static anti-false-positive pattern linter
-python3 tools/audit_detection_patterns.py --min 1
+# 2. Static anti-false-positive & ReDoS pattern linter
+python3 tools/audit_detection_patterns.py --min 1 --quiet
 
-# 3. Automated test suite
-PYTHONPATH=. python3 -m pytest tests/ --basetemp=/tmp/pytest-tp -v
+# 3. Synthetic benchmarks & end-to-end bundle verification
+python3 experiments/run_sensor_grid.py --verify
+python3 tools/generate_synthetic_bundle.py --output-dir examples --verify
+
+# 4. Automated test suite
+python3 -m pytest tests/ -v
 ```
 
 New detections are expected to introduce zero new `CRITICAL`/`HIGH` warnings in `tools/audit_detection_patterns.py` and include at least one positive and one healthy-state negative test case.

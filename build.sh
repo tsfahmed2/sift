@@ -87,6 +87,7 @@ done
 [ -z "$PYTHON" ] && fail "Python not found. Install Python 3.10+ first."
 
 PY_VERSION=$("$PYTHON" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+"$PYTHON" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" || fail "Python 3.10+ is required (found $PY_VERSION)."
 info "Python $PY_VERSION ($PYTHON)"
 
 # ── Check PyYAML ──────────────────────────────────────────────────────────────

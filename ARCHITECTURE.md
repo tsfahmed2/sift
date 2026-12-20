@@ -1,6 +1,6 @@
 # Sift — Architecture
 
-*Last refreshed: 2026-05-01 — reflects build5 / manifest v2.7.*
+*Last refreshed: 2026-12-20 — Sift v3.8.1 (286 DSL detections, 482 cause-effect pairs).*
 
 Sift is a log-bundle diagnostics engine. You hand it a folder of
 device logs and trace artifacts; it produces a single self-contained
