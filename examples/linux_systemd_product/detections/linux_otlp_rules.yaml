@@ -1,0 +1,178 @@
+- id: LNX-DNS-001
+  name: systemd-resolved Upstream DNS SERVFAIL
+  severity: HIGH
+  category: DNS
+  description: Local stub resolver received SERVFAIL or timed out reaching upstream resolvers.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    unresolved:
+      condition:
+        match:
+          any_of:
+            - 'systemd-resolved.*Server returned error NXDOMAIN|systemd-resolved.*SERVFAIL'
+            - 'systemd-resolved.*Transaction .* timed out'
+          sources:
+            - 'systemd_journal.*\.log'
+      resolved_by:
+        match:
+          pattern: 'systemd-resolved.*Server returned OK'
+          sources:
+            - 'systemd_journal.*\.log'
+  fixes:
+    - Verify DHCP-supplied resolver reachability and /run/systemd/resolve/resolv.conf.
+
+- id: LNX-NET-002
+  name: NetworkManager DHCPv4 Lease Renewal Failure
+  severity: HIGH
+  category: Network
+  description: Primary interface lost its DHCPv4 lease and transitioned to failed state.
+  log_sources:
+    - 'NetworkManager.*\.log'
+  detect:
+    match:
+      any_of:
+        - "state change: activated -> failed \\(reason 'dhcp-error'\\)"
+        - "dhcp4 \\([^)]+\\): activation: beginning transaction \\(timeout in 45 seconds\\).*timed out"
+      sources:
+        - 'NetworkManager.*\.log'
+  fixes:
+    - Inspect DHCP relay reachability and VLAN trunking on the upstream switch.
+
+- id: LNX-MTU-003
+  name: Tunnel Path-MTU Blackhole (Fragmentation Needed)
+  severity: MEDIUM
+  category: Network
+  description: Oversized frames dropped on encapsulated link due to blocked ICMP Packet-Too-Big.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    match:
+      pattern: 'kernel: .*ICMPv6? Packet Too Big|fragmentation needed and DF set'
+      sources:
+        - 'systemd_journal.*\.log'
+  fixes:
+    - Clamp TCP MSS or lower tunnel interface MTU to 1380.
+
+- id: LNX-TLS-004
+  name: OpenTelemetry Upstream mTLS Certificate Expired
+  severity: HIGH
+  category: Authentication
+  description: Outbound mTLS handshake rejected an expired X.509 peer certificate.
+  log_sources:
+    - '.*\.otlp\.jsonl'
+  detect:
+    match:
+      pattern: '\[OTLP\] ERROR .*x509: certificate has expired'
+      sources:
+        - '.*\.otlp\.jsonl'
+  fixes:
+    - Rotate the workload mTLS certificate bundle via cert-manager or SPIRE.
+
+- id: LNX-RPC-005
+  name: OpenTelemetry gRPC Deadline Exceeded Burst
+  severity: HIGH
+  category: Connectivity
+  description: Four or more gRPC DEADLINE_EXCEEDED errors occurred within 60 seconds.
+  log_sources:
+    - '.*\.otlp\.jsonl'
+  detect:
+    burst:
+      match:
+        pattern: '\[OTLP\] ERROR .*rpc_status=DEADLINE_EXCEEDED'
+        sources:
+          - '.*\.otlp\.jsonl'
+      threshold: 4
+      window: 60s
+  enrich:
+    counters:
+      deadline_exceeded: 'rpc_status=DEADLINE_EXCEEDED'
+  fixes:
+    - Check upstream DNS resolution and network link stability before raising RPC deadlines.
+
+- id: LNX-POOL-006
+  name: Connection Pool Exhausted / Circuit Breaker Open
+  severity: CRITICAL
+  category: System
+  description: Outbound RPC client tripped its circuit breaker after exhausting worker sockets.
+  log_sources:
+    - '.*\.otlp\.jsonl'
+  detect:
+    match:
+      pattern: '\[OTLP\] ERROR .*circuit_breaker=OPEN'
+      sources:
+        - '.*\.otlp\.jsonl'
+  fixes:
+    - Restore upstream network/DNS health so half-open probes can close the circuit breaker.
+
+- id: LNX-SSH-007
+  name: OpenSSH GSSAPI / KDC Lookup Failure Burst
+  severity: MEDIUM
+  category: Authentication
+  description: Repeated sshd Kerberos KDC resolution failures within two minutes.
+  log_sources:
+    - 'sshd.*\.log'
+  detect:
+    burst:
+      match:
+        pattern: 'sshd\[\d+\]: pam_krb5.*Cannot resolve network address for KDC'
+        sources:
+          - 'sshd.*\.log'
+      threshold: 3
+      window: 120s
+  fixes:
+    - Restore DNS resolution for _kerberos._udp SRV records.
+
+- id: LNX-SYS-008
+  name: systemd Service Watchdog Restart Storm
+  severity: HIGH
+  category: System
+  description: Service missed its sd_notify watchdog deadline and hit systemd start-limit throttling.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    correlate:
+      left:
+        match:
+          pattern: 'systemd\[1\]: [A-Za-z0-9_.-]+\.service: Watchdog timeout'
+          sources:
+            - 'systemd_journal.*\.log'
+      right:
+        match:
+          pattern: 'systemd\[1\]: [A-Za-z0-9_.-]+\.service: Start request repeated too quickly'
+          sources:
+            - 'systemd_journal.*\.log'
+      within: 120s
+      threshold: 1
+  fixes:
+    - Resolve upstream connection-pool stalls blocking the event loop before restarting the unit.
+
+- id: LNX-SLP-009
+  name: RTC Dark-Wake NTP Synchronization Failure
+  severity: HIGH
+  category: System
+  description: chronyd logged transient unreachable NTP peers during brief unattended RTC wakeups.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    match:
+      pattern: 'chronyd\[\d+\]: No suitable source for synchronisation'
+      sources:
+        - 'systemd_journal.*\.log'
+  fixes:
+    - Benign if confined to unattended S3 suspend / RTC dark-wake intervals.
+
+- id: LNX-SLP-010
+  name: Suspended Carrier Loss During S3 Sleep
+  severity: LOW
+  category: Network
+  description: NIC link carrier dropped while the node was entering or waking from S3 sleep.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    match:
+      pattern: 'systemd-networkd.*carrier-lost during suspend'
+      sources:
+        - 'systemd_journal.*\.log'
+  fixes:
+    - Expected hardware PHY power-down behavior during S3 suspend.

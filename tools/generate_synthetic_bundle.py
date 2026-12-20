@@ -265,6 +265,367 @@ skip_substrings:
     return prod_dir, bundle_dir
 
 
+def build_linux_systemd_otlp_fixture(out_root: Path) -> Tuple[Path, Path, Path]:
+    """Generate a vendor-neutral 10-rule Linux systemd + NetworkManager + OpenTelemetry
+    product pack, an incident bundle exercising cross-clock UTC/local alignment +
+    S3 sleep/RTC dark-wake isolation + OTLP gRPC cascade, and a healthy baseline bundle."""
+    prod_dir = out_root / "linux_systemd_product"
+    det_dir = prod_dir / "detections"
+    bundle_dir = out_root / "linux_systemd_bundle"
+    healthy_dir = out_root / "linux_healthy_bundle"
+    det_dir.mkdir(parents=True, exist_ok=True)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    healthy_dir.mkdir(parents=True, exist_ok=True)
+
+    product_yaml = r"""analyzer_name: "Sift"
+product_name: "Linux & OTLP Service Node"
+product_full_name: "Linux systemd, NetworkManager & OpenTelemetry Service Node"
+report_title: "Linux & OpenTelemetry Node Diagnostic Report"
+report_filename_prefix: "linux_otlp_report"
+
+log_file_patterns:
+  - "systemd_journal*.log"
+  - "NetworkManager*.log"
+  - "sshd*.log"
+  - "*.otlp.jsonl"
+  - "power_ledger.db"
+
+skip_substrings:
+  - "STATIC_UNIT_CONFIG_DUMP"
+
+power_state:
+  client_logs: "^systemd_journal"
+  sleep_patterns:
+    - "systemd-sleep: Entering sleep state 'suspend'"
+  wake_patterns:
+    - "systemd-sleep: System returned from sleep state"
+  running_patterns:
+    - "logind: Operation 'sleep' finished"
+  ledger:
+    file: "power_ledger.db"
+    table: "POWER_EVENTS"
+    time_column: "EVENT_MS"
+    name_column: "EVENT_KIND"
+    suspend_event: "acpi_s3_enter"
+    resume_event: "acpi_s3_exit"
+"""
+    (prod_dir / "product.yaml").write_text(product_yaml, encoding="utf-8")
+
+    rules_yaml = r"""- id: LNX-DNS-001
+  name: systemd-resolved Upstream DNS SERVFAIL
+  severity: HIGH
+  category: DNS
+  description: Local stub resolver received SERVFAIL or timed out reaching upstream resolvers.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    unresolved:
+      condition:
+        match:
+          any_of:
+            - 'systemd-resolved.*Server returned error NXDOMAIN|systemd-resolved.*SERVFAIL'
+            - 'systemd-resolved.*Transaction .* timed out'
+          sources:
+            - 'systemd_journal.*\.log'
+      resolved_by:
+        match:
+          pattern: 'systemd-resolved.*Server returned OK'
+          sources:
+            - 'systemd_journal.*\.log'
+  fixes:
+    - Verify DHCP-supplied resolver reachability and /run/systemd/resolve/resolv.conf.
+
+- id: LNX-NET-002
+  name: NetworkManager DHCPv4 Lease Renewal Failure
+  severity: HIGH
+  category: Network
+  description: Primary interface lost its DHCPv4 lease and transitioned to failed state.
+  log_sources:
+    - 'NetworkManager.*\.log'
+  detect:
+    match:
+      any_of:
+        - "state change: activated -> failed \\(reason 'dhcp-error'\\)"
+        - "dhcp4 \\([^)]+\\): activation: beginning transaction \\(timeout in 45 seconds\\).*timed out"
+      sources:
+        - 'NetworkManager.*\.log'
+  fixes:
+    - Inspect DHCP relay reachability and VLAN trunking on the upstream switch.
+
+- id: LNX-MTU-003
+  name: Tunnel Path-MTU Blackhole (Fragmentation Needed)
+  severity: MEDIUM
+  category: Network
+  description: Oversized frames dropped on encapsulated link due to blocked ICMP Packet-Too-Big.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    match:
+      pattern: 'kernel: .*ICMPv6? Packet Too Big|fragmentation needed and DF set'
+      sources:
+        - 'systemd_journal.*\.log'
+  fixes:
+    - Clamp TCP MSS or lower tunnel interface MTU to 1380.
+
+- id: LNX-TLS-004
+  name: OpenTelemetry Upstream mTLS Certificate Expired
+  severity: HIGH
+  category: Authentication
+  description: Outbound mTLS handshake rejected an expired X.509 peer certificate.
+  log_sources:
+    - '.*\.otlp\.jsonl'
+  detect:
+    match:
+      pattern: '\[OTLP\] ERROR .*x509: certificate has expired'
+      sources:
+        - '.*\.otlp\.jsonl'
+  fixes:
+    - Rotate the workload mTLS certificate bundle via cert-manager or SPIRE.
+
+- id: LNX-RPC-005
+  name: OpenTelemetry gRPC Deadline Exceeded Burst
+  severity: HIGH
+  category: Connectivity
+  description: Four or more gRPC DEADLINE_EXCEEDED errors occurred within 60 seconds.
+  log_sources:
+    - '.*\.otlp\.jsonl'
+  detect:
+    burst:
+      match:
+        pattern: '\[OTLP\] ERROR .*rpc_status=DEADLINE_EXCEEDED'
+        sources:
+          - '.*\.otlp\.jsonl'
+      threshold: 4
+      window: 60s
+  enrich:
+    counters:
+      deadline_exceeded: 'rpc_status=DEADLINE_EXCEEDED'
+  fixes:
+    - Check upstream DNS resolution and network link stability before raising RPC deadlines.
+
+- id: LNX-POOL-006
+  name: Connection Pool Exhausted / Circuit Breaker Open
+  severity: CRITICAL
+  category: System
+  description: Outbound RPC client tripped its circuit breaker after exhausting worker sockets.
+  log_sources:
+    - '.*\.otlp\.jsonl'
+  detect:
+    match:
+      pattern: '\[OTLP\] ERROR .*circuit_breaker=OPEN'
+      sources:
+        - '.*\.otlp\.jsonl'
+  fixes:
+    - Restore upstream network/DNS health so half-open probes can close the circuit breaker.
+
+- id: LNX-SSH-007
+  name: OpenSSH GSSAPI / KDC Lookup Failure Burst
+  severity: MEDIUM
+  category: Authentication
+  description: Repeated sshd Kerberos KDC resolution failures within two minutes.
+  log_sources:
+    - 'sshd.*\.log'
+  detect:
+    burst:
+      match:
+        pattern: 'sshd\[\d+\]: pam_krb5.*Cannot resolve network address for KDC'
+        sources:
+          - 'sshd.*\.log'
+      threshold: 3
+      window: 120s
+  fixes:
+    - Restore DNS resolution for _kerberos._udp SRV records.
+
+- id: LNX-SYS-008
+  name: systemd Service Watchdog Restart Storm
+  severity: HIGH
+  category: System
+  description: Service missed its sd_notify watchdog deadline and hit systemd start-limit throttling.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    correlate:
+      left:
+        match:
+          pattern: 'systemd\[1\]: [A-Za-z0-9_.-]+\.service: Watchdog timeout'
+          sources:
+            - 'systemd_journal.*\.log'
+      right:
+        match:
+          pattern: 'systemd\[1\]: [A-Za-z0-9_.-]+\.service: Start request repeated too quickly'
+          sources:
+            - 'systemd_journal.*\.log'
+      within: 120s
+      threshold: 1
+  fixes:
+    - Resolve upstream connection-pool stalls blocking the event loop before restarting the unit.
+
+- id: LNX-SLP-009
+  name: RTC Dark-Wake NTP Synchronization Failure
+  severity: HIGH
+  category: System
+  description: chronyd logged transient unreachable NTP peers during brief unattended RTC wakeups.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    match:
+      pattern: 'chronyd\[\d+\]: No suitable source for synchronisation'
+      sources:
+        - 'systemd_journal.*\.log'
+  fixes:
+    - Benign if confined to unattended S3 suspend / RTC dark-wake intervals.
+
+- id: LNX-SLP-010
+  name: Suspended Carrier Loss During S3 Sleep
+  severity: LOW
+  category: Network
+  description: NIC link carrier dropped while the node was entering or waking from S3 sleep.
+  log_sources:
+    - 'systemd_journal.*\.log'
+  detect:
+    match:
+      pattern: 'systemd-networkd.*carrier-lost during suspend'
+      sources:
+        - 'systemd_journal.*\.log'
+  fixes:
+    - Expected hardware PHY power-down behavior during S3 suspend.
+"""
+    (det_dir / "linux_otlp_rules.yaml").write_text(rules_yaml, encoding="utf-8")
+
+    ce_yaml = """- [LNX-NET-002, LNX-DNS-001]
+- [LNX-DNS-001, LNX-RPC-005]
+- [LNX-DNS-001, LNX-SSH-007]
+- [LNX-TLS-004, LNX-RPC-005]
+- [LNX-MTU-003, LNX-RPC-005]
+- [LNX-RPC-005, LNX-POOL-006]
+- [LNX-POOL-006, LNX-SYS-008]
+- [LNX-SLP-009, LNX-SLP-010]
+- [LNX-SLP-009, LNX-RPC-005]
+"""
+    (det_dir / "cause_effects.yaml").write_text(ce_yaml, encoding="utf-8")
+
+    # Build SQLite power_ledger.db + UTC journal (mislabeled +0200) + local (+0200) NetworkManager + OTLP JSONL
+    def _ms(ts: dt.datetime) -> int:
+        return int((ts - EPOCH_NAIVE).total_seconds() * 1000)
+
+    def _j_utc(ts: dt.datetime, msg: str) -> str:
+        return f"{ts:%Y-%m-%d %H:%M:%S}.000000(+0200) {msg}"
+
+    db_path = bundle_dir / "power_ledger.db"
+    if db_path.exists():
+        db_path.unlink()
+    ledger_rows: List[Tuple[int, str]] = []
+    j_lines: List[str] = [
+        _j_utc(dt.datetime(2026, 6, 10, 1, 0, 0), "systemd[1]: Started Telemetry Node."),
+    ]
+
+    # Overnight suspend 01:10 -> 07:10 UTC with 6 brief RTC dark-wake pulses
+    s_start = dt.datetime(2026, 6, 10, 1, 10, 0)
+    s_end = dt.datetime(2026, 6, 10, 7, 10, 0)
+    j_lines.append(_j_utc(s_start, "systemd-sleep: Entering sleep state 'suspend'"))
+    ledger_rows.append((_ms(s_start), "acpi_s3_enter"))
+    for k in range(6):
+        wt = s_start + dt.timedelta(minutes=45 * (k + 1))
+        j_lines.append(_j_utc(wt, "chronyd[612]: No suitable source for synchronisation"))
+        j_lines.append(_j_utc(wt + dt.timedelta(seconds=2), "systemd-networkd[490]: eth0: carrier-lost during suspend"))
+    j_lines.append(_j_utc(s_end, "systemd-sleep: System returned from sleep state"))
+    j_lines.append(_j_utc(s_end + dt.timedelta(seconds=2), "logind: Operation 'sleep' finished"))
+    ledger_rows.append((_ms(s_end), "acpi_s3_exit"))
+
+    # Two short calibration suspends so UTC vs local (+0200) separation is 6 vs 0
+    for ch in (9, 10):
+        cs = dt.datetime(2026, 6, 10, ch, 0, 0)
+        ce = cs + dt.timedelta(minutes=15)
+        j_lines.append(_j_utc(cs, "systemd-sleep: Entering sleep state 'suspend'"))
+        ledger_rows.append((_ms(cs), "acpi_s3_enter"))
+        j_lines.append(_j_utc(ce, "systemd-sleep: System returned from sleep state"))
+        j_lines.append(_j_utc(ce + dt.timedelta(seconds=2), "logind: Operation 'sleep' finished"))
+        ledger_rows.append((_ms(ce), "acpi_s3_exit"))
+
+    # Active daytime incident at 12:10 UTC (= 14:10 local +0200!):
+    # NetworkManager writes device-local 14:10:00 (which is 12:10:00 UTC, 15s BEFORE DNS SERVFAIL!)
+    # Without clock calibration, 14:10 looks 2 hours AFTER 12:10:15, inverting LNX-NET-002 -> LNX-DNS-001!
+    nm_lines = [
+        "2026-06-10 14:09:50 NetworkManager[510]: <info>  dhcp4 (eth0): renewal requested",
+        "2026-06-10 14:10:00 NetworkManager[510]: <warn>  device (eth0): state change: activated -> failed (reason 'dhcp-error')",
+    ]
+    j_lines.append(_j_utc(dt.datetime(2026, 6, 10, 12, 10, 15), "systemd-resolved[488]: Upstream DNS query SERVFAIL for api.internal"))
+    j_lines.append(_j_utc(dt.datetime(2026, 6, 10, 12, 10, 50), "systemd[1]: rpc-gateway.service: Watchdog timeout (limit 30s)!"))
+    j_lines.append(_j_utc(dt.datetime(2026, 6, 10, 12, 11, 5), "systemd[1]: rpc-gateway.service: Start request repeated too quickly."))
+
+    # Canonical OTLP JSONL logs at 12:10:20..12:10:40 UTC (nanosecond epochs)
+    otlp_records = []
+    base_rpc = dt.datetime(2026, 6, 10, 12, 10, 20)
+    for i in range(4):
+        ns = int((base_rpc + dt.timedelta(seconds=i * 4) - EPOCH_NAIVE).total_seconds() * 1_000_000_000)
+        otlp_records.append(json.dumps({
+            "resourceLogs": [{
+                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "rpc-gateway"}}]},
+                "scopeLogs": [{
+                    "logRecords": [{
+                        "timeUnixNano": str(ns),
+                        "severityText": "ERROR",
+                        "body": {"stringValue": "upstream call failed"},
+                        "attributes": [
+                            {"key": "rpc_status", "value": {"stringValue": "DEADLINE_EXCEEDED"}},
+                            {"key": "attempt", "value": {"intValue": i + 1}},
+                        ],
+                    }]
+                }],
+            }]
+        }))
+    ns_cb = int((base_rpc + dt.timedelta(seconds=22) - EPOCH_NAIVE).total_seconds() * 1_000_000_000)
+    otlp_records.append(json.dumps({
+        "resourceLogs": [{
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "rpc-gateway"}}]},
+            "scopeLogs": [{
+                "logRecords": [{
+                    "timeUnixNano": str(ns_cb),
+                    "severityText": "ERROR",
+                    "body": {"stringValue": "outbound worker sockets saturated"},
+                    "attributes": [{"key": "circuit_breaker", "value": {"stringValue": "OPEN"}}],
+                }]
+            }],
+        }]
+    }))
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("CREATE TABLE POWER_EVENTS (EVENT_MS INTEGER, EVENT_KIND TEXT)")
+        conn.executemany("INSERT INTO POWER_EVENTS VALUES (?, ?)", ledger_rows)
+        conn.commit()
+    finally:
+        conn.close()
+
+    (bundle_dir / "systemd_journal.log").write_text("\n".join(j_lines) + "\n", encoding="utf-8")
+    (bundle_dir / "NetworkManager.log").write_text("\n".join(nm_lines) + "\n", encoding="utf-8")
+    (bundle_dir / "rpc_gateway.otlp.jsonl").write_text("\n".join(otlp_records) + "\n", encoding="utf-8")
+
+    # Healthy baseline bundle (zero faults; includes STATIC_UNIT_CONFIG_DUMP noise line)
+    (healthy_dir / "systemd_journal.log").write_text(
+        "2026-06-10 12:00:00.000000(+0200) systemd[1]: Health check complete.\n"
+        "2026-06-10 12:00:05.000000(+0200) STATIC_UNIT_CONFIG_DUMP: chronyd[1]: No suitable source for synchronisation\n",
+        encoding="utf-8",
+    )
+    (healthy_dir / "NetworkManager.log").write_text(
+        "2026-06-10 14:00:00 NetworkManager[510]: <info>  device (eth0): lease renewed\n",
+        encoding="utf-8",
+    )
+    ns_ok = int((dt.datetime(2026, 6, 10, 12, 0, 10) - EPOCH_NAIVE).total_seconds() * 1_000_000_000)
+    (healthy_dir / "rpc_gateway.otlp.jsonl").write_text(
+        json.dumps({
+            "Timestamp": ns_ok,
+            "SeverityText": "INFO",
+            "Resource": {"service.name": "rpc-gateway"},
+            "Body": "healthcheck ok",
+            "Attributes": {"rpc_status": "OK"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    return prod_dir, bundle_dir, healthy_dir
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate synthetic Sift demo bundles")
     parser.add_argument("--output-dir", default="examples", help="Target directory for synthetic fixtures")
@@ -276,10 +637,14 @@ def main() -> int:
 
     sase_bundle = build_sase_darkwake_bundle(out_root, product_cfg)
     iot_prod, iot_bundle = build_iot_gateway_fixture(out_root)
+    lnx_prod, lnx_bundle, lnx_healthy = build_linux_systemd_otlp_fixture(out_root)
 
     print(f"[+] Wrote SASE Dark-Wake bundle : {sase_bundle}")
     print(f"[+] Wrote custom product schema : {iot_prod}")
     print(f"[+] Wrote custom product bundle : {iot_bundle}")
+    print(f"[+] Wrote Linux/OTLP product    : {lnx_prod}")
+    print(f"[+] Wrote Linux/OTLP bundle     : {lnx_bundle}")
+    print(f"[+] Wrote Linux healthy bundle  : {lnx_healthy}")
 
     if args.verify:
         env = copy.deepcopy(os.environ)
@@ -349,7 +714,34 @@ def main() -> int:
             assert iot_findings["EDGE-003"]["is_secondary"] is True
             assert iot_findings["EDGE-003"]["hit_count"] == 2, "Config dump skip_substrings should exclude fake hit"
 
-            print("[+] Verification passed: clock=utc, sleep_time=[MAC-057, MAC-064, MAC-065], active=[ZIA-010->ZIA-009], custom product=[EDGE-001->EDGE-002->EDGE-003].")
+            lnx_json = tmp_p / "lnx.json"
+            subprocess.run(
+                [sys.executable, "-B", "-m", "zscaler_analyzer", "--product-dir", str(lnx_prod), "--validate-detections"],
+                env=env,
+                check=True,
+            )
+            proc_lnx = subprocess.run(
+                [
+                    sys.executable, "-B", "-m", "zscaler_analyzer",
+                    "--product-dir", str(lnx_prod),
+                    "--analyze-dir", str(lnx_bundle),
+                    "--output", str(tmp_p / "lnx.html"),
+                    "--json-output", str(lnx_json),
+                ],
+                env=env,
+            )
+            if proc_lnx.returncode not in (0, 1):
+                raise subprocess.CalledProcessError(proc_lnx.returncode, proc_lnx.args)
+            lnx_data = json.loads(lnx_json.read_text(encoding="utf-8"))
+            lnx_findings = {f["id"]: f for f in lnx_data.get("findings", [])}
+            assert ((lnx_data.get("power_model") or {}).get("clock") or {}).get("client_log_clock") == "utc"
+            assert lnx_findings["LNX-NET-002"]["is_root_cause"] is True
+            for sec_id in ("LNX-DNS-001", "LNX-RPC-005", "LNX-POOL-006", "LNX-SYS-008"):
+                assert lnx_findings[sec_id]["is_secondary"] is True
+            for slp_id in ("LNX-SLP-009", "LNX-SLP-010"):
+                assert lnx_findings[slp_id]["sleep_time"] is True
+
+            print("[+] Verification passed: clock=utc, sleep_time=[MAC-057, MAC-064, MAC-065], active=[ZIA-010->ZIA-009], custom product=[EDGE-001->EDGE-002->EDGE-003], linux_otlp=[LNX-NET-002->LNX-DNS-001->LNX-RPC-005->LNX-POOL-006->LNX-SYS-008].")
 
     return 0
 

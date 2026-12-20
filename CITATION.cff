@@ -5,6 +5,7 @@ type: software
 authors:
   - given-names: Tausif Ahmed
     family-names: Khan
+    orcid: "https://orcid.org/0009-0007-9554-8739"
 repository-code: "https://github.com/tsfahmed2/sift"
 url: "https://github.com/tsfahmed2/sift"
 license: MIT

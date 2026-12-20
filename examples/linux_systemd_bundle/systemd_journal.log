@@ -1,0 +1,25 @@
+2026-06-10 01:00:00.000000(+0200) systemd[1]: Started Telemetry Node.
+2026-06-10 01:10:00.000000(+0200) systemd-sleep: Entering sleep state 'suspend'
+2026-06-10 01:55:00.000000(+0200) chronyd[612]: No suitable source for synchronisation
+2026-06-10 01:55:02.000000(+0200) systemd-networkd[490]: eth0: carrier-lost during suspend
+2026-06-10 02:40:00.000000(+0200) chronyd[612]: No suitable source for synchronisation
+2026-06-10 02:40:02.000000(+0200) systemd-networkd[490]: eth0: carrier-lost during suspend
+2026-06-10 03:25:00.000000(+0200) chronyd[612]: No suitable source for synchronisation
+2026-06-10 03:25:02.000000(+0200) systemd-networkd[490]: eth0: carrier-lost during suspend
+2026-06-10 04:10:00.000000(+0200) chronyd[612]: No suitable source for synchronisation
+2026-06-10 04:10:02.000000(+0200) systemd-networkd[490]: eth0: carrier-lost during suspend
+2026-06-10 04:55:00.000000(+0200) chronyd[612]: No suitable source for synchronisation
+2026-06-10 04:55:02.000000(+0200) systemd-networkd[490]: eth0: carrier-lost during suspend
+2026-06-10 05:40:00.000000(+0200) chronyd[612]: No suitable source for synchronisation
+2026-06-10 05:40:02.000000(+0200) systemd-networkd[490]: eth0: carrier-lost during suspend
+2026-06-10 07:10:00.000000(+0200) systemd-sleep: System returned from sleep state
+2026-06-10 07:10:02.000000(+0200) logind: Operation 'sleep' finished
+2026-06-10 09:00:00.000000(+0200) systemd-sleep: Entering sleep state 'suspend'
+2026-06-10 09:15:00.000000(+0200) systemd-sleep: System returned from sleep state
+2026-06-10 09:15:02.000000(+0200) logind: Operation 'sleep' finished
+2026-06-10 10:00:00.000000(+0200) systemd-sleep: Entering sleep state 'suspend'
+2026-06-10 10:15:00.000000(+0200) systemd-sleep: System returned from sleep state
+2026-06-10 10:15:02.000000(+0200) logind: Operation 'sleep' finished
+2026-06-10 12:10:15.000000(+0200) systemd-resolved[488]: Upstream DNS query SERVFAIL for api.internal
+2026-06-10 12:10:50.000000(+0200) systemd[1]: rpc-gateway.service: Watchdog timeout (limit 30s)!
+2026-06-10 12:11:05.000000(+0200) systemd[1]: rpc-gateway.service: Start request repeated too quickly.

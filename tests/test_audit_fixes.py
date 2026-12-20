@@ -592,3 +592,22 @@ def test_nested_zscaler_archive_underscore_log_zip_and_tar_gz(tmp_path):
     finally:
         srv.cleanup()
 
+
+def test_programmatic_analyze_bundle_api():
+    from zscaler_analyzer import ISSUE_DEFINITIONS, analyze_bundle
+
+    repo_root = Path(__file__).resolve().parent.parent
+    orig_count = len(ISSUE_DEFINITIONS)
+    res_sase = analyze_bundle(str(repo_root / "examples" / "sase_darkwake_bundle"), redact=True)
+    assert res_sase["power_model"]["clock"]["client_log_clock"] == "utc"
+    roots = [f["id"] for f in res_sase["findings"] if f["is_root_cause"]]
+    assert roots == ["ZIA-010"]
+
+    res_iot = analyze_bundle(
+        str(repo_root / "examples" / "iot_gateway_bundle"),
+        product_dir=str(repo_root / "examples" / "iot_gateway_product"),
+    )
+    assert {f["id"] for f in res_iot["findings"]} == {"EDGE-001", "EDGE-002", "EDGE-003"}
+    assert len(ISSUE_DEFINITIONS) == orig_count
+
+

@@ -1,0 +1,31 @@
+analyzer_name: "Sift"
+product_name: "Linux & OTLP Service Node"
+product_full_name: "Linux systemd, NetworkManager & OpenTelemetry Service Node"
+report_title: "Linux & OpenTelemetry Node Diagnostic Report"
+report_filename_prefix: "linux_otlp_report"
+
+log_file_patterns:
+  - "systemd_journal*.log"
+  - "NetworkManager*.log"
+  - "sshd*.log"
+  - "*.otlp.jsonl"
+  - "power_ledger.db"
+
+skip_substrings:
+  - "STATIC_UNIT_CONFIG_DUMP"
+
+power_state:
+  client_logs: "^systemd_journal"
+  sleep_patterns:
+    - "systemd-sleep: Entering sleep state 'suspend'"
+  wake_patterns:
+    - "systemd-sleep: System returned from sleep state"
+  running_patterns:
+    - "logind: Operation 'sleep' finished"
+  ledger:
+    file: "power_ledger.db"
+    table: "POWER_EVENTS"
+    time_column: "EVENT_MS"
+    name_column: "EVENT_KIND"
+    suspend_event: "acpi_s3_enter"
+    resume_event: "acpi_s3_exit"

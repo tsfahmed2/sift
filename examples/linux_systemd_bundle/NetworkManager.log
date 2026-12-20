@@ -1,0 +1,2 @@
+2026-06-10 14:09:50 NetworkManager[510]: <info>  dhcp4 (eth0): renewal requested
+2026-06-10 14:10:00 NetworkManager[510]: <warn>  device (eth0): state change: activated -> failed (reason 'dhcp-error')

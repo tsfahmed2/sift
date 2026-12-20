@@ -149,6 +149,7 @@ if [ "$COMPILER" = "nuitka" ]; then
         --include-data-dir=detections=detections
         --include-data-dir=zscaler_analyzer/templates=zscaler_analyzer/templates
         --include-package=zscaler_analyzer
+        --include-package=sift
         --include-module=yaml
         --include-module=sqlite3
         --include-module=jinja2
@@ -187,6 +188,7 @@ if [ "$COMPILER" = "nuitka" ]; then
         NUITKA_ARGS+=(
             --enable-plugin=tk-inter
             --include-package=zscaler_analyzer
+        --include-package=sift
         )
         # Hide console window (not needed for .app — it's automatic)
         if [ "$APP_BUNDLE" = false ]; then
@@ -217,6 +219,7 @@ elif [ "$COMPILER" = "pyinstaller" ]; then
     # Include all package submodules dynamically for PyInstaller
     PYINSTALLER_ARGS+=(
         --collect-submodules=zscaler_analyzer
+        --collect-submodules=sift
         --hidden-import=jinja2
     )
 

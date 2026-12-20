@@ -192,6 +192,26 @@ def activity_windows(seconds: List[datetime.datetime]) -> List[Interval]:
 #  Clock calibration
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _estimate_drift_ppm(pairs: List[Tuple[datetime.datetime, float]]) -> Optional[float]:
+    """Ordinary-least-squares clock-drift slope in parts-per-million (ppm) across
+    matched (ledger_utc, signed_residual_s) anchors spanning at least 600 s."""
+    if len(pairs) < 2:
+        return None
+    t0 = pairs[0][0]
+    xs = [(t - t0).total_seconds() for t, _ in pairs]
+    span = max(xs) - min(xs)
+    if span < 600.0:
+        return None
+    ys = [r for _, r in pairs]
+    mx = sum(xs) / len(xs)
+    my = sum(ys) / len(ys)
+    var_x = sum((x - mx) ** 2 for x in xs)
+    if var_x <= 0.0:
+        return None
+    cov_xy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    return round((cov_xy / var_x) * 1_000_000.0, 3)
+
+
 def calibrate(marks: List[Tuple[datetime.datetime, str]],
               ledger_marks: List[Tuple[datetime.datetime, str]],
               offset: Optional[datetime.timedelta]) -> Dict[str, Any]:
@@ -201,31 +221,66 @@ def calibrate(marks: List[Tuple[datetime.datetime, str]],
     once reading the log time as UTC, once as local. Whichever reading
     lands within ANCHOR_TOLERANCE_S of a ledger event of the same kind
     scores an anchor. No anchors means the clock is not verified, and
-    nothing downstream assumes one.
+    nothing downstream assumes one. Also computes anchor support ratio,
+    median/max absolute residuals (s), and linear clock-drift slope (ppm).
     """
-    result = {"clock": None, "anchors_utc": 0, "anchors_local": 0,
-              "offset": offset}
+    result: Dict[str, Any] = {
+        "clock": None,
+        "anchors_utc": 0,
+        "anchors_local": 0,
+        "total_marks": len(marks),
+        "support_ratio": 0.0,
+        "median_residual_s": None,
+        "max_residual_s": None,
+        "drift_ppm": None,
+        "offset": offset,
+    }
     if offset is None or not marks or not ledger_marks:
         return result
     led = {k: sorted(t for t, kk in ledger_marks if kk == k)
            for k in ('sleep', 'wake')}
 
-    def near(ts: datetime.datetime, kind: str) -> bool:
+    def match_anchor(ts: datetime.datetime, kind: str) -> Optional[Tuple[datetime.datetime, float]]:
         arr = led[kind]
         i = bisect.bisect_left(arr, ts)
-        return any(abs((arr[j] - ts).total_seconds()) <= ANCHOR_TOLERANCE_S
-                   for j in (i - 1, i) if 0 <= j < len(arr))
+        best: Optional[Tuple[datetime.datetime, float]] = None
+        for j in (i - 1, i):
+            if 0 <= j < len(arr):
+                res = (ts - arr[j]).total_seconds()
+                if abs(res) <= ANCHOR_TOLERANCE_S:
+                    if best is None or abs(res) < abs(best[1]):
+                        best = (arr[j], res)
+        return best
 
-    n_utc = sum(near(ts, k) for ts, k in marks)
-    n_local = sum(near(ts - offset, k) for ts, k in marks)
+    utc_pairs = [m for ts, k in marks if (m := match_anchor(ts, k)) is not None]
+    loc_pairs = [m for ts, k in marks if (m := match_anchor(ts - offset, k)) is not None]
+    n_utc, n_local = len(utc_pairs), len(loc_pairs)
     result["anchors_utc"], result["anchors_local"] = n_utc, n_local
     min_anchors = 1 if len(marks) == 1 else 2
+    chosen_pairs: List[Tuple[datetime.datetime, float]] = []
     if not offset:                    # device is on UTC: the two readings agree
-        result["clock"] = "utc" if n_utc >= min_anchors else None
+        if n_utc >= min_anchors:
+            result["clock"] = "utc"
+            chosen_pairs = utc_pairs
     elif n_utc >= min_anchors and n_utc > 5 * n_local:
         result["clock"] = "utc"
+        chosen_pairs = utc_pairs
     elif n_local >= min_anchors and n_local > 5 * n_utc:
         result["clock"] = "local"
+        chosen_pairs = loc_pairs
+
+    if chosen_pairs:
+        abs_res = sorted(abs(r) for _, r in chosen_pairs)
+        mid = len(abs_res) // 2
+        median_r = (
+            abs_res[mid]
+            if len(abs_res) % 2 == 1
+            else 0.5 * (abs_res[mid - 1] + abs_res[mid])
+        )
+        result["support_ratio"] = round(len(chosen_pairs) / max(1, len(marks)), 4)
+        result["median_residual_s"] = round(median_r, 3)
+        result["max_residual_s"] = round(max(abs_res), 3)
+        result["drift_ppm"] = _estimate_drift_ppm(sorted(chosen_pairs, key=lambda p: p[0]))
     return result
 
 
@@ -298,14 +353,27 @@ def build(lines: Iterable[Tuple[str, str]],
         return None
     scan = scan_client_logs(lines)
     ledger: List[Tuple[datetime.datetime, str]] = []
-    for path in log_files:
-        if os.path.basename(path) == cfg["ledger"]["file"]:
-            ledger = read_ledger(path)
-            break
+    led_cfg = cfg.get("ledger") or {}
+    led_file = led_cfg.get("file")
+    led_glob = led_cfg.get("file_glob")
+    if led_file or led_glob:
+        import fnmatch
+        for path in log_files:
+            bname = os.path.basename(path)
+            if (led_file and bname == led_file) or (led_glob and fnmatch.fnmatch(bname, led_glob)):
+                ledger = read_ledger(path)
+                break
     if not scan["seconds"] and not ledger:
         return None
-    kinds = {cfg["ledger"]["suspend_event"]: "sleep",
-             cfg["ledger"]["resume_event"]: "wake"}
+    kinds: Dict[str, str] = {}
+    if led_cfg.get("suspend_event"):
+        kinds[str(led_cfg["suspend_event"])] = "sleep"
+    for ev_name in led_cfg.get("sleep_events") or []:
+        kinds[str(ev_name)] = "sleep"
+    if led_cfg.get("resume_event"):
+        kinds[str(led_cfg["resume_event"])] = "wake"
+    for ev_name in led_cfg.get("wake_events") or []:
+        kinds[str(ev_name)] = "wake"
     ledger_marks = [(t, kinds[n]) for t, n in ledger if n in kinds]
     clock = calibrate(scan["marks"], ledger_marks, scan["offset"])
 
@@ -417,6 +485,11 @@ def to_dict(model: Dict[str, Any]) -> Dict[str, Any]:
                 int(off.total_seconds() // 60) if off is not None else None,
             "anchors_utc": clock["anchors_utc"],
             "anchors_local": clock["anchors_local"],
+            "total_marks": clock.get("total_marks", 0),
+            "support_ratio": clock.get("support_ratio", 0.0),
+            "median_residual_s": clock.get("median_residual_s"),
+            "max_residual_s": clock.get("max_residual_s"),
+            "drift_ppm": clock.get("drift_ppm"),
         },
         "power": {
             **tl.stats(),

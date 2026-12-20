@@ -19,7 +19,7 @@ import subprocess
 import multiprocessing
 import concurrent.futures
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .constants import get_log_dirs_for_platform, LOG_FILE_PATTERNS
 from .product_config import (
@@ -408,6 +408,175 @@ class SystemInfo:
             return r.stdout.strip() if r.returncode == 0 else ""
         except Exception:
             return ""
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  OPENTELEMETRY (OTLP JSON / JSONL) LOG & SPAN DECODER
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _otlp_any_value(val: Any) -> str:
+    """Unwrap an OTLP AnyValue dict or primitive into a compact string."""
+    if not isinstance(val, dict):
+        return str(val)
+    for k in ("stringValue", "intValue", "doubleValue", "boolValue", "bytesValue"):
+        if k in val:
+            return str(val[k])
+    if "arrayValue" in val and isinstance(val["arrayValue"], dict):
+        items = val["arrayValue"].get("values") or []
+        return "[" + ",".join(_otlp_any_value(x) for x in items[:10]) + "]"
+    if "kvlistValue" in val and isinstance(val["kvlistValue"], dict):
+        kvs = val["kvlistValue"].get("values") or []
+        return "{" + ",".join(
+            f"{kv.get('key')}={_otlp_any_value(kv.get('value'))}"
+            for kv in kvs[:10] if isinstance(kv, dict)
+        ) + "}"
+    return str(val)
+
+
+def _otlp_attrs_dict(attrs: Any) -> Dict[str, str]:
+    """Normalize either an OTLP KeyValue list or a flat dict of attributes."""
+    out: Dict[str, str] = {}
+    if isinstance(attrs, dict):
+        for k, v in attrs.items():
+            out[str(k)] = _otlp_any_value(v)
+    elif isinstance(attrs, list):
+        for item in attrs:
+            if isinstance(item, dict) and "key" in item:
+                out[str(item["key"])] = _otlp_any_value(item.get("value", ""))
+    return out
+
+
+def _otlp_format_ts(raw_ts: Any) -> str:
+    """Format OTLP Unix-nanosecond integers/strings or ISO strings into UTC prefix."""
+    if raw_ts is None or raw_ts == "" or raw_ts == 0 or raw_ts == "0":
+        return ""
+    if isinstance(raw_ts, (int, float)) or (isinstance(raw_ts, str) and raw_ts.isdigit()):
+        ns = int(raw_ts)
+        if ns > 10**16:
+            sec = ns / 1_000_000_000.0
+        elif ns > 10**13:
+            sec = ns / 1_000_000.0
+        elif ns > 10**11:
+            sec = ns / 1_000.0
+        else:
+            sec = float(ns)
+        dt_utc = datetime.datetime.fromtimestamp(sec, datetime.timezone.utc)
+        return dt_utc.strftime("%Y-%m-%d %H:%M:%S.%fZ")
+    s = str(raw_ts).strip()
+    return s
+
+
+def _decode_otlp_payload(obj: Dict[str, Any], out: List[str]) -> None:
+    """Extract normalized timestamped lines from one OTLP JSON / JSONL object."""
+    # 1. Canonical OTLP Logs export: resourceLogs -> scopeLogs -> logRecords
+    if isinstance(obj.get("resourceLogs"), list):
+        for rl in obj["resourceLogs"]:
+            if not isinstance(rl, dict):
+                continue
+            res_attrs = _otlp_attrs_dict((rl.get("resource") or {}).get("attributes"))
+            svc = res_attrs.get("service.name") or res_attrs.get("host.name") or "unknown"
+            for sl in rl.get("scopeLogs") or rl.get("instrumentationLibraryLogs") or []:
+                if not isinstance(sl, dict):
+                    continue
+                for rec in sl.get("logRecords") or []:
+                    if not isinstance(rec, dict):
+                        continue
+                    ts = _otlp_format_ts(rec.get("timeUnixNano") or rec.get("observedTimeUnixNano"))
+                    sev = str(rec.get("severityText") or "INFO").upper()
+                    body = _otlp_any_value(rec.get("body", ""))
+                    rec_attrs = _otlp_attrs_dict(rec.get("attributes"))
+                    tid = rec.get("traceId") or rec_attrs.get("trace_id") or ""
+                    kv_tail = " ".join(f"{k}={v}" for k, v in list(rec_attrs.items())[:12])
+                    prefix = f"{ts} " if ts else ""
+                    tid_part = f" trace_id={tid}" if tid else ""
+                    tail_part = f" {kv_tail}" if kv_tail else ""
+                    out.append(f"{prefix}[OTLP] {sev} service={svc}{tid_part} {body}{tail_part}".strip())
+        return
+
+    # 2. Canonical OTLP Traces export: resourceSpans -> scopeSpans -> spans
+    if isinstance(obj.get("resourceSpans"), list):
+        for rs in obj["resourceSpans"]:
+            if not isinstance(rs, dict):
+                continue
+            res_attrs = _otlp_attrs_dict((rs.get("resource") or {}).get("attributes"))
+            svc = res_attrs.get("service.name") or "unknown"
+            for ss in rs.get("scopeSpans") or rs.get("instrumentationLibrarySpans") or []:
+                if not isinstance(ss, dict):
+                    continue
+                for sp in ss.get("spans") or []:
+                    if not isinstance(sp, dict):
+                        continue
+                    st_ns = sp.get("startTimeUnixNano")
+                    end_ns = sp.get("endTimeUnixNano")
+                    ts = _otlp_format_ts(st_ns)
+                    dur_ms = ""
+                    if str(st_ns or "").isdigit() and str(end_ns or "").isdigit():
+                        dur_ms = f" duration_ms={(int(end_ns) - int(st_ns)) / 1_000_000.0:.2f}"
+                    status = sp.get("status") if isinstance(sp.get("status"), dict) else {}
+                    code = str(status.get("code") or "UNSET")
+                    sev = "ERROR" if "ERROR" in code.upper() or code == "2" else "INFO"
+                    msg = status.get("message") or ""
+                    sp_attrs = _otlp_attrs_dict(sp.get("attributes"))
+                    kv_tail = " ".join(f"{k}={v}" for k, v in list(sp_attrs.items())[:12])
+                    prefix = f"{ts} " if ts else ""
+                    out.append(
+                        f"{prefix}[OTLP_SPAN] {sev} service={svc} span={sp.get('name', '?')}"
+                        f"{dur_ms} status={code} {msg} {kv_tail}".strip()
+                    )
+        return
+
+    # 3. Flat OpenTelemetry JSONL record (Timestamp / SeverityText / Body / Attributes)
+    ts = _otlp_format_ts(
+        obj.get("Timestamp") or obj.get("timeUnixNano") or obj.get("timestamp") or obj.get("ts")
+    )
+    sev = str(obj.get("SeverityText") or obj.get("severity") or obj.get("level") or "INFO").upper()
+    res = _otlp_attrs_dict(obj.get("Resource") or obj.get("resource") or {})
+    svc = res.get("service.name") or obj.get("service") or ""
+    body = _otlp_any_value(obj.get("Body") if "Body" in obj else obj.get("body", obj.get("message", "")))
+    attrs = _otlp_attrs_dict(obj.get("Attributes") or obj.get("attributes") or {})
+    kv_tail = " ".join(f"{k}={v}" for k, v in list(attrs.items())[:12])
+    prefix = f"{ts} " if ts else ""
+    svc_part = f" service={svc}" if svc else ""
+    tail_part = f" {kv_tail}" if kv_tail else ""
+    out.append(f"{prefix}[OTLP] {sev}{svc_part} {body}{tail_part}".strip())
+
+
+def _decode_otlp_file(filepath: str) -> List[str]:
+    """Decode an OpenTelemetry JSON or JSONL (.otlp.jsonl / .otel.jsonl / .otlp.json) file."""
+    import json
+    lines: List[str] = []
+    _MAX_OTLP_BYTES = 64 * 1024 * 1024
+    try:
+        with open(filepath, "r", encoding="utf-8-sig", errors="replace") as fh:
+            raw = fh.read(_MAX_OTLP_BYTES).strip()
+    except OSError as exc:
+        return [f"[OTLP] ERROR could not read {os.path.basename(filepath)}: {exc}"]
+    if not raw:
+        return []
+
+    # Try full JSON object/array first, else line-delimited JSONL
+    if raw.startswith("{") or raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+            items = parsed if isinstance(parsed, list) else [parsed]
+            for it in items:
+                if isinstance(it, dict):
+                    _decode_otlp_payload(it, lines)
+            return lines
+        except ValueError:
+            pass
+
+    for raw_ln in raw.splitlines():
+        raw_ln = raw_ln.strip()
+        if not raw_ln:
+            continue
+        try:
+            obj = json.loads(raw_ln)
+            if isinstance(obj, dict):
+                _decode_otlp_payload(obj, lines)
+        except ValueError:
+            continue
+    return lines
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1495,6 +1664,15 @@ class LogCollector:
             # Encrypted Zscaler config files — skip
             if _ext in (".ztc",):
                 return filepath, [], None
+
+            # OpenTelemetry (OTLP JSON / JSONL) logs and spans
+            low_fname = fname.lower()
+            if low_fname.endswith((".otlp.jsonl", ".otel.jsonl", ".otlp.json", ".otel.json")):
+                result_lines.extend(
+                    (filepath, line)
+                    for line in _decode_otlp_file(filepath)
+                )
+                return filepath, result_lines, None
 
             # HAR (HTTP Archive) — browser network capture exported from DevTools
             # or proxy tools. JSON-based; each entry becomes a searchable line

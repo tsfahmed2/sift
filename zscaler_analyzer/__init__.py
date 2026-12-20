@@ -152,4 +152,129 @@ from .loaders import ISSUE_DEFINITIONS  # noqa: E402
 from .cli import main  # noqa: E402
 
 __version__ = VERSION
-__all__ = ["main", "ISSUE_DEFINITIONS", "VERSION", "apply_product_dir", "reload_product_context"]
+
+
+def analyze_bundle(
+    path: str,
+    *,
+    product_dir: Optional[str] = None,
+    hours: float = 24.0,
+    redact: bool = False,
+    ignore_path: Optional[str] = None,
+    include_debug: bool = False,
+):
+    """Programmatic Python API for replaying a log directory or archive bundle.
+
+    Runs Sift's four-stage replay pipeline (collection, DSL detection, shared-event
+    clock/power-state modeling, and directed dependency correlation) in-process and
+    returns a JSON-serializable dictionary matching the ``--json-output`` schema.
+    """
+    prev_pdir = _os.environ.get("SIFT_PRODUCT_DIR")
+    prev_pyaml = _os.environ.get("SIFT_PRODUCT_YAML")
+    prev_ddir = _os.environ.get("SIFT_DETECTIONS_DIR")
+    if product_dir is not None:
+        reload_product_context(product_dir=product_dir)
+
+    from . import power_model as _pm
+    from .analysis import IssueDetector, RootCauseCorrelator, Statistics
+    from .collectors import LogCollector
+    from .utils import _setup_logging
+
+    _setup_logging(silent=True, log_output=None, debug_log=None)
+    collector = LogCollector(
+        log_dir=_os.path.abspath(_os.path.expanduser(path)),
+        hours=hours,
+        include_debug=include_debug,
+        skip_mtime_filter=True,
+    )
+    try:
+        if not collector.find_log_dir():
+            raise FileNotFoundError(
+                "; ".join(collector.errors) or f"Log path not found: {path}"
+            )
+        collector.collect_file_logs()
+        collector.filter_lines_by_timestamp()
+        all_lines = collector.all_lines()
+
+        detector = IssueDetector(all_lines)
+        findings = detector.detect()
+
+        power = _pm.build(all_lines, collector.log_files)
+        if power:
+            _pm.annotate_findings(findings, power["timeline"])
+
+        correlator = RootCauseCorrelator(
+            findings,
+            clock_info=power["clock"] if power else None,
+        )
+        root_causes, secondary_ids = correlator.correlate()
+
+        suppressed_records = []
+        if ignore_path:
+            from .baselines import apply_suppressions, load_suppressions
+            rules, _ = load_suppressions(_os.path.expanduser(ignore_path))
+            findings, suppressed_records = apply_suppressions(findings, rules)
+            if suppressed_records:
+                sup_ids = {s["id"] for s in suppressed_records}
+                root_causes = [rc for rc in root_causes if rc.id not in sup_ids]
+                secondary_ids = {sid for sid in secondary_ids if sid not in sup_ids}
+                correlator.active_edges = [
+                    (c, e) for c, e in correlator.active_edges
+                    if c not in sup_ids and e not in sup_ids
+                ]
+
+        if redact:
+            from .redaction import Redactor
+            Redactor().redact_run(collector=collector, findings=findings)
+
+        stats = Statistics(collector, findings)
+        root_cause_ids = {r.id for r in root_causes}
+        return {
+            "meta": {
+                "version": VERSION,
+                "hours_analyzed": hours,
+                "log_directory": getattr(collector, "source_bundle_path", None) or collector.found_log_dir,
+                "log_files": list(collector.log_files),
+            },
+            "stats": {
+                "total_findings": stats.total_findings,
+                "critical": stats.critical_count,
+                "high": stats.high_count,
+                "total_log_lines": stats.total_log_lines,
+            },
+            "findings": [
+                {
+                    **f.to_dict(),
+                    "is_root_cause": f.id in root_cause_ids,
+                    "unexplained": bool(getattr(f, "unexplained", False)),
+                    "is_secondary": f.id in secondary_ids,
+                    "sleep_time": bool(getattr(f, "sleep_time", False)),
+                    "power_context": getattr(f, "power_context", None),
+                }
+                for f in findings
+            ],
+            "active_edges": list(correlator.active_edges),
+            "edge_diagnostics": list(correlator.edge_diagnostics),
+            "power_model": _pm.to_dict(power) if power else None,
+            "suppressed_findings": suppressed_records,
+            "collection_warnings": list(collector.errors),
+        }
+    finally:
+        collector.cleanup()
+        if product_dir is not None:
+            if prev_pdir:
+                reload_product_context(product_dir=prev_pdir, detections_dir=prev_ddir)
+            else:
+                reload_product_context(product_dir=None, detections_dir=None)
+                if prev_pyaml:
+                    _os.environ["SIFT_PRODUCT_YAML"] = prev_pyaml
+
+
+__all__ = [
+    "main",
+    "analyze_bundle",
+    "ISSUE_DEFINITIONS",
+    "VERSION",
+    "apply_product_dir",
+    "reload_product_context",
+]

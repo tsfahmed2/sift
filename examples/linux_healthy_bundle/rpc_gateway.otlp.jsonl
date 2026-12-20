@@ -1,0 +1,1 @@
+{"Timestamp": 1781092810000000000, "SeverityText": "INFO", "Resource": {"service.name": "rpc-gateway"}, "Body": "healthcheck ok", "Attributes": {"rpc_status": "OK"}}

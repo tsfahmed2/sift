@@ -42,7 +42,7 @@ a = Analysis(
     datas=detection_files + root_yamls + template_data,
     hiddenimports=[
         'yaml', 'sqlite3', 'jinja2', 'certifi',
-    ] + collect_submodules('zscaler_analyzer'),
+    ] + collect_submodules('zscaler_analyzer') + collect_submodules('sift'),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

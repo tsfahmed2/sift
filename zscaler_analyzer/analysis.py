@@ -596,6 +596,8 @@ class RootCauseCorrelator:
         self,
         findings: List[Finding],
         clock_info: Optional[Dict[str, Any]] = None,
+        tolerance_seconds: float = 30.0,
+        respect_sleep_isolation: bool = True,
     ) -> None:
         self.findings = findings
         self.finding_ids: Set[str] = {f.id for f in findings}
@@ -604,7 +606,10 @@ class RootCauseCorrelator:
         self.secondary: Set[str] = set()
         self.correlation_confidence: Dict[Tuple[str, str], str] = {}
         self.active_edges: List[Tuple[str, str]] = []
+        self.edge_diagnostics: List[Dict[str, Any]] = []
         self.clock_info: Dict[str, Any] = clock_info or {}
+        self.tolerance_seconds: float = max(0.0, float(tolerance_seconds))
+        self.respect_sleep_isolation: bool = bool(respect_sleep_isolation)
         self._client_src_re: Optional[re.Pattern] = None
         try:
             from .product_config import power_state_config
@@ -646,38 +651,56 @@ class RootCauseCorrelator:
                 return ts - dev_offset
         return ts
 
-    def _check_temporal_order(self, cause_id: str, effect_id: str) -> str:
-        """Check temporal ordering of cause vs effect. Returns confidence level."""
+    def _edge_lead_time(self, cause_id: str, effect_id: str) -> Optional[float]:
         cause = self._finding_map.get(cause_id)
         effect = self._finding_map.get(effect_id)
         if not cause or not effect:
-            return "UNKNOWN"
+            return None
         cause_ts = self._get_first_seen(cause)
         effect_ts = self._get_first_seen(effect)
         if cause_ts is None or effect_ts is None:
+            return None
+        return (effect_ts - cause_ts).total_seconds()
+
+    def _check_temporal_order(self, cause_id: str, effect_id: str) -> str:
+        """Check temporal ordering of cause vs effect. Returns confidence level."""
+        delta = self._edge_lead_time(cause_id, effect_id)
+        if delta is None:
             return "UNKNOWN"
-        delta = (effect_ts - cause_ts).total_seconds()
         if delta >= 60:
-            return "HIGH"       # cause clearly precedes effect by >60s
+            return "HIGH"       # cause clearly precedes effect by >=60s
         elif delta >= 0:
             return "MEDIUM"     # cause precedes effect within 60s
-        elif delta >= -30:
-            return "LOW"        # effect slightly before cause (within 30s tolerance)
+        elif delta >= -self.tolerance_seconds:
+            return "LOW"        # effect slightly before cause (within tolerance)
         else:
-            return "INVERTED"   # effect clearly precedes cause — correlation may be wrong
+            return "INVERTED"   # effect clearly precedes cause — correlation rejected
 
     def correlate(self) -> Tuple[List[Finding], Set[str]]:
         _log(f"  Checking {len(self.CAUSE_EFFECT_PAIRS)} cause→effect rules against {len(self.findings)} findings...")
         matched_rules = 0
         inverted_rules = 0
         self.active_edges = []
+        self.edge_diagnostics = []
         for cause_id, symptom_id in self.CAUSE_EFFECT_PAIRS:
             if cause_id in self.finding_ids and symptom_id in self.finding_ids:
                 cause_f = self._finding_map.get(cause_id)
                 symptom_f = self._finding_map.get(symptom_id)
+                lead_s = self._edge_lead_time(cause_id, symptom_id)
                 # Prevent sleep-cycle glitches from suppressing awake daytime findings
-                if getattr(cause_f, "sleep_time", False) and not getattr(symptom_f, "sleep_time", False):
+                if (
+                    self.respect_sleep_isolation
+                    and getattr(cause_f, "sleep_time", False)
+                    and not getattr(symptom_f, "sleep_time", False)
+                ):
                     _log(f"    {cause_id} → {symptom_id}  SKIPPED (sleep-time cause cannot explain awake finding)")
+                    self.edge_diagnostics.append({
+                        "cause": cause_id,
+                        "effect": symptom_id,
+                        "status": "rejected_sleep_to_awake",
+                        "confidence": "SKIPPED",
+                        "lead_time_s": round(lead_s, 3) if lead_s is not None else None,
+                    })
                     continue
                 confidence = self._check_temporal_order(cause_id, symptom_id)
                 self.correlation_confidence[(cause_id, symptom_id)] = confidence
@@ -685,10 +708,24 @@ class RootCauseCorrelator:
                     # Don't mark as secondary when temporal order is clearly wrong
                     _log(f"    {cause_id} → {symptom_id}  INVERTED temporal order — skipping (effect precedes cause)")
                     inverted_rules += 1
+                    self.edge_diagnostics.append({
+                        "cause": cause_id,
+                        "effect": symptom_id,
+                        "status": "rejected_inverted",
+                        "confidence": confidence,
+                        "lead_time_s": round(lead_s, 3) if lead_s is not None else None,
+                    })
                 else:
                     self.secondary.add(symptom_id)
                     if (cause_id, symptom_id) not in self.active_edges:
                         self.active_edges.append((cause_id, symptom_id))
+                    self.edge_diagnostics.append({
+                        "cause": cause_id,
+                        "effect": symptom_id,
+                        "status": "retained",
+                        "confidence": confidence,
+                        "lead_time_s": round(lead_s, 3) if lead_s is not None else None,
+                    })
                     conf_label = f" [{confidence}]" if confidence != "UNKNOWN" else ""
                     _log(f"    {cause_id} → {symptom_id}  (cause → symptom{conf_label}, marking {symptom_id} as secondary)")
                     matched_rules += 1
@@ -717,7 +754,7 @@ class RootCauseCorrelator:
         self.sleep_time: List[Finding] = []
         kept_roots: List[Finding] = []
         for f in self.root_causes:
-            if getattr(f, "sleep_time", False):
+            if self.respect_sleep_isolation and getattr(f, "sleep_time", False):
                 self.sleep_time.append(f)
             elif f.id in catalog_causes:
                 kept_roots.append(f)

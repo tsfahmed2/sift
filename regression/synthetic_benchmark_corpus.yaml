@@ -1,0 +1,32 @@
+cases:
+  - name: "SASE Dark-Wake & Daytime Echo-Timeout Cascade"
+    bundle_dir: "../examples/sase_darkwake_bundle"
+    must_fire: ["ZIA-010", "ZIA-009", "ZIA-003", "MAC-057", "MAC-064", "MAC-065"]
+    must_not_fire: ["PAC-001", "VPN-003", "VPN-004"]
+    expected_root_causes: ["ZIA-010"]
+    clock: "utc"
+    sleep_time: ["MAC-057", "MAC-064", "MAC-065"]
+    not_sleep_time: ["ZIA-010", "ZIA-009", "ZIA-003"]
+
+  - name: "Linux systemd + NetworkManager + OpenTelemetry Cascade"
+    product_dir: "../examples/linux_systemd_product"
+    bundle_dir: "../examples/linux_systemd_bundle"
+    must_fire: ["LNX-NET-002", "LNX-DNS-001", "LNX-RPC-005", "LNX-POOL-006", "LNX-SYS-008", "LNX-SLP-009", "LNX-SLP-010"]
+    must_not_fire: ["LNX-TLS-004", "LNX-MTU-003", "LNX-SSH-007"]
+    expected_root_causes: ["LNX-NET-002"]
+    clock: "utc"
+    sleep_time: ["LNX-SLP-009", "LNX-SLP-010"]
+    not_sleep_time: ["LNX-NET-002", "LNX-DNS-001", "LNX-RPC-005", "LNX-POOL-006", "LNX-SYS-008"]
+
+  - name: "Edge IoT Cellular Keepalive Cascade"
+    product_dir: "../examples/iot_gateway_product"
+    bundle_dir: "../examples/iot_gateway_bundle"
+    must_fire: ["EDGE-001", "EDGE-002", "EDGE-003"]
+    expected_root_causes: ["EDGE-001"]
+
+  - name: "Healthy Linux + OpenTelemetry Baseline (Zero False Positives)"
+    product_dir: "../examples/linux_systemd_product"
+    bundle_dir: "../examples/linux_healthy_bundle"
+    healthy_baseline: true
+    must_not_fire: ["LNX-NET-002", "LNX-DNS-001", "LNX-RPC-005", "LNX-POOL-006", "LNX-SLP-009"]
+    expected_root_causes: []

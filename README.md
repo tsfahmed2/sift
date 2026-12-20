@@ -46,14 +46,30 @@ sift examples/sase_darkwake_bundle --ignore baselines.yaml --summary
 sift init-product "Edge Gateway"
 sift test-rule edge_gateway_product/detections/rules.yaml edge_gateway_product/sample_bundle/edge_gateway.log
 
-# compare / trend / diff / validate / mcp subcommands
+# compare / trend / diff / validate / mcp / research subcommands
 sift compare bundle_a.zip bundle_b.zip
 sift trend day1.zip day2.zip day3.zip
 sift diff fix before.zip after.zip
-sift validate --product iot_gateway
+sift ablate examples/linux_systemd_bundle --product linux_systemd
+sift evaluate regression/synthetic_benchmark_corpus.yaml
+sift import-sigma rule.yml -o custom_product/detections/sigma.yaml
+sift validate --product linux_systemd
 sift mcp --allowed-root /path/to/bundles --redact
 
-python3 -m zscaler_analyzer --help
+python3 -m sift --help
+```
+
+### Python research API (`import sift`)
+
+```python
+from sift import analyze_bundle, evaluate_corpus, run_ablation
+
+run = analyze_bundle("examples/linux_systemd_bundle", product_dir="examples/linux_systemd_product")
+print(run["power_model"]["clock"]["client_log_clock"])            # 'utc'
+print([f["id"] for f in run["findings"] if f["is_root_cause"]])   # ['LNX-NET-002']
+
+ablation = run_ablation("examples/sase_darkwake_bundle")
+print(ablation["summary"])
 ```
 
 The window ends at the newest log line in the bundle, not at the current

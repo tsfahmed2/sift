@@ -81,6 +81,10 @@ log_file_patterns:
   - "*.log.zip"
   - "*.log.gz"
   - "*_log.gz"
+  - "*.otlp.jsonl"
+  - "*.otel.jsonl"
+  - "*.otlp.json"
+  - "*.otel.json"
   - "*.snapshot"
   - "*.diag"
   # Network state evidence — PowerShell snapshots, EVTX-CSV exports,

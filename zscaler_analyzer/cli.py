@@ -732,6 +732,110 @@ def _handle_subcommands(argv: List[str]) -> Tuple[Optional[int], List[str]]:
         finally:
             sys.argv = old_argv
 
+    if first == "ablate":
+        import json as _json
+        ap = argparse.ArgumentParser(
+            prog="sift ablate",
+            description="Run counterfactual pipeline ablations and parameter sweeps on a bundle.",
+        )
+        ap.add_argument("bundle", help="Path to log directory or archive bundle")
+        ap.add_argument("--product-dir", default=None, help="Optional custom product folder")
+        ap.add_argument("--product", default=None, help="Optional named product pack")
+        ap.add_argument("--hours", type=_positive_hours, default=24, help="Analysis window in hours")
+        ap.add_argument("--tolerances", default="0,15,30,60",
+                        help="Comma-separated causal inversion tolerances in seconds")
+        ap.add_argument("--burst-windows", default=None,
+                        help="Optional comma-separated burst windows to sweep (e.g. 30s,60s,120s,300s)")
+        ap.add_argument("--format", choices=("markdown", "json", "csv"), default="markdown")
+        ap.add_argument("--output", "-o", default=None, help="Optional output file path")
+        ns = ap.parse_args(rest)
+        pdir = ns.product_dir
+        if not pdir and ns.product:
+            from .product_config import resolve_named_product
+            pdir = resolve_named_product(ns.product)
+            if not pdir:
+                print(f"ERROR: named product pack {ns.product!r} not found", file=sys.stderr)
+                return 2, []
+        tols = [float(x.strip()) for x in ns.tolerances.split(",") if x.strip()]
+        bwins = [x.strip() for x in ns.burst_windows.split(",") if x.strip()] if ns.burst_windows else None
+        from .ablation import format_ablation_csv, format_ablation_markdown, run_ablation
+        try:
+            res = run_ablation(
+                ns.bundle, product_dir=pdir, hours=ns.hours,
+                tolerances=tols, burst_windows=bwins,
+            )
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2, []
+        if ns.format == "json":
+            rendered = _json.dumps(res, indent=2, default=str)
+        elif ns.format == "csv":
+            rendered = format_ablation_csv(res)
+        else:
+            rendered = format_ablation_markdown(res)
+        if ns.output:
+            with open(os.path.expanduser(ns.output), "w", encoding="utf-8") as fh:
+                fh.write(rendered + "\n")
+        else:
+            print(rendered)
+        return 0, []
+
+    if first == "evaluate":
+        import json as _json
+        ap = argparse.ArgumentParser(
+            prog="sift evaluate",
+            description="Evaluate detection precision/recall/F1 and root-cause accuracy on labeled YAML manifests.",
+        )
+        ap.add_argument("manifests", nargs="+", help="One or more YAML ground-truth manifest files")
+        ap.add_argument("--format", choices=("markdown", "json"), default="markdown")
+        ap.add_argument("--output", "-o", default=None, help="Optional output file path")
+        ns = ap.parse_args(rest)
+        from .evaluation import evaluate_corpus, format_evaluation_markdown
+        try:
+            summary = evaluate_corpus(ns.manifests)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2, []
+        rendered = (
+            _json.dumps(summary, indent=2, default=str)
+            if ns.format == "json"
+            else format_evaluation_markdown(summary)
+        )
+        if ns.output:
+            with open(os.path.expanduser(ns.output), "w", encoding="utf-8") as fh:
+                fh.write(rendered + "\n")
+        else:
+            print(rendered)
+        rc_exit = 0 if summary["cases_passed"] == summary["cases_evaluated"] else 1
+        return rc_exit, []
+
+    if first == "import-sigma":
+        ap = argparse.ArgumentParser(
+            prog="sift import-sigma",
+            description="Translate Sigma YAML detection rule(s) into Sift's typed detect: DSL.",
+        )
+        ap.add_argument("sigma_yaml", help="Path to input Sigma YAML file")
+        ap.add_argument("--output", "-o", default=None, help="Optional output Sift YAML path")
+        ap.add_argument("--id-prefix", default="SIGMA", help="Rule ID prefix (default: SIGMA)")
+        ap.add_argument("--source", action="append", dest="sources", default=None,
+                        help="Optional source file regex filter (repeatable)")
+        ns = ap.parse_args(rest)
+        from .sigma_import import convert_sigma_yaml
+        try:
+            with open(os.path.expanduser(ns.sigma_yaml), encoding="utf-8") as fh:
+                raw_sigma = fh.read()
+            sift_yaml = convert_sigma_yaml(raw_sigma, id_prefix=ns.id_prefix, sources=ns.sources)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2, []
+        if ns.output:
+            with open(os.path.expanduser(ns.output), "w", encoding="utf-8") as fh:
+                fh.write(sift_yaml)
+            print(f"Wrote converted Sift DSL YAML: {ns.output}")
+        else:
+            print(sift_yaml, end="")
+        return 0, []
+
     if first == "validate":
         return None, ["--validate-detections"] + rest
 

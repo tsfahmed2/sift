@@ -156,9 +156,9 @@ def run_grid(verify: bool = False) -> List[Dict[str, Any]]:
         prod_dir = tmp_p / "sensor_product"
         _write_product_dir(prod_dir)
 
-        # Validate the synthetic product first
+        # Validate the synthetic product via CLI schema gate
         subprocess.run(
-            [sys.executable, "-m", "zscaler_analyzer", "--product-dir", str(prod_dir), "--validate-detections"],
+            [sys.executable, "-B", "-m", "zscaler_analyzer", "--product-dir", str(prod_dir), "--validate-detections"],
             env=env,
             capture_output=True,
             text=True,
@@ -167,67 +167,76 @@ def run_grid(verify: bool = False) -> List[Dict[str, Any]]:
             check=True,
         )
 
-        run_idx = 0
-        for failures in (4, 5, 6):
-            for span_sec in (119, 121):
-                for radio_mode in ("absent", "before", "after"):
-                    run_idx += 1
-                    b_dir = tmp_p / f"run_{run_idx:02d}"
-                    _generate_bundle(b_dir, failures, span_sec, radio_mode)
-                    json_out = tmp_p / f"run_{run_idx:02d}.json"
-                    html_out = tmp_p / f"run_{run_idx:02d}.html"
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from zscaler_analyzer import analyze_bundle, reload_product_context
 
-                    proc = subprocess.run(
-                        [
-                            sys.executable,
-                            "-m",
-                            "zscaler_analyzer",
-                            "--product-dir",
-                            str(prod_dir),
-                            "--analyze-dir",
-                            str(b_dir),
-                            "--output",
-                            str(html_out),
-                            "--json-output",
-                            str(json_out),
-                            "--silent",
-                        ],
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                    )
-                    if proc.returncode not in (0, 1):
-                        raise RuntimeError(f"Run {run_idx} failed (rc={proc.returncode}): {proc.stderr}")
+        reload_product_context(product_dir=str(prod_dir))
+        try:
+            run_idx = 0
+            for failures in (4, 5, 6):
+                for span_sec in (119, 121):
+                    for radio_mode in ("absent", "before", "after"):
+                        run_idx += 1
+                        b_dir = tmp_p / f"run_{run_idx:02d}"
+                        _generate_bundle(b_dir, failures, span_sec, radio_mode)
 
-                    data = json.loads(json_out.read_text(encoding="utf-8"))
-                    by_id = {f["id"]: f for f in data.get("findings", [])}
-                    sens1 = by_id.get("SENS-001")
-                    sens2 = by_id.get("SENS-002")
+                        # Exercise programmatic Python API across all 18 runs,
+                        # and cross-check run 8 against CLI --json-output parity.
+                        data = analyze_bundle(str(b_dir))
+                        if run_idx == 8:
+                            json_out = tmp_p / "run_08.json"
+                            html_out = tmp_p / "run_08.html"
+                            proc = subprocess.run(
+                                [
+                                    sys.executable, "-B", "-m", "zscaler_analyzer",
+                                    "--product-dir", str(prod_dir),
+                                    "--analyze-dir", str(b_dir),
+                                    "--output", str(html_out),
+                                    "--json-output", str(json_out),
+                                    "--silent",
+                                ],
+                                env=env,
+                                capture_output=True,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                            )
+                            if proc.returncode not in (0, 1):
+                                raise RuntimeError(f"CLI parity check failed: {proc.stderr}")
+                            cli_data = json.loads(json_out.read_text(encoding="utf-8"))
+                            assert {f["id"] for f in cli_data["findings"]} == {
+                                f["id"] for f in data["findings"]
+                            }
 
-                    if not sens2:
-                        actual_role = "none"
-                    elif sens2.get("is_secondary"):
-                        actual_role = "secondary"
-                    elif sens2.get("is_root_cause"):
-                        actual_role = "root_cause"
-                    else:
-                        actual_role = "unexplained"
+                        by_id = {f["id"]: f for f in data.get("findings", [])}
+                        sens1 = by_id.get("SENS-001")
+                        sens2 = by_id.get("SENS-002")
 
-                    expected_role = _expected_burst_role(failures, span_sec, radio_mode)
-                    row = {
-                        "run": run_idx,
-                        "failures": failures,
-                        "span_sec": span_sec,
-                        "radio": radio_mode,
-                        "sens1_fired": bool(sens1),
-                        "sens1_root_cause": bool(sens1 and sens1.get("is_root_cause")),
-                        "sens2_role": actual_role,
-                        "expected_role": expected_role,
-                        "ok": actual_role == expected_role,
-                    }
-                    results.append(row)
+                        if not sens2:
+                            actual_role = "none"
+                        elif sens2.get("is_secondary"):
+                            actual_role = "secondary"
+                        elif sens2.get("is_root_cause"):
+                            actual_role = "root_cause"
+                        else:
+                            actual_role = "unexplained"
+
+                        expected_role = _expected_burst_role(failures, span_sec, radio_mode)
+                        row = {
+                            "run": run_idx,
+                            "failures": failures,
+                            "span_sec": span_sec,
+                            "radio": radio_mode,
+                            "sens1_fired": bool(sens1),
+                            "sens1_root_cause": bool(sens1 and sens1.get("is_root_cause")),
+                            "sens2_role": actual_role,
+                            "expected_role": expected_role,
+                            "ok": actual_role == expected_role,
+                        }
+                        results.append(row)
+        finally:
+            reload_product_context(product_dir=None, detections_dir=None)
 
     if verify:
         mismatches = [r for r in results if not r["ok"]]

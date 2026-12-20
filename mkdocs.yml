@@ -1,0 +1,7 @@
+site_name: Sift Documentation
+site_description: Declarative cross-layer telemetry replay, power-state calibration, and causal root-cause analysis
+repo_url: https://github.com/tsfahmed2/sift
+nav:
+  - Home: index.md
+  - Python API: python_api.md
+  - Research Workflows: research_workflows.md

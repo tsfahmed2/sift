@@ -81,6 +81,8 @@ jobs:
         run: |
           python tools/generate_synthetic_bundle.py --output-dir /tmp/sift_examples --verify
           python experiments/run_sensor_grid.py --verify
+          python -m sift evaluate regression/synthetic_benchmark_corpus.yaml
+          python -m sift ablate /tmp/sift_examples/linux_systemd_bundle --product-dir /tmp/sift_examples/linux_systemd_product
           cd /tmp
           sift --validate-detections
           sift --analyze-dir /tmp/sift_examples/sase_darkwake_bundle --output /tmp/sase_report.html --json-output /tmp/sase_report.json || [ $? -eq 1 ]

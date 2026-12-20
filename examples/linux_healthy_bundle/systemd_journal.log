@@ -1,0 +1,2 @@
+2026-06-10 12:00:00.000000(+0200) systemd[1]: Health check complete.
+2026-06-10 12:00:05.000000(+0200) STATIC_UNIT_CONFIG_DUMP: chronyd[1]: No suitable source for synchronisation

@@ -162,7 +162,7 @@ if "%COMPILER%"=="nuitka" (
         )
     )
 
-    set NUITKA_CMD=%PYTHON% -m nuitka --include-data-dir=detections=detections --include-data-dir=zscaler_analyzer\templates=zscaler_analyzer\templates --include-data-files=product.yaml=product.yaml --include-data-files=timeline.yaml=timeline.yaml --include-data-files=gap_exclusions.yaml=gap_exclusions.yaml --include-package=zscaler_analyzer --include-module=yaml --include-module=sqlite3 --include-module=jinja2 --output-filename=%OUTPUT_NAME%.exe --remove-output --assume-yes-for-downloads
+    set NUITKA_CMD=%PYTHON% -m nuitka --include-data-dir=detections=detections --include-data-dir=zscaler_analyzer\templates=zscaler_analyzer\templates --include-data-files=product.yaml=product.yaml --include-data-files=timeline.yaml=timeline.yaml --include-data-files=gap_exclusions.yaml=gap_exclusions.yaml --include-package=zscaler_analyzer --include-package=sift --include-module=yaml --include-module=sqlite3 --include-module=jinja2 --output-filename=%OUTPUT_NAME%.exe --remove-output --assume-yes-for-downloads
 
     if "%MODE%"=="onefile" (
         set NUITKA_CMD=!NUITKA_CMD! --standalone --onefile
@@ -171,7 +171,7 @@ if "%COMPILER%"=="nuitka" (
     )
 
     if "%BUILD_GUI%"=="true" (
-        set NUITKA_CMD=!NUITKA_CMD! --enable-plugin=tk-inter --include-package=zscaler_analyzer --disable-console
+        set NUITKA_CMD=!NUITKA_CMD! --enable-plugin=tk-inter --include-package=zscaler_analyzer --include-package=sift --disable-console
     )
 
     echo [+] Building with Nuitka...
@@ -200,7 +200,7 @@ if "%COMPILER%"=="pyinstaller" (
         set "ADDDATA=!ADDDATA! --add-data %%f;detections"
     )
 
-    set PI_CMD=pyinstaller --name %OUTPUT_NAME% --hidden-import=yaml --hidden-import=sqlite3 --collect-submodules=zscaler_analyzer !ADDDATA!
+    set PI_CMD=pyinstaller --name %OUTPUT_NAME% --hidden-import=yaml --hidden-import=sqlite3 --collect-submodules=zscaler_analyzer --collect-submodules=sift !ADDDATA!
 
     set PI_CMD=!PI_CMD! --hidden-import=jinja2 --add-data zscaler_analyzer\templates;zscaler_analyzer\templates --add-data product.yaml;. --add-data timeline.yaml;. --add-data gap_exclusions.yaml;.
 
