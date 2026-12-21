@@ -125,7 +125,7 @@ info "Validating detections..."
 if [ -z "$COMPILER" ]; then
     if "$PYTHON" -m nuitka --version &>/dev/null 2>&1; then
         COMPILER="nuitka"
-    elif command -v pyinstaller &>/dev/null; then
+    elif "$PYTHON" -m PyInstaller --version &>/dev/null 2>&1 || command -v pyinstaller &>/dev/null; then
         COMPILER="pyinstaller"
     else
         fail "Neither Nuitka nor PyInstaller found.\n  Install one:\n    pip install nuitka\n    pip install pyinstaller"
@@ -200,12 +200,14 @@ if [ "$COMPILER" = "nuitka" ]; then
     "$PYTHON" -m nuitka "${NUITKA_ARGS[@]}" "$ENTRY_POINT"
 
 elif [ "$COMPILER" = "pyinstaller" ]; then
-    command -v pyinstaller &>/dev/null || {
+    "$PYTHON" -m PyInstaller --version &>/dev/null 2>&1 || {
         warn "PyInstaller not installed. Installing..."
         "$PYTHON" -m pip install pyinstaller --quiet || fail "Failed to install pyinstaller"
     }
 
     PYINSTALLER_ARGS=(
+        --noconfirm
+        --specpath build
         --name "$OUTPUT_NAME"
         --hidden-import=yaml
         --hidden-import=sqlite3
@@ -251,7 +253,7 @@ elif [ "$COMPILER" = "pyinstaller" ]; then
         info "Building with PyInstaller (--onedir)..."
     fi
 
-    pyinstaller "${PYINSTALLER_ARGS[@]}" "$ENTRY_POINT"
+    "$PYTHON" -m PyInstaller "${PYINSTALLER_ARGS[@]}" "$ENTRY_POINT"
 fi
 
 # ── Locate output ─────────────────────────────────────────────────────────────
@@ -259,12 +261,16 @@ echo ""
 info "Build complete!"
 
 if [ "$COMPILER" = "nuitka" ]; then
-    if [ "$MODE" = "onefile" ]; then
-        if [ "$APP_BUNDLE" = true ]; then
+    if [ "$APP_BUNDLE" = true ]; then
+        if [ -d "./$APP_NAME.app" ]; then
             info "Output: ./$APP_NAME.app"
+        elif [ -d "./${ENTRY_POINT%.py}.app" ]; then
+            info "Output: ./${ENTRY_POINT%.py}.app"
         else
-            info "Output: ./$OUTPUT_NAME"
+            info "Output: ./$APP_NAME.app"
         fi
+    elif [ "$MODE" = "onefile" ]; then
+        info "Output: ./$OUTPUT_NAME"
     else
         info "Output: ./${OUTPUT_NAME}.dist/"
     fi

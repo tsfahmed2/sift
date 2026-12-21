@@ -72,11 +72,17 @@ def _custom_filters(env: "Environment") -> None:
 def _get_bundled_templates_dir() -> str:
     """Resolve the bundled templates directory across all runtime modes."""
     import sys
-    # Nuitka compiled: __compiled__ is set on the module; __file__ is valid
-    if "__compiled__" in dir():
+    # Nuitka compiled: __compiled__ is set in module globals; __file__ is valid
+    if "__compiled__" in globals():
         # Go up two levels: zscaler_analyzer/template_renderer.py → zscaler_analyzer/ → base/
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return os.path.join(base, "zscaler_analyzer", "templates")
+        cand = os.path.join(base, "zscaler_analyzer", "templates")
+        if os.path.isdir(cand):
+            return cand
+        res_cand = os.path.normpath(os.path.join(base, "..", "Resources", "zscaler_analyzer", "templates"))
+        if os.path.isdir(res_cand):
+            return res_cand
+        return cand
     # PyInstaller: sys._MEIPASS is the extraction dir
     if getattr(sys, 'frozen', False):
         base = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))

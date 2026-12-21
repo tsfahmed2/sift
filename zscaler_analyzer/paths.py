@@ -44,8 +44,15 @@ def _get_base_dir() -> str:
         the PyInstaller branch where _MEIPASS doesn't exist.
     """
     # ── Nuitka ────────────────────────────────────────────────────────────
-    if "__compiled__" in dir():
-        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if "__compiled__" in globals():
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        res_dir = os.path.normpath(os.path.join(base, "..", "Resources"))
+        if (
+            not os.path.isdir(os.path.join(base, "detections"))
+            and os.path.isdir(os.path.join(res_dir, "detections"))
+        ):
+            return res_dir
+        return base
 
     # ── PyInstaller ───────────────────────────────────────────────────────
     if getattr(sys, 'frozen', False):

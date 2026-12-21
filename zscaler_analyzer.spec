@@ -14,7 +14,8 @@ import os
 from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
-repo_root = os.path.dirname(os.path.abspath(SPECPATH))
+_spec_abs = os.path.abspath(SPECPATH)
+repo_root = _spec_abs if os.path.isdir(_spec_abs) else os.path.dirname(_spec_abs)
 
 # Dynamically collect all YAML + MD files from detections/
 detections_dir = os.path.join(repo_root, 'detections')
@@ -33,6 +34,10 @@ root_yamls = [
 
 templates_dir = os.path.join(repo_root, 'zscaler_analyzer', 'templates')
 template_data = [(templates_dir, os.path.join('zscaler_analyzer', 'templates'))] if os.path.isdir(templates_dir) else []
+
+assert detection_files, f"No detection YAML files found in {detections_dir}"
+assert root_yamls, f"No root YAML config files found in {repo_root}"
+assert template_data, f"No HTML templates found in {templates_dir}"
 
 # Entry point: the package's __main__.py
 a = Analysis(

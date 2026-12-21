@@ -55,17 +55,25 @@ if "%BUILD_GUI%"=="true" (
     set ENTRY_POINT=zscaler_analyzer\__main__.py
 )
 
-REM -- Check Python ------------------------------------------------------------
-set PYTHON=
-where python >nul 2>&1 && set PYTHON=python
+REM -- Check Python (skip WindowsApps Store execution-alias stubs) ----------
+set "PYTHON="
+python -c "import sys" >nul 2>&1 && set "PYTHON=python"
 if "%PYTHON%"=="" (
-    where python3 >nul 2>&1 && set PYTHON=python3
+    python3 -c "import sys" >nul 2>&1 && set "PYTHON=python3"
+)
+if "%PYTHON%"=="" (
+    py -3 -c "import sys" >nul 2>&1 && set "PYTHON=py -3"
+)
+if "%PYTHON%"=="" (
+    for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
+        if exist "%%~fD\python.exe" set "PYTHON="%%~fD\python.exe""
+    )
 )
 if "%PYTHON%"=="" (
     echo [x] Python not found. Install Python 3.10+ first.
     exit /b 1
 )
-for /f "tokens=*" %%v in ('%PYTHON% -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"') do set PY_VERSION=%%v
+for /f "usebackq tokens=*" %%v in (`%PYTHON% -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"`) do set PY_VERSION=%%v
 %PYTHON% -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
 if errorlevel 1 (
     echo [x] Python 3.10+ is required ^(found %PY_VERSION%^).
@@ -131,15 +139,20 @@ if "%COMPILER%"=="" (
     if not errorlevel 1 (
         set COMPILER=nuitka
     ) else (
-        where pyinstaller >nul 2>&1
+        %PYTHON% -m PyInstaller --version >nul 2>&1
         if not errorlevel 1 (
             set COMPILER=pyinstaller
         ) else (
-            echo [x] Neither Nuitka nor PyInstaller found.
-            echo     Install one:
-            echo       pip install nuitka
-            echo       pip install pyinstaller
-            exit /b 1
+            where pyinstaller >nul 2>&1
+            if not errorlevel 1 (
+                set COMPILER=pyinstaller
+            ) else (
+                echo [x] Neither Nuitka nor PyInstaller found.
+                echo     Install one:
+                echo       pip install nuitka
+                echo       pip install pyinstaller
+                exit /b 1
+            )
         )
     )
 )
@@ -185,7 +198,7 @@ if "%COMPILER%"=="nuitka" (
 
 REM -- Build with PyInstaller --------------------------------------------------
 if "%COMPILER%"=="pyinstaller" (
-    where pyinstaller >nul 2>&1
+    %PYTHON% -m PyInstaller --version >nul 2>&1
     if errorlevel 1 (
         echo [!] PyInstaller not installed. Installing...
         %PYTHON% -m pip install pyinstaller --quiet
@@ -200,7 +213,7 @@ if "%COMPILER%"=="pyinstaller" (
         set "ADDDATA=!ADDDATA! --add-data %%f;detections"
     )
 
-    set PI_CMD=pyinstaller --name %OUTPUT_NAME% --hidden-import=yaml --hidden-import=sqlite3 --collect-submodules=zscaler_analyzer --collect-submodules=sift !ADDDATA!
+    set PI_CMD=%PYTHON% -m PyInstaller --noconfirm --specpath build --name %OUTPUT_NAME% --hidden-import=yaml --hidden-import=sqlite3 --collect-submodules=zscaler_analyzer --collect-submodules=sift !ADDDATA!
 
     set PI_CMD=!PI_CMD! --hidden-import=jinja2 --add-data zscaler_analyzer\templates;zscaler_analyzer\templates --add-data product.yaml;. --add-data timeline.yaml;. --add-data gap_exclusions.yaml;.
 

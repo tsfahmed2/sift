@@ -94,3 +94,123 @@ jobs:
                --json-output /tmp/iot_report.json
           test -s /tmp/iot_report.html
           test -s /tmp/iot_report.json
+
+  gui-e2e:
+    name: GUI Build & E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux Xvfb display server
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+
+      - name: Install GUI build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[report]" pyinstaller
+
+      - name: Compile GUI binary (Linux & macOS via build.sh + sift_gui.spec)
+        if: runner.os != 'Windows'
+        run: |
+          chmod +x build.sh
+          ./build.sh --gui --pyinstaller
+          test -x dist/sift_gui
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            python -m PyInstaller --noconfirm sift_gui.spec
+            test -x dist/Sift.app/Contents/MacOS/sift_gui
+          fi
+
+      - name: Compile GUI binary (Windows via build.bat + sift_gui.spec)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c "build.bat --gui --pyinstaller"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist\sift_gui.exe")) { throw "Missing dist\sift_gui.exe" }
+          python -m PyInstaller --noconfirm sift_gui.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist\sift_gui.exe")) { throw "Missing spec-built dist\sift_gui.exe" }
+
+      - name: Out-of-tree compiled GUI end-to-end verification
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, pathlib, platform, shutil, subprocess, sys, tempfile
+          try:
+              sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+          except (AttributeError, OSError):
+              pass
+
+          repo = pathlib.Path.cwd().resolve()
+          sys_name = platform.system()
+
+          with tempfile.TemporaryDirectory(prefix="sift_gui_ci_e2e_") as td:
+              tp = pathlib.Path(td)
+              targets = []
+              if sys_name == "Windows":
+                  dst = tp / "sift_gui.exe"
+                  shutil.copy2(repo / "dist" / "sift_gui.exe", dst)
+                  targets.append(("Windows standalone .exe", dst))
+              elif sys_name == "Darwin":
+                  dst_bin = tp / "sift_gui"
+                  shutil.copy2(repo / "dist" / "sift_gui", dst_bin)
+                  targets.append(("macOS standalone binary", dst_bin))
+                  dst_app = tp / "Sift.app"
+                  shutil.copytree(repo / "dist" / "Sift.app", dst_app, symlinks=True)
+                  targets.append(("macOS Sift.app bundle", dst_app / "Contents" / "MacOS" / "sift_gui"))
+              else:
+                  dst = tp / "sift_gui"
+                  shutil.copy2(repo / "dist" / "sift_gui", dst)
+                  targets.append(("Linux standalone binary", dst))
+
+              for label, exe in targets:
+                  print(f"\n=== Verifying {label}: {exe} ({exe.stat().st_size:,} bytes) ===")
+                  work_bundle = tp / f"bundle_{len(list(tp.iterdir()))}"
+                  shutil.copytree(repo / "examples" / "sase_darkwake_bundle", work_bundle)
+                  rep_out = tp / f"report_{len(list(tp.iterdir()))}.html"
+
+                  gui_cmd = [str(exe), "--gui-smoke-test", str(work_bundle), "--smoke-output", str(rep_out)]
+                  if sys_name == "Linux":
+                      gui_cmd = ["xvfb-run", "-a"] + gui_cmd
+
+                  checks = [
+                      ("--cli --validate-detections", [str(exe), "--cli", "--validate-detections"]),
+                      ("--cli evaluate", [str(exe), "--cli", "evaluate", str(repo / "regression" / "synthetic_benchmark_corpus.yaml")]),
+                      ("--cli ablate", [str(exe), "--cli", "ablate", str(repo / "examples" / "linux_systemd_bundle"), "--product-dir", str(repo / "examples" / "linux_systemd_product")]),
+                      ("--gui-smoke-test (live Tkinter window + subprocess + HTML report)", gui_cmd),
+                  ]
+                  for chk_name, cmd in checks:
+                      res = subprocess.run(
+                          cmd,
+                          cwd=str(tp),
+                          capture_output=True,
+                          text=True,
+                          encoding="utf-8",
+                          errors="replace",
+                          timeout=150,
+                      )
+                      print(f"  [{chk_name}] rc={res.returncode}")
+                      if res.returncode != 0:
+                          print("STDOUT:\n", res.stdout)
+                          print("STDERR:\n", res.stderr)
+                          sys.exit(res.returncode)
+
+                  assert rep_out.is_file() and rep_out.stat().st_size > 15_000, f"Invalid report: {rep_out}"
+                  html_txt = rep_out.read_text(encoding="utf-8", errors="replace")
+                  assert "ZIA-010" in html_txt, "Expected root cause ZIA-010 missing from GUI HTML report"
+                  print(f"  PASS: {label} generated {rep_out.stat().st_size:,}-byte HTML report out-of-tree!")
+          PY

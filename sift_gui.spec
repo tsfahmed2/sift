@@ -4,20 +4,22 @@ PyInstaller spec file for Sift — GUI.
 
 Build:
   pip install jinja2   # required dependency
-  pyinstaller sift_gui.spec
+  pyinstaller --noconfirm sift_gui.spec
 """
 
 import os
+import sys
 from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
-repo_root = os.path.dirname(os.path.abspath(SPECPATH))
+_spec_abs = os.path.abspath(SPECPATH)
+repo_root = _spec_abs if os.path.isdir(_spec_abs) else os.path.dirname(_spec_abs)
 
 # Dynamically collect all YAML + MD files from detections/
 detections_dir = os.path.join(repo_root, 'detections')
 detection_files = []
 if os.path.isdir(detections_dir):
-    for fname in os.listdir(detections_dir):
+    for fname in sorted(os.listdir(detections_dir)):
         if fname.endswith('.yaml') or fname.endswith('.md'):
             src = os.path.join(detections_dir, fname)
             detection_files.append((src, 'detections'))
@@ -32,6 +34,10 @@ root_yamls = [
 # Jinja2 HTML templates
 templates_dir = os.path.join(repo_root, 'zscaler_analyzer', 'templates')
 template_data = [(templates_dir, os.path.join('zscaler_analyzer', 'templates'))] if os.path.isdir(templates_dir) else []
+
+assert detection_files, f"No detection YAML files found in {detections_dir}"
+assert root_yamls, f"No root YAML config files found in {repo_root}"
+assert template_data, f"No HTML templates found in {templates_dir}"
 
 a = Analysis(
     ['sift_gui.py'],
@@ -70,3 +76,17 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
 )
+
+if sys.platform == 'darwin':
+    app = BUNDLE(
+        exe,
+        name='Sift.app',
+        icon=None,
+        bundle_identifier='io.github.tsfahmed2.sift',
+        info_plist={
+            'CFBundleName': 'Sift',
+            'CFBundleDisplayName': 'Sift',
+            'CFBundleShortVersionString': '3.8.1',
+            'NSHighResolutionCapable': True,
+        },
+    )

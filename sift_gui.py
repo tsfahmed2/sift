@@ -32,6 +32,30 @@ import queue
 from pathlib import Path
 from typing import Optional, List, Tuple
 
+
+def _ensure_std_streams() -> None:
+    """Ensure sys.stdout/sys.stderr are valid streams in windowed (--disable-console) builds."""
+    need_console = any(
+        flag in sys.argv for flag in ("--cli", "--gui-smoke-test", "--help", "-h")
+    )
+    if sys.platform == "win32" and need_console and (sys.stdout is None or sys.stderr is None):
+        try:
+            import ctypes
+            if ctypes.windll.kernel32.AttachConsole(-1):
+                if sys.stdout is None:
+                    sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace")
+                if sys.stderr is None:
+                    sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+
+
+_ensure_std_streams()
+
 # Import analyzer so Nuitka compiles it into the binary
 try:
     import zscaler_analyzer  # noqa: F401 — imported for Nuitka compilation
@@ -203,22 +227,18 @@ def _detect_local_log_dir() -> Optional[str]:
 
 
 def _get_self_cmd() -> List[str]:
-    """Return the command to re-invoke this script in --cli mode.
+    """Return the command to re-invoke Sift in --cli mode from any working directory.
 
-    Dev mode (python interpreter):  [python3, -m, zscaler_analyzer]
+    Dev mode (python interpreter):  [python3, -B, /abs/path/to/sift_gui.py, --cli]
     Compiled (Nuitka/.app/exe):     [/path/to/binary]  (--cli added by _build_cmd)
     """
     exe_name = os.path.basename(sys.executable).lower()
     is_python_interpreter = exe_name.startswith("python")
 
     if is_python_interpreter:
-        # Dev mode — call the analyzer as a package module (no --cli needed)
-        if ANALYZER_AVAILABLE:
-            return [sys.executable, "-m", "zscaler_analyzer"]
-        return [sys.executable, os.path.abspath(__file__)]
-    else:
-        # Compiled binary (Nuitka, PyInstaller) — call self, _build_cmd adds --cli
-        return [sys.executable]
+        return [sys.executable, "-B", os.path.abspath(__file__), "--cli"]
+    # Compiled binary (Nuitka, PyInstaller) — call self, _build_cmd adds --cli
+    return [sys.executable]
 
 
 def _is_elevated() -> bool:
@@ -273,12 +293,15 @@ class Theme:
     STOP_HVR    = "#e74c3c"
 
     W = platform.system() == "Windows"
-    FONT        = ("Segoe UI", 10) if W else ("SF Pro Text", 12)
-    FONT_SM     = ("Segoe UI", 9)  if W else ("SF Pro Text", 11)
-    FONT_LG     = ("Segoe UI", 13, "bold") if W else ("SF Pro Text", 15, "bold")
-    FONT_XL     = ("Segoe UI", 18, "bold") if W else ("SF Pro Text", 20, "bold")
-    FONT_MONO   = ("Consolas", 9)  if W else ("SF Mono", 11)
-    FONT_MONO_SM = ("Consolas", 8) if W else ("SF Mono", 10)
+    M = platform.system() == "Darwin"
+    _SANS = "Segoe UI" if W else ("SF Pro Text" if M else "DejaVu Sans")
+    _MONO = "Consolas" if W else ("SF Mono" if M else "Liberation Mono")
+    FONT         = (_SANS, 10) if not M else (_SANS, 12)
+    FONT_SM      = (_SANS, 9)  if not M else (_SANS, 11)
+    FONT_LG      = (_SANS, 13, "bold") if not M else (_SANS, 15, "bold")
+    FONT_XL      = (_SANS, 18, "bold") if not M else (_SANS, 20, "bold")
+    FONT_MONO    = (_MONO, 9)  if not M else (_MONO, 11)
+    FONT_MONO_SM = (_MONO, 8)  if not M else (_MONO, 10)
 
 
 # ---------------------------------------------------------------------------
@@ -317,10 +340,21 @@ def _styled_button(parent, text, command, bg=None, **kw):
 # ---------------------------------------------------------------------------
 def _get_bundled_detections_dir() -> str:
     """Return the BUNDLED (read-only) detections/ directory."""
-    if getattr(sys, 'frozen', False):
-        base = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
-    elif "__compiled__" in dir():
+    if ANALYZER_AVAILABLE:
+        try:
+            from zscaler_analyzer.paths import _get_bundled_detections_dir as _pkg_bundled_dir
+            d = _pkg_bundled_dir()
+            if os.path.isdir(d):
+                return d
+        except Exception:
+            pass
+    if "__compiled__" in globals():
         base = os.path.dirname(os.path.abspath(__file__))
+        res_dir = os.path.normpath(os.path.join(base, "..", "Resources"))
+        if not os.path.isdir(os.path.join(base, "detections")) and os.path.isdir(os.path.join(res_dir, "detections")):
+            base = res_dir
+    elif getattr(sys, 'frozen', False):
+        base = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
     else:
         base = os.path.dirname(os.path.abspath(__file__))
     d = os.path.join(base, "detections")
@@ -3758,7 +3792,34 @@ def _configure_ttk_style():
 ZscalerAnalyzerApp = SiftApp
 
 
+def _parse_gui_smoke_args(argv: List[str]) -> Tuple[Optional[str], Optional[str]]:
+    """Parse optional ``--gui-smoke-test <bundle_dir> [--smoke-output <report.html>]``."""
+    smoke_bundle: Optional[str] = None
+    smoke_output: Optional[str] = None
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--gui-smoke-test" and i + 1 < len(argv):
+            smoke_bundle = argv[i + 1]
+            i += 2
+            continue
+        if argv[i].startswith("--gui-smoke-test="):
+            smoke_bundle = argv[i].split("=", 1)[1]
+            i += 1
+            continue
+        if argv[i] == "--smoke-output" and i + 1 < len(argv):
+            smoke_output = argv[i + 1]
+            i += 2
+            continue
+        if argv[i].startswith("--smoke-output="):
+            smoke_output = argv[i].split("=", 1)[1]
+            i += 1
+            continue
+        i += 1
+    return smoke_bundle, smoke_output
+
+
 def main():
+    smoke_bundle, smoke_output = _parse_gui_smoke_args(sys.argv[1:])
     app = SiftApp()
     _configure_ttk_style()
 
@@ -3773,11 +3834,94 @@ def main():
         app.destroy()
     app.protocol("WM_DELETE_WINDOW", _on_close)
 
+    smoke_rc = [0]
+    if smoke_bundle is not None:
+        import shutil as _shutil
+        import time as _time
+
+        bundle_abs = os.path.abspath(os.path.expanduser(smoke_bundle))
+        if not os.path.isdir(bundle_abs):
+            print(f"[GUI SMOKE] ERROR: bundle directory not found: {bundle_abs}", file=sys.stderr)
+            app.destroy()
+            sys.exit(2)
+
+        def _start_smoke():
+            try:
+                app.update_idletasks()
+                det_dir = _get_bundled_detections_dir()
+                if not os.path.isdir(det_dir):
+                    raise RuntimeError(f"Bundled detections dir missing: {det_dir}")
+                from zscaler_analyzer.loaders import ISSUE_DEFINITIONS
+                if len(ISSUE_DEFINITIONS) < 10:
+                    raise RuntimeError(f"Too few detections loaded in GUI: {len(ISSUE_DEFINITIONS)}")
+
+                # Exercise tab switching (Analyze -> Detection Editor -> Analyze)
+                if hasattr(app, "_switch_main_tab"):
+                    for tab_key in list(getattr(app, "_main_tab_frames", {}).keys()):
+                        app._switch_main_tab(tab_key)
+                        app.update_idletasks()
+                    if "analyze" in getattr(app, "_main_tab_frames", {}):
+                        app._switch_main_tab("analyze")
+                        app.update_idletasks()
+
+                app.auto_open_var.set(False)
+                app.mode_var.set("folder")
+                app._on_mode_change()
+                app.selected_dir = bundle_abs
+                app.dir_var.set(bundle_abs)
+                app._run_analysis()
+                if not app.running:
+                    raise RuntimeError("GUI _run_analysis() did not transition to running state")
+                started = _time.monotonic()
+
+                def _poll_smoke():
+                    if app.running:
+                        if _time.monotonic() - started > 90.0:
+                            smoke_rc[0] = 1
+                            print("[GUI SMOKE] ERROR: timed out waiting for GUI subprocess", file=sys.stderr)
+                            app._stop_analysis()
+                            _on_close()
+                            return
+                        app.after(120, _poll_smoke)
+                        return
+                    try:
+                        if not app.output_path or not os.path.isfile(app.output_path):
+                            raise RuntimeError(f"Report not generated: {app.output_path!r} (status={app.status_var.get()!r})")
+                        sz = os.path.getsize(app.output_path)
+                        if sz < 4096:
+                            raise RuntimeError(f"Generated report unexpectedly small ({sz} bytes): {app.output_path}")
+                        log_snapshot = app.log_text.get("1.0", "end")
+                        if "Analysis complete" not in log_snapshot:
+                            raise RuntimeError(f"GUI log widget missing completion banner: {log_snapshot[-400:]!r}")
+                        if smoke_output:
+                            out_abs = os.path.abspath(os.path.expanduser(smoke_output))
+                            os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
+                            _shutil.copy2(app.output_path, out_abs)
+                        print(
+                            f"[GUI SMOKE] PASS ({platform.system()}) — "
+                            f"loaded {len(ISSUE_DEFINITIONS)} rules, report={app.output_path} ({sz:,} bytes)"
+                        )
+                    except Exception as exc:
+                        smoke_rc[0] = 1
+                        print(f"[GUI SMOKE] FAIL: {exc}", file=sys.stderr)
+                    finally:
+                        _on_close()
+
+                app.after(120, _poll_smoke)
+            except Exception as exc:
+                smoke_rc[0] = 1
+                print(f"[GUI SMOKE] FAIL during setup: {exc}", file=sys.stderr)
+                _on_close()
+
+        app.after(100, _start_smoke)
+
     _gui_phase("mainloop_start")
     try:
         app.mainloop()
     finally:
         _gui_diag_finish()
+    if smoke_bundle is not None and smoke_rc[0] != 0:
+        sys.exit(smoke_rc[0])
 
 
 if __name__ == "__main__":

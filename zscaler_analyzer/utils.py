@@ -56,7 +56,7 @@ def _setup_logging(
         except Exception:
             pass
 
-    if not silent:
+    if not silent and sys.stdout is not None:
         _console_handler = logging.StreamHandler(sys.stdout)
         _console_handler.setLevel(logging.DEBUG)
         _console_handler.setFormatter(fmt)
