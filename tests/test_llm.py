@@ -315,9 +315,17 @@ def test_product_dir_without_settings_file_is_an_error(tmp_path):
 # ── a log format Sift cannot split into records ──────────────────────────────
 
 def test_merged_log_file_is_reported_not_analysed_silently():
-    from zscaler_analyzer.collectors import _merged_warning
-    odd = ["(P1-T2)Info ( 10): 06/09/26 10:00:%02d:123 portal ok" % i for i in range(53)]
-    assert "53 carry a time" in _merged_warning("/b/PanGPS.log", odd, 1)
+    from zscaler_analyzer.collectors import LogCollector, _merged_warning
+
+    # Palo Alto GlobalProtect (P1-T2) lines are now natively split into records
+    gp_lines = ["(P1-T2)Info ( 10): 06/09/26 10:00:%02d:123 portal ok" % i for i in range(53)]
+    gp_joined = LogCollector._join_wrapped_lines(gp_lines)
+    assert len(gp_joined) == 53
+    assert _merged_warning("/b/PanGPS.log", gp_lines, len(gp_joined)) is None
+
+    # A genuinely unrecognized prefix carrying a time-of-day still triggers the collapse warning
+    odd = ["[REC#%03d @ 10:00:%02d] custom daemon event" % (i, i) for i in range(53)]
+    assert "53 carry a time" in _merged_warning("/b/custom_daemon.log", odd, 1)
     assert _merged_warning("/b/client.log", odd, 50) is None       # normal wrapping
     assert _merged_warning("/b/crash.ips", odd, 1) is None         # not a line log
     assert _merged_warning("/b/tiny.log", odd[:5], 1) is None      # too small to judge
