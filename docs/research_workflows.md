@@ -8,6 +8,9 @@ Quantify how clock calibration, sleep/dark-wake isolation, causal dependency edg
 # Default SASE dark-wake bundle
 sift ablate examples/sase_darkwake_bundle
 
+# Palo Alto GlobalProtect client bundle (PanGPS/PanGPA/PanGPHip + Modern Standby)
+sift ablate examples/palo_alto_gp_bundle --product palo_alto_gp
+
 # Vendor-neutral Linux systemd + NetworkManager + OpenTelemetry bundle
 sift ablate examples/linux_systemd_bundle \
     --product-dir examples/linux_systemd_product \

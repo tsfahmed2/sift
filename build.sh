@@ -148,6 +148,9 @@ if [ "$COMPILER" = "nuitka" ]; then
     NUITKA_ARGS=(
         --include-data-dir=detections=detections
         --include-data-dir=zscaler_analyzer/templates=zscaler_analyzer/templates
+        --include-data-dir=examples/palo_alto_gp_product=examples/palo_alto_gp_product
+        --include-data-dir=examples/linux_systemd_product=examples/linux_systemd_product
+        --include-data-dir=examples/iot_gateway_product=examples/iot_gateway_product
         --include-package=zscaler_analyzer
         --include-package=sift
         --include-module=yaml
@@ -216,6 +219,16 @@ elif [ "$COMPILER" = "pyinstaller" ]; then
     # Add YAML data files (separator is : on macOS/Linux; use absolute paths for --specpath)
     for f in detections/*.yaml detections/*.md; do
         [ -f "$f" ] && PYINSTALLER_ARGS+=(--add-data "$SCRIPT_DIR/$f:detections")
+    done
+
+    # Bundle built-in secondary product packs (e.g. Palo Alto GlobalProtect, Linux/OTLP, Edge IoT)
+    for pdir in examples/*_product; do
+        if [ -f "$pdir/product.yaml" ]; then
+            PYINSTALLER_ARGS+=(--add-data "$SCRIPT_DIR/$pdir/product.yaml:$pdir")
+            for gf in "$pdir"/detections/*.yaml; do
+                [ -f "$gf" ] && PYINSTALLER_ARGS+=(--add-data "$SCRIPT_DIR/$gf:$pdir/detections")
+            done
+        fi
     done
 
     # Include all package submodules dynamically for PyInstaller

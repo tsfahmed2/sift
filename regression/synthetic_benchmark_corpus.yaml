@@ -30,3 +30,20 @@ cases:
     healthy_baseline: true
     must_not_fire: ["LNX-NET-002", "LNX-DNS-001", "LNX-RPC-005", "LNX-POOL-006", "LNX-SLP-009"]
     expected_root_causes: []
+
+  - name: "Palo Alto GlobalProtect Underlay Roam & IPSec-to-SSL Fallback Cascade"
+    product_dir: "../examples/palo_alto_gp_product"
+    bundle_dir: "../examples/palo_alto_gp_bundle"
+    must_fire: ["PAN-GP-010", "PAN-GP-003", "PAN-GP-005", "PAN-GP-006", "PAN-GP-007", "PAN-GP-008", "PAN-GP-011", "PAN-GP-012"]
+    must_not_fire: ["PAN-GP-001", "PAN-GP-002", "PAN-GP-004", "PAN-GP-009"]
+    expected_root_causes: ["PAN-GP-010"]
+    clock: "utc"
+    sleep_time: ["PAN-GP-011", "PAN-GP-012"]
+    not_sleep_time: ["PAN-GP-010", "PAN-GP-003", "PAN-GP-005", "PAN-GP-006", "PAN-GP-007", "PAN-GP-008"]
+
+  - name: "Healthy Palo Alto GlobalProtect Baseline (Zero False Positives)"
+    product_dir: "../examples/palo_alto_gp_product"
+    bundle_dir: "../examples/palo_alto_gp_healthy_bundle"
+    healthy_baseline: true
+    must_not_fire: ["PAN-GP-001", "PAN-GP-003", "PAN-GP-005", "PAN-GP-006", "PAN-GP-007", "PAN-GP-010", "PAN-GP-011"]
+    expected_root_causes: []

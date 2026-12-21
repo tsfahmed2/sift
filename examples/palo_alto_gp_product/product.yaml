@@ -1,0 +1,77 @@
+analyzer_name: "Sift"
+product_name: "Palo Alto GlobalProtect"
+product_full_name: "Palo Alto Networks GlobalProtect & Prisma Access Client"
+report_title: "Palo Alto GlobalProtect Diagnostic Report"
+report_filename_prefix: "globalprotect_report"
+cef_vendor: "PaloAltoNetworks"
+cef_product: "GlobalProtect"
+
+log_dirs:
+  macos:
+    - "/Library/Logs/PaloAltoNetworks/GlobalProtect"
+    - "~/Library/Logs/PaloAltoNetworks/GlobalProtect"
+    - "/Library/Application Support/PaloAltoNetworks/GlobalProtect"
+  windows:
+    - "%ProgramFiles%/Palo Alto Networks/GlobalProtect"
+    - "%LOCALAPPDATA%/Palo Alto Networks/GlobalProtect"
+    - "%ProgramData%/Palo Alto Networks/GlobalProtect"
+  linux:
+    - "/opt/paloaltonetworks/globalprotect"
+    - "~/.GlobalProtect"
+    - "/var/log/paloaltonetworks"
+
+process_names:
+  - "PanGPS"
+  - "PanGPA"
+  - "PanGPHip"
+  - "PanGPHipMp"
+
+log_file_patterns:
+  - "PanGPS*.log*"
+  - "PanGPA*.log*"
+  - "PanGPHip*.log*"
+  - "PanGPInstall*.log*"
+  - "pan_gp_*.log*"
+  - "PanGP_Network*.txt"
+  - "routePrint*.txt"
+  - "ipconfig*.txt"
+  - "ifconfig*.txt"
+  - "netstat*.txt"
+  - "system_info*.txt"
+  - "gp_power_events.db"
+  - "*.log"
+  - "*.log.gz"
+  - "*.log.zip"
+  - "*.evtx"
+  - "*.pcap"
+  - "*.pcapng"
+  - "*.har"
+
+timestamp_formats:
+  - regex: '\((?:P\d+-)?T[0-9A-Fa-fx]+\)[^\n]{0,40}?(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2})'
+    strptime: "%m/%d/%Y %H:%M:%S"
+    line_start_regex: '^\s*\((?:P\d+-)?T[0-9A-Fa-fx]+\)'
+  - regex: '\((?:P\d+-)?T[0-9A-Fa-fx]+\)[^\n]{0,40}?(\d{2}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})'
+    strptime: "%m/%d/%y %H:%M:%S"
+    line_start_regex: '^\s*\((?:P\d+-)?T[0-9A-Fa-fx]+\)'
+
+skip_substrings:
+  - "<portal-config>"
+  - "<pan-gp-config>"
+  - "GP_STATIC_XML_CONFIG_DUMP"
+
+power_state:
+  client_logs: "^(?:PanGPS|PanGPHip)"
+  sleep_patterns:
+    - "Power event received: PBT_APMSUSPEND|System entering Modern Standby"
+  wake_patterns:
+    - "Power event received: PBT_APMRESUMEAUTOMATIC|System resumed from Modern Standby"
+  running_patterns:
+    - "PanGPS active user session unlocked and tunnel monitor resumed"
+  ledger:
+    file: "gp_power_events.db"
+    table: "GP_POWER_LEDGER"
+    time_column: "EPOCH_MS"
+    name_column: "POWER_EVENT"
+    suspend_event: "os_modern_standby_enter"
+    resume_event: "os_modern_standby_exit"

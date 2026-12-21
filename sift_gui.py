@@ -2406,6 +2406,24 @@ class SiftApp(tk.Tk):
                      state="readonly").grid(row=0, column=1, sticky="w")
         _label_sm(r3, "seconds").grid(row=0, column=2, sticky="w", padx=(4, 20))
 
+        _label(r3, "Product pack:").grid(row=0, column=3, sticky="w", padx=(0, 6))
+        pack_choices = ["default", "palo_alto_gp", "linux_systemd", "iot_gateway"]
+        if ANALYZER_AVAILABLE:
+            try:
+                from zscaler_analyzer.product_config import list_builtin_products
+                for pname, _ in list_builtin_products():
+                    if pname not in pack_choices:
+                        pack_choices.append(pname)
+            except Exception:
+                pass
+        self.product_pack_var = tk.StringVar(value="default")
+        ttk.Combobox(r3, textvariable=self.product_pack_var, width=16,
+                     values=pack_choices, state="normal").grid(row=0, column=4, sticky="w")
+        tk.Button(r3, text="Custom…", font=Theme.FONT_SM,
+                  bg=Theme.BG_CARD, fg=Theme.FG, relief="flat", bd=1,
+                  highlightbackground=Theme.BORDER,
+                  command=self._browse_product_pack).grid(row=0, column=5, sticky="w", padx=(6, 0))
+
         # Report outputs
         tk.Frame(card, bg=Theme.BORDER, height=1).pack(fill="x", pady=(10, 6))
         _label_sm(card, "Report outputs:").pack(anchor="w")
@@ -2766,6 +2784,20 @@ class SiftApp(tk.Tk):
         )
         if path:
             self.ignore_path_var.set(path)
+
+    def _browse_product_pack(self):
+        d = filedialog.askdirectory(
+            title="Select Sift Product Pack Directory (containing product.yaml)"
+        )
+        if not d:
+            return
+        if not os.path.isfile(os.path.join(d, "product.yaml")):
+            messagebox.showwarning(
+                "Missing product.yaml",
+                f"Selected folder does not contain product.yaml:\n\n{d}",
+            )
+            return
+        self.product_pack_var.set(d)
 
     def _open_recent_runs_dialog(self):
         """Show the last 20 analysis runs with one-click reopen or bundle reload."""
@@ -3226,6 +3258,17 @@ class SiftApp(tk.Tk):
         if len(cmd) == 1:
             cmd.append("--cli")
 
+        prod_sel = (
+            getattr(self, "product_pack_var", None)
+            and self.product_pack_var.get().strip()
+        )
+        if prod_sel and prod_sel.lower() != "default":
+            cand_dir = os.path.expanduser(prod_sel)
+            if os.path.isfile(os.path.join(cand_dir, "product.yaml")):
+                cmd.extend(["--product-dir", os.path.abspath(cand_dir)])
+            else:
+                cmd.extend(["--product", prod_sel])
+
         # Multi-bundle modes short-circuit the single-bundle flow on the
         # analyzer side. `log_dir` here is a `;`-separated list of bundle
         # paths produced by the multi-file picker in _browse(); we
@@ -3373,6 +3416,17 @@ class SiftApp(tk.Tk):
         cmd = _get_self_cmd()
         if len(cmd) == 1:
             cmd.append("--cli")
+
+        prod_sel = (
+            getattr(self, "product_pack_var", None)
+            and self.product_pack_var.get().strip()
+        )
+        if prod_sel and prod_sel.lower() != "default":
+            cand_dir = os.path.expanduser(prod_sel)
+            if os.path.isfile(os.path.join(cand_dir, "product.yaml")):
+                cmd.extend(["--product-dir", os.path.abspath(cand_dir)])
+            else:
+                cmd.extend(["--product", prod_sel])
         cmd.extend(["--trace-only", "--output", output_path])
         for tf in trace_paths:
             cmd.extend(["--trace-file", tf])
@@ -3792,10 +3846,11 @@ def _configure_ttk_style():
 ZscalerAnalyzerApp = SiftApp
 
 
-def _parse_gui_smoke_args(argv: List[str]) -> Tuple[Optional[str], Optional[str]]:
-    """Parse optional ``--gui-smoke-test <bundle_dir> [--smoke-output <report.html>]``."""
+def _parse_gui_smoke_args(argv: List[str]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Parse optional ``--gui-smoke-test <bundle_dir> [--smoke-output <report.html>] [--product <name>]``."""
     smoke_bundle: Optional[str] = None
     smoke_output: Optional[str] = None
+    smoke_product: Optional[str] = None
     i = 0
     while i < len(argv):
         if argv[i] == "--gui-smoke-test" and i + 1 < len(argv):
@@ -3814,12 +3869,20 @@ def _parse_gui_smoke_args(argv: List[str]) -> Tuple[Optional[str], Optional[str]
             smoke_output = argv[i].split("=", 1)[1]
             i += 1
             continue
+        if argv[i] in ("--product", "--product-dir") and i + 1 < len(argv):
+            smoke_product = argv[i + 1]
+            i += 2
+            continue
+        if argv[i].startswith("--product=") or argv[i].startswith("--product-dir="):
+            smoke_product = argv[i].split("=", 1)[1]
+            i += 1
+            continue
         i += 1
-    return smoke_bundle, smoke_output
+    return smoke_bundle, smoke_output, smoke_product
 
 
 def main():
-    smoke_bundle, smoke_output = _parse_gui_smoke_args(sys.argv[1:])
+    smoke_bundle, smoke_output, smoke_product = _parse_gui_smoke_args(sys.argv[1:])
     app = SiftApp()
     _configure_ttk_style()
 
@@ -3865,6 +3928,8 @@ def main():
                         app.update_idletasks()
 
                 app.auto_open_var.set(False)
+                if smoke_product and hasattr(app, "product_pack_var"):
+                    app.product_pack_var.set(smoke_product)
                 app.mode_var.set("folder")
                 app._on_mode_change()
                 app.selected_dir = bundle_abs

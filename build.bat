@@ -177,7 +177,7 @@ if "%COMPILER%"=="nuitka" (
         )
     )
 
-    set NUITKA_CMD=%PYTHON% -m nuitka --include-data-dir=detections=detections --include-data-dir=zscaler_analyzer\templates=zscaler_analyzer\templates --include-data-files=product.yaml=product.yaml --include-data-files=timeline.yaml=timeline.yaml --include-data-files=gap_exclusions.yaml=gap_exclusions.yaml --include-package=zscaler_analyzer --include-package=sift --include-module=yaml --include-module=sqlite3 --include-module=jinja2 --output-filename=%OUTPUT_NAME%.exe --remove-output --assume-yes-for-downloads
+    set NUITKA_CMD=%PYTHON% -m nuitka --include-data-dir=detections=detections --include-data-dir=zscaler_analyzer\templates=zscaler_analyzer\templates --include-data-dir=examples\palo_alto_gp_product=examples\palo_alto_gp_product --include-data-dir=examples\linux_systemd_product=examples\linux_systemd_product --include-data-dir=examples\iot_gateway_product=examples\iot_gateway_product --include-data-files=product.yaml=product.yaml --include-data-files=timeline.yaml=timeline.yaml --include-data-files=gap_exclusions.yaml=gap_exclusions.yaml --include-package=zscaler_analyzer --include-package=sift --include-module=yaml --include-module=sqlite3 --include-module=jinja2 --output-filename=%OUTPUT_NAME%.exe --remove-output --assume-yes-for-downloads
 
     if "%MODE%"=="onefile" (
         set NUITKA_CMD=!NUITKA_CMD! --standalone --onefile
@@ -213,6 +213,14 @@ if "%COMPILER%"=="pyinstaller" (
     set "ADDDATA="
     for %%f in (detections\*.yaml detections\*.md) do (
         set "ADDDATA=!ADDDATA! --add-data "%%~ff;detections""
+    )
+    for /d %%P in (examples\*_product) do (
+        if exist "%%~fP\product.yaml" (
+            set "ADDDATA=!ADDDATA! --add-data "%%~fP\product.yaml;examples\%%~nxP""
+            for %%g in ("%%~fP\detections\*.yaml") do (
+                set "ADDDATA=!ADDDATA! --add-data "%%~fg;examples\%%~nxP\detections""
+            )
+        )
     )
 
     set PI_CMD=%PYTHON% -m PyInstaller --noconfirm --specpath build --name %OUTPUT_NAME% --hidden-import=yaml --hidden-import=sqlite3 --collect-submodules=zscaler_analyzer --collect-submodules=sift !ADDDATA!

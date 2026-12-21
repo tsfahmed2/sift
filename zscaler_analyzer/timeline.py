@@ -24,12 +24,15 @@ _TS_PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})'), "%Y-%m-%d %H:%M:%S"),
     # Slash-separated date: 2026/03/30 14:14:04
     (re.compile(r'(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})'), "%Y/%m/%d %H:%M:%S"),
-    # GlobalProtect / prefixed-thread format: (P123-T456)Info( 1): 04/27/26 12:44:24:123
-    (re.compile(r'\(P\d+-T\d+\)[^\n]{0,30}?(\d{2}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})'), "%m/%d/%y %H:%M:%S"),
+    # GlobalProtect / prefixed-thread format (4-digit or 2-digit year):
+    #   (P123-T456)Info( 1): 04/27/2026 12:44:24:123  or  (T456) 04/27/26 12:44:24:123
+    (re.compile(r'\((?:P\d+-)?T[0-9A-Fa-fx]+\)[^\n]{0,40}?(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2})'), "%m/%d/%Y %H:%M:%S"),
+    (re.compile(r'\((?:P\d+-)?T[0-9A-Fa-fx]+\)[^\n]{0,40}?(\d{2}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})'), "%m/%d/%y %H:%M:%S"),
     # Windows Event CSV: 3/26/2026 10:40:02 AM
     (re.compile(r'(\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M)'), "%m/%d/%Y %I:%M:%S %p"),
-    # Numeric US date 24h: 04/27/2026 12:44:24
+    # Numeric US date 24h (4-digit or line-anchored 2-digit year): 04/27/2026 12:44:24 or 04/27/26 12:44:24:123
     (re.compile(r'(\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2})'), "%m/%d/%Y %H:%M:%S"),
+    (re.compile(r'^\s*(\d{2}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})'), "%m/%d/%y %H:%M:%S"),
     # RFC 3164 / BSD syslog with optional <pri>: <134>Mar 30 14:14:04 or Mar 30 14:14:04
     (re.compile(r'(?:<\d+>)?([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})'), None),  # needs year injection
     # Date/Time from .diag/.snapshot: 2026-03-29 03:16:34.570 -0500

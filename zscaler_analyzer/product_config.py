@@ -678,6 +678,41 @@ def timestamp_formats() -> List[Dict[str, str]]:
     return out
 
 
+_PRODUCT_ALIASES: Dict[str, str] = {
+    "globalprotect": "palo_alto_gp",
+    "global_protect": "palo_alto_gp",
+    "palo_alto": "palo_alto_gp",
+    "paloalto": "palo_alto_gp",
+    "pan_gp": "palo_alto_gp",
+    "pangp": "palo_alto_gp",
+    "linux": "linux_systemd",
+    "iot": "iot_gateway",
+}
+
+
+def list_builtin_products() -> List[Tuple[str, str]]:
+    """Return ``[(pack_name, abs_product_dir), ...]`` for shipped product packs."""
+    base = _get_base_dir()
+    examples_dirs = [os.path.join(base, "examples")]
+    res_examples = os.path.normpath(os.path.join(base, "..", "Resources", "examples"))
+    if os.path.isdir(res_examples) and res_examples not in examples_dirs:
+        examples_dirs.append(res_examples)
+    pkg_bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_bundled", "examples")
+    if os.path.isdir(pkg_bundled) and pkg_bundled not in examples_dirs:
+        examples_dirs.append(pkg_bundled)
+
+    found: Dict[str, str] = {}
+    for ex_dir in examples_dirs:
+        if not os.path.isdir(ex_dir):
+            continue
+        for entry in sorted(os.listdir(ex_dir)):
+            full = os.path.join(ex_dir, entry)
+            if os.path.isfile(os.path.join(full, "product.yaml")):
+                short = entry[:-8] if entry.endswith("_product") else entry
+                found.setdefault(short, os.path.abspath(full))
+    return sorted(found.items())
+
+
 def resolve_named_product(name: str) -> Optional[str]:
     """Resolve a named product pack (``--product NAME``) to a directory
     containing ``product.yaml``.
@@ -686,7 +721,9 @@ def resolve_named_product(name: str) -> Optional[str]:
       1. Direct directory path (if ``name`` is already a folder with ``product.yaml``)
       2. ``~/.sift/products/<name>`` (and ``%LOCALAPPDATA%/sift/products/<name>`` on Windows)
       3. ``<base_dir>/examples/<name>`` and ``<base_dir>/examples/<name>_product``
-      4. Installed Python entry points in group ``sift.products``
+         (including wheel ``_bundled/examples`` and macOS ``Resources/examples``)
+      4. Canonical aliases (e.g. ``globalprotect`` / ``palo_alto`` → ``palo_alto_gp``)
+      5. Installed Python entry points in group ``sift.products``
     """
     if not name:
         return None
@@ -694,15 +731,31 @@ def resolve_named_product(name: str) -> Optional[str]:
     if os.path.isfile(os.path.join(direct, "product.yaml")):
         return direct
 
-    candidates: List[str] = [
-        os.path.expanduser(f"~/.sift/products/{name}"),
-        os.path.join(_get_base_dir(), "examples", name),
-        os.path.join(_get_base_dir(), "examples", f"{name}_product"),
-    ]
-    if sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA")
-        if local:
-            candidates.insert(0, os.path.join(local, "sift", "products", name))
+    norm_key = name.strip().lower().replace("-", "_")
+    names_to_try = [name]
+    alias_target = _PRODUCT_ALIASES.get(norm_key)
+    if alias_target and alias_target not in names_to_try:
+        names_to_try.append(alias_target)
+
+    base = _get_base_dir()
+    pkg_bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_bundled")
+    res_dir = os.path.normpath(os.path.join(base, "..", "Resources"))
+
+    candidates: List[str] = []
+    for nm in names_to_try:
+        if sys.platform == "win32":
+            local = os.environ.get("LOCALAPPDATA")
+            if local:
+                candidates.append(os.path.join(local, "sift", "products", nm))
+        candidates.extend([
+            os.path.expanduser(f"~/.sift/products/{nm}"),
+            os.path.join(base, "examples", nm),
+            os.path.join(base, "examples", f"{nm}_product"),
+            os.path.join(pkg_bundled, "examples", nm),
+            os.path.join(pkg_bundled, "examples", f"{nm}_product"),
+            os.path.join(res_dir, "examples", nm),
+            os.path.join(res_dir, "examples", f"{nm}_product"),
+        ])
 
     for cand in candidates:
         if os.path.isfile(os.path.join(cand, "product.yaml")):
@@ -712,7 +765,7 @@ def resolve_named_product(name: str) -> Optional[str]:
         from importlib.metadata import entry_points
         eps = entry_points(group="sift.products")
         for ep in eps:
-            if ep.name == name:
+            if ep.name in names_to_try:
                 target = ep.load()
                 resolved = target() if callable(target) else str(target)
                 if resolved and os.path.isfile(os.path.join(str(resolved), "product.yaml")):

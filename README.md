@@ -5,8 +5,11 @@ logs and writes a self-contained HTML report of what went wrong: findings with
 evidence, likely root causes, and fixes. Detections are YAML files, so the
 engine can be pointed at another product without code changes.
 
-The detections shipped here are for Zscaler Client Connector, with some
-coverage of Cisco Secure Client and of macOS and Windows system logs.
+The default rulepack covers Zscaler Client Connector, Cisco Secure Client, and
+macOS / Windows system logs, and built-in `--product` packs ship for **Palo
+Alto GlobalProtect** (`--product palo_alto_gp` / `--product globalprotect`),
+**Linux `systemd` + `NetworkManager` + OpenTelemetry** (`--product linux_systemd`),
+and **Edge IoT Gateways** (`--product iot_gateway`).
 
 ## Install
 
@@ -50,9 +53,12 @@ sift test-rule edge_gateway_product/detections/rules.yaml edge_gateway_product/s
 sift compare bundle_a.zip bundle_b.zip
 sift trend day1.zip day2.zip day3.zip
 sift diff fix before.zip after.zip
+sift analyze GlobalProtectLogs.tgz --product palo_alto_gp --output gp_report.html
+sift ablate examples/palo_alto_gp_bundle --product globalprotect
 sift ablate examples/linux_systemd_bundle --product linux_systemd
 sift evaluate regression/synthetic_benchmark_corpus.yaml
 sift import-sigma rule.yml -o custom_product/detections/sigma.yaml
+sift validate --product palo_alto_gp
 sift validate --product linux_systemd
 sift mcp --allowed-root /path/to/bundles --redact
 
@@ -163,6 +169,7 @@ model.
 ```bash
 # scaffold a new product pack or use a named pack (--product NAME)
 sift init-product "My Gateway"
+sift analyze /path/to/GlobalProtectLogs.tgz --product palo_alto_gp --output gp_report.html
 sift analyze /path/to/logs --product-dir /path/to/product --output report.html
 sift analyze /path/to/logs --product iot_gateway --output report.html
 sift test-rule /path/to/product/detections/rules.yaml /path/to/logs/app.log

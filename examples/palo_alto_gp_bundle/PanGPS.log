@@ -1,0 +1,34 @@
+(P4812-T9104)Info ( 210): 06/11/26 01:00:00:120(+0200) PanGPS 6.2.4-c19 starting service; portal=gp.corp.example
+(P4812-T9104)Dump (  88): 06/11/26 01:00:05:120(+0200) <portal-config> SSL connect failed to portal template certificate verify failed </portal-config>
+(P4812-T9104)Info ( 518): 06/11/26 01:20:00:120(+0200) Power event received: PBT_APMSUSPEND
+(P4812-T9104)Warn ( 640): 06/11/26 02:05:00:120(+0200) Auto-reconnect to gateway failed: network unreachable during standby probe
+(P4812-T9104)Info ( 645): 06/11/26 02:05:02:120(+0200) Closing tunnel socket prior to OS suspend transition
+(P4812-T9104)Warn ( 640): 06/11/26 02:50:00:120(+0200) Auto-reconnect to gateway failed: network unreachable during standby probe
+(P4812-T9104)Info ( 645): 06/11/26 02:50:02:120(+0200) Closing tunnel socket prior to OS suspend transition
+(P4812-T9104)Warn ( 640): 06/11/26 03:35:00:120(+0200) Auto-reconnect to gateway failed: network unreachable during standby probe
+(P4812-T9104)Info ( 645): 06/11/26 03:35:02:120(+0200) Closing tunnel socket prior to OS suspend transition
+(P4812-T9104)Warn ( 640): 06/11/26 04:20:00:120(+0200) Auto-reconnect to gateway failed: network unreachable during standby probe
+(P4812-T9104)Info ( 645): 06/11/26 04:20:02:120(+0200) Closing tunnel socket prior to OS suspend transition
+(P4812-T9104)Warn ( 640): 06/11/26 05:05:00:120(+0200) Auto-reconnect to gateway failed: network unreachable during standby probe
+(P4812-T9104)Info ( 645): 06/11/26 05:05:02:120(+0200) Closing tunnel socket prior to OS suspend transition
+(P4812-T9104)Warn ( 640): 06/11/26 05:50:00:120(+0200) Auto-reconnect to gateway failed: network unreachable during standby probe
+(P4812-T9104)Info ( 645): 06/11/26 05:50:02:120(+0200) Closing tunnel socket prior to OS suspend transition
+(P4812-T9104)Info ( 524): 06/11/26 07:20:00:120(+0200) Power event received: PBT_APMRESUMEAUTOMATIC
+(P4812-T9104)Info ( 530): 06/11/26 07:20:02:120(+0200) PanGPS active user session unlocked and tunnel monitor resumed
+(P4812-T9104)Info ( 518): 06/11/26 09:00:00:120(+0200) Power event received: PBT_APMSUSPEND
+(P4812-T9104)Info ( 524): 06/11/26 09:15:00:120(+0200) Power event received: PBT_APMRESUMEAUTOMATIC
+(P4812-T9104)Info ( 530): 06/11/26 09:15:02:120(+0200) PanGPS active user session unlocked and tunnel monitor resumed
+(P4812-T9104)Info ( 518): 06/11/26 10:00:00:120(+0200) Power event received: PBT_APMSUSPEND
+(P4812-T9104)Info ( 524): 06/11/26 10:15:00:120(+0200) Power event received: PBT_APMRESUMEAUTOMATIC
+(P4812-T9104)Info ( 530): 06/11/26 10:15:02:120(+0200) PanGPS active user session unlocked and tunnel monitor resumed
+(P4812-T9104)Warn (1102): 06/11/26 15:20:10:120(+0200) IPSec UDP/4501 ESP probe timed out to gateway gw-eu-central.gpcloudservice.com
+(P4812-T9104)Warn (1118): 06/11/26 15:20:16:120(+0200) Falling back to SSL tunnel mode after IPSec transport failure
+(P4812-T9104)Error(1290): 06/11/26 15:20:20:120(+0200) Gateway keepalive/DPD response timeout waiting for tunnel peer
+(P4812-T9104)Warn (1410): 06/11/26 15:20:24:120(+0200) PanGP split-DNS resolver query failed status=SERVFAIL
+(P4812-T9104)Error(1290): 06/11/26 15:20:26:120(+0200) Gateway keepalive/DPD response timeout waiting for tunnel peer
+(P4812-T9104)Warn (1410): 06/11/26 15:20:30:120(+0200) PanGP split-DNS resolver query failed status=SERVFAIL
+(P4812-T9104)Error(1290): 06/11/26 15:20:32:120(+0200) Gateway keepalive/DPD response timeout waiting for tunnel peer
+(P4812-T9104)Warn (1410): 06/11/26 15:20:36:120(+0200) PanGP split-DNS resolver query failed status=SERVFAIL
+(P4812-T9104)Error(1290): 06/11/26 15:20:38:120(+0200) Gateway keepalive/DPD response timeout waiting for tunnel peer
+(P4812-T9104)Warn (1410): 06/11/26 15:20:42:120(+0200) PanGP split-DNS resolver query failed status=SERVFAIL
+(P4812-T9104)Error(1502): 06/11/26 15:20:48:120(+0200) Tunnel state changed: Connected -> Disconnected (reason: keepalive-timeout)

@@ -94,8 +94,8 @@ def test_counterfactual_ablation_engine_and_cli():
 def test_corpus_evaluation_and_llm_citation_groundedness():
     manifest = str(REPO_ROOT / "regression" / "synthetic_benchmark_corpus.yaml")
     summary = sift.evaluate_corpus([manifest])
-    assert summary["cases_evaluated"] == 4
-    assert summary["cases_passed"] == 4
+    assert summary["cases_evaluated"] == 6
+    assert summary["cases_passed"] == 6
     assert summary["detection"]["precision"] == 1.0
     assert summary["detection"]["recall"] == 1.0
     assert summary["detection"]["f1"] == 1.0
@@ -237,4 +237,34 @@ def test_signal_quality_readiness_validation():
     )
     assert bad_sq["analyzable"] is False
     assert bad_sq["collapsed_record_warnings"] == 1
+
+
+def test_palo_alto_globalprotect_pack_tgz_archive_and_ablation(tmp_path):
+    import tarfile
+    from zscaler_analyzer.product_config import resolve_named_product
+
+    gp_prod = resolve_named_product("globalprotect")
+    assert gp_prod is not None and Path(gp_prod).name == "palo_alto_gp_product"
+
+    # Pack examples/palo_alto_gp_bundle into an authentic GlobalProtectLogs.tgz archive
+    tgz_path = tmp_path / "GlobalProtectLogs.tgz"
+    src_bundle = REPO_ROOT / "examples" / "palo_alto_gp_bundle"
+    with tarfile.open(tgz_path, "w:gz") as tf:
+        for child in sorted(src_bundle.iterdir()):
+            tf.add(child, arcname=f"GlobalProtectLogs/{child.name}")
+
+    run = sift.analyze_bundle(str(tgz_path), product_dir=gp_prod)
+    assert run["signal_quality"]["analyzable"] is True
+    assert run["signal_quality"]["collapsed_record_warnings"] == 0
+    assert run["power_model"]["clock"]["client_log_clock"] == "utc"
+    assert [f["id"] for f in run["findings"] if f["is_root_cause"]] == ["PAN-GP-010"]
+    sleep_ids = sorted(f["id"] for f in run["findings"] if f["sleep_time"])
+    assert sleep_ids == ["PAN-GP-011", "PAN-GP-012"]
+
+    ablation = sift.run_ablation(str(src_bundle), product_dir=gp_prod)
+    by_cond = {c["condition"]: c for c in ablation["conditions"]}
+    assert by_cond["full_sift"]["root_cause_ids"] == ["PAN-GP-010"]
+    assert by_cond["full_sift"]["alert_compression_ratio"] == 8.0
+    assert by_cond["no_power_isolation"]["root_cause_ids"] == ["PAN-GP-010", "PAN-GP-011"]
+    assert by_cond["uncalibrated_clock"]["root_cause_ids"] == ["PAN-GP-003", "PAN-GP-010"]
 

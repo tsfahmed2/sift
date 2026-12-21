@@ -166,6 +166,35 @@ class TestGuiAndFrozenBuilds(unittest.TestCase):
             self.assertGreater(len(html_text), 10_000)
             self.assertIn("ZIA-010", html_text)
 
+            # Also verify GUI product-pack switching (--product palo_alto_gp)
+            gp_bundle = tmp_path / "palo_alto_gp_bundle"
+            shutil.copytree(REPO_ROOT / "examples" / "palo_alto_gp_bundle", gp_bundle)
+            gp_report = tmp_path / "gp_gui_smoke_report.html"
+            res_gp = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(REPO_ROOT / "sift_gui.py"),
+                    "--gui-smoke-test",
+                    str(gp_bundle),
+                    "--product",
+                    "palo_alto_gp",
+                    "--smoke-output",
+                    str(gp_report),
+                ],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=NO_BYTECODE_ENV,
+                timeout=120,
+            )
+            self.assertEqual(res_gp.returncode, 0, f"STDOUT:\n{res_gp.stdout}\nSTDERR:\n{res_gp.stderr}")
+            self.assertTrue(gp_report.is_file())
+            gp_html = gp_report.read_text(encoding="utf-8", errors="replace")
+            self.assertIn("PAN-GP-010", gp_html)
+
 
 if __name__ == "__main__":
     unittest.main()

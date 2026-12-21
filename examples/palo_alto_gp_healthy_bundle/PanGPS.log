@@ -1,0 +1,2 @@
+(P4812-T9104)Info ( 210): 06/11/26 12:00:00:120(+0200) GlobalProtect tunnel connected via IPSec ESP UDP/4501
+(P4812-T9104)Dump (  90): 06/11/26 12:00:05:120(+0200) <portal-config> Tunnel state changed: Connected -> Disconnected (reason: template) </portal-config>

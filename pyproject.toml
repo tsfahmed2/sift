@@ -94,6 +94,7 @@ packages = ["zscaler_analyzer", "sift"]
 "detections" = "zscaler_analyzer/_bundled/detections"
 "examples/iot_gateway_product" = "zscaler_analyzer/_bundled/examples/iot_gateway_product"
 "examples/linux_systemd_product" = "zscaler_analyzer/_bundled/examples/linux_systemd_product"
+"examples/palo_alto_gp_product" = "zscaler_analyzer/_bundled/examples/palo_alto_gp_product"
 "product.yaml" = "zscaler_analyzer/_bundled/product.yaml"
 "timeline.yaml" = "zscaler_analyzer/_bundled/timeline.yaml"
 "gap_exclusions.yaml" = "zscaler_analyzer/_bundled/gap_exclusions.yaml"

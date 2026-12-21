@@ -54,20 +54,42 @@ MIN_LEDGER_EVENTS = 20
 Interval = Tuple[datetime.datetime, datetime.datetime]
 
 _OFFSET_RE = re.compile(
-    r'^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\(([+-])(\d{2}):?(\d{2})\)|\s*([+-])(\d{2}):?(\d{2}))'
+    r'^(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?'
+    r'|(?:\((?:P\d+-)?T[0-9A-Fa-fx]+\)[^\n]{0,40}?)?\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2}(?:[:.]\d+)?)'
+    r'(?:\(([+-])(\d{2}):?(\d{2})\)|\s*([+-])(\d{2}):?(\d{2}))'
 )
+
+_GP_HEAD_TS_RE = re.compile(
+    r'^(?:\((?:P\d+-)?T[0-9A-Fa-fx]+\)[^\n]{0,40}?)?(\d{2}/\d{2}/(\d{2,4})\s+\d{2}:\d{2}:\d{2})'
+)
+
+
+def _head_cache_key(line: str) -> str:
+    """Fast prefix key covering the timestamp portion of a client log line."""
+    if len(line) >= 19 and line[4] == '-':
+        return line[:19]
+    return line[:48]
 
 
 def _head_ts(line: str) -> Optional[datetime.datetime]:
     """Timestamp at the start of a client log line, as written."""
-    if len(line) < 19 or line[4] != '-' or line[10] not in (' ', 'T') or line[13] != ':':
-        return None
-    try:
-        return datetime.datetime.strptime(
-            line[:10] + " " + line[11:19], "%Y-%m-%d %H:%M:%S"
-        )
-    except ValueError:
-        return None
+    if len(line) >= 19 and line[4] == '-' and line[10] in (' ', 'T') and line[13] == ':':
+        try:
+            return datetime.datetime.strptime(
+                line[:10] + " " + line[11:19], "%Y-%m-%d %H:%M:%S"
+            )
+        except ValueError:
+            pass
+    if line and (line[0] == '(' or (len(line) >= 17 and line[2] == '/')):
+        m = _GP_HEAD_TS_RE.match(line)
+        if m:
+            raw_ts, yr = m.group(1), m.group(2)
+            fmt = "%m/%d/%Y %H:%M:%S" if len(yr) == 4 else "%m/%d/%y %H:%M:%S"
+            try:
+                return datetime.datetime.strptime(raw_ts, fmt)
+            except ValueError:
+                return None
+    return None
 
 
 def _pair(marks: Iterable[Tuple[datetime.datetime, str]],
@@ -146,7 +168,7 @@ def scan_client_logs(lines: Iterable[Tuple[str, str]]) -> Dict[str, Any]:
             )
         if not ok:
             continue
-        head = line[:19]
+        head = _head_cache_key(line)
         if head != last_head:
             ts = _head_ts(line)
             if ts is None:
@@ -457,7 +479,7 @@ def annotate_findings(findings: List[Any], timeline: PowerTimeline) -> None:
                 )
             state = "untimed"
             if ok:
-                head = line[:19]
+                head = _head_cache_key(line)
                 if head != last_head:
                     ts = _head_ts(line)
                     last_head = head

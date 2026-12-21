@@ -1,0 +1,222 @@
+- id: PAN-GP-001
+  name: GlobalProtect Portal TLS Certificate Validation Failure
+  severity: HIGH
+  category: Authentication
+  description: PanGPS rejected the GlobalProtect portal X.509 certificate chain during pre-login or getconfig.
+  log_sources:
+    - 'PanGPS.*\.log'
+  detect:
+    match:
+      any_of:
+        - 'SSL connect failed to portal .* certificate verify failed'
+        - 'Portal server certificate verification failed: unable to get local issuer certificate'
+      sources:
+        - 'PanGPS.*\.log'
+  fixes:
+    - Install the enterprise intermediate/root CA into the OS system trust store or portal trusted-root-CA profile.
+
+- id: PAN-GP-002
+  name: SAML / SSO Authentication Timeout or Expired Auth Cookie
+  severity: HIGH
+  category: Authentication
+  description: Embedded SAML login timed out or cached portal/gateway authcookie was rejected without subsequent recovery.
+  log_sources:
+    - 'PanGPA.*\.log'
+    - 'PanGPS.*\.log'
+  detect:
+    unresolved:
+      condition:
+        match:
+          any_of:
+            - 'SAML authentication timed out waiting for IdP callback'
+            - 'Gateway rejected authcookie: invalid or expired cookie'
+          sources:
+            - 'PanGPA.*\.log'
+            - 'PanGPS.*\.log'
+      resolved_by:
+        match:
+          pattern: 'SAML authentication succeeded and valid authcookie stored'
+          sources:
+            - 'PanGPA.*\.log'
+            - 'PanGPS.*\.log'
+  fixes:
+    - Clear cached GlobalProtect SAML cookies and verify IdP reachability outside the tunnel.
+
+- id: PAN-GP-003
+  name: IPSec ESP (UDP/4501) Blocked — Forced SSL Tunnel Fallback
+  severity: HIGH
+  category: Connectivity
+  description: GlobalProtect failed UDP/4501 IPSec negotiation and degraded to TCP/443 SSL tunnel transport.
+  log_sources:
+    - 'PanGPS.*\.log'
+  detect:
+    correlate:
+      left:
+        match:
+          pattern: 'IPSec UDP/4501 ESP probe timed out to gateway'
+          sources:
+            - 'PanGPS.*\.log'
+      right:
+        match:
+          pattern: 'Falling back to SSL tunnel mode after IPSec transport failure'
+          sources:
+            - 'PanGPS.*\.log'
+      within: 90s
+      threshold: 1
+  fixes:
+    - Permit outbound UDP/4501 (GlobalProtect IPSec ESP) on local WLAN/guest firewalls to avoid TCP-over-TCP meltdown.
+
+- id: PAN-GP-004
+  name: PanGP Virtual Adapter Path-MTU / Fragmentation Drop
+  severity: MEDIUM
+  category: Network
+  description: Encapsulated frames exceeded the GlobalProtect virtual adapter MTU with DF set.
+  log_sources:
+    - 'PanGPS.*\.log'
+  detect:
+    match:
+      pattern: 'PanGP virtual adapter MTU mismatch: frame exceeds tunnel MTU'
+      sources:
+        - 'PanGPS.*\.log'
+  fixes:
+    - Lower the gateway agent tunnel MTU setting (e.g. 1360-1400) or enable TCP MSS clamping.
+
+- id: PAN-GP-005
+  name: Split-DNS Tunnel Resolver SERVFAIL / Timeout Burst
+  severity: HIGH
+  category: DNS
+  description: Four or more DNS queries through the GlobalProtect virtual adapter resolver failed within 60 seconds.
+  log_sources:
+    - 'PanGPS.*\.log'
+  detect:
+    burst:
+      match:
+        pattern: 'PanGP split-DNS resolver query failed status=(?:SERVFAIL|TIMEOUT)'
+        sources:
+          - 'PanGPS.*\.log'
+      threshold: 4
+      window: 60s
+  enrich:
+    counters:
+      split_dns_failures: 'split-DNS resolver query failed'
+  fixes:
+    - Verify tunnel transport stability and internal DNS server reachability over the GlobalProtect gateway.
+
+- id: PAN-GP-006
+  name: Gateway Keepalive / IPSec DPD Timeout Storm
+  severity: HIGH
+  category: Connectivity
+  description: Four or more consecutive gateway keepalive or Dead Peer Detection probes timed out within 90 seconds.
+  log_sources:
+    - 'PanGPS.*\.log'
+  detect:
+    burst:
+      match:
+        pattern: 'Gateway keepalive/DPD response timeout waiting for tunnel peer'
+        sources:
+          - 'PanGPS.*\.log'
+      threshold: 4
+      window: 90s
+  enrich:
+    counters:
+      keepalive_timeouts: 'Gateway keepalive/DPD response timeout'
+  fixes:
+    - Inspect physical underlay packet loss, WLAN roam stability, and UDP/4501 path filtering.
+
+- id: PAN-GP-007
+  name: GlobalProtect Tunnel Disconnected — Virtual Adapter Down
+  severity: CRITICAL
+  category: Connectivity
+  description: Active GlobalProtect tunnel tore down and disabled the PanGP virtual Ethernet interface.
+  log_sources:
+    - 'PanGPS.*\.log'
+  detect:
+    match:
+      pattern: 'Tunnel state changed: Connected -> Disconnected \(reason: [A-Za-z0-9_-]+\)'
+      sources:
+        - 'PanGPS.*\.log'
+  fixes:
+    - Restore underlay connectivity or resolve upstream authentication/keepalive failures causing tunnel teardown.
+
+- id: PAN-GP-008
+  name: Host Information Profile (HIP) Report Submission Failure
+  severity: HIGH
+  category: Posture
+  description: PanGPHip collected posture data but failed to submit /ssl-vpn/hipreport.esp or failed HIP policy evaluation.
+  log_sources:
+    - 'PanGPHip.*\.log'
+    - 'PanGPS.*\.log'
+  detect:
+    match:
+      any_of:
+        - 'HIP report submission failed: tunnel transport unavailable'
+        - 'HIP posture policy denied access: missing required endpoint protection'
+      sources:
+        - 'PanGPHip.*\.log'
+        - 'PanGPS.*\.log'
+  fixes:
+    - Ensure the GlobalProtect tunnel stays established during HIP submission and verify endpoint EDR/encryption compliance.
+
+- id: PAN-GP-009
+  name: PanGP Virtual Ethernet Driver / System Extension Bind Failure
+  severity: HIGH
+  category: System
+  description: GlobalProtect failed to open the PanGP virtual miniport driver (pangpd) or macOS system extension.
+  log_sources:
+    - 'PanGPS.*\.log'
+    - 'PanGPInstall.*\.log'
+  detect:
+    match:
+      any_of:
+        - 'Failed to open PanGP virtual adapter device driver pangpd'
+        - 'macOS system extension com\.paloaltonetworks\.GlobalProtect\.client\.extension blocked'
+      sources:
+        - 'PanGPS.*\.log'
+        - 'PanGPInstall.*\.log'
+  fixes:
+    - Reinstall or approve the Palo Alto Networks virtual adapter driver / macOS System Extension via MDM.
+
+- id: PAN-GP-010
+  name: Physical Underlay Default Gateway / WLAN Roam Loss
+  severity: HIGH
+  category: Network
+  description: Host lost its physical underlay default route or Wi-Fi association prior to tunnel degradation.
+  log_sources:
+    - 'pan_gp_netmonitor.*\.log'
+  detect:
+    match:
+      pattern: 'Underlay interface state changed: up -> down \(default gateway lost\)'
+      sources:
+        - 'pan_gp_netmonitor.*\.log'
+  fixes:
+    - Stabilize physical Wi-Fi/Ethernet link roaming and DHCP default-gateway reachability.
+
+- id: PAN-GP-011
+  name: Modern Standby / Dark-Wake Gateway Reconnect Failure
+  severity: HIGH
+  category: Connectivity
+  description: PanGPS logged transient gateway reconnect failures during brief unattended OS suspend wakeups.
+  log_sources:
+    - 'PanGPS.*\.log'
+  detect:
+    match:
+      pattern: 'Auto-reconnect to gateway failed: network unreachable during standby probe'
+      sources:
+        - 'PanGPS.*\.log'
+  fixes:
+    - Benign if isolated to Modern Standby (S0ix) or macOS Dark-Wake intervals; no action required.
+
+- id: PAN-GP-012
+  name: Tunnel Socket Teardown Prior to Host Suspend
+  severity: LOW
+  category: System
+  description: GlobalProtect closed its active transport socket while the endpoint entered OS suspend.
+  log_sources:
+    - 'PanGPS.*\.log'
+  detect:
+    match:
+      pattern: 'Closing tunnel socket prior to OS suspend transition'
+      sources:
+        - 'PanGPS.*\.log'
+  fixes:
+    - Expected client behavior during host sleep transitions.

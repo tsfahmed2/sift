@@ -32,6 +32,14 @@ root_yamls = [
     if os.path.isfile(os.path.join(repo_root, fn))
 ]
 
+example_pack_data = []
+examples_dir = os.path.join(repo_root, 'examples')
+if os.path.isdir(examples_dir):
+    for pack in sorted(os.listdir(examples_dir)):
+        pack_src = os.path.join(examples_dir, pack)
+        if pack.endswith('_product') and os.path.isfile(os.path.join(pack_src, 'product.yaml')):
+            example_pack_data.append((pack_src, os.path.join('examples', pack)))
+
 templates_dir = os.path.join(repo_root, 'zscaler_analyzer', 'templates')
 template_data = [(templates_dir, os.path.join('zscaler_analyzer', 'templates'))] if os.path.isdir(templates_dir) else []
 
@@ -44,7 +52,7 @@ a = Analysis(
     [os.path.join('zscaler_analyzer', '__main__.py')],
     pathex=[repo_root],
     binaries=[],
-    datas=detection_files + root_yamls + template_data,
+    datas=detection_files + root_yamls + template_data + example_pack_data,
     hiddenimports=[
         'yaml', 'sqlite3', 'jinja2', 'certifi',
     ] + collect_submodules('zscaler_analyzer') + collect_submodules('sift'),

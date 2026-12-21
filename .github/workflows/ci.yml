@@ -83,11 +83,19 @@ jobs:
           python experiments/run_sensor_grid.py --verify
           python -m sift evaluate regression/synthetic_benchmark_corpus.yaml
           python -m sift ablate /tmp/sift_examples/linux_systemd_bundle --product-dir /tmp/sift_examples/linux_systemd_product
+          python -m sift ablate /tmp/sift_examples/palo_alto_gp_bundle --product-dir /tmp/sift_examples/palo_alto_gp_product
           cd /tmp
           sift --validate-detections
+          sift --product palo_alto_gp --validate-detections
           sift --analyze-dir /tmp/sift_examples/sase_darkwake_bundle --output /tmp/sase_report.html --json-output /tmp/sase_report.json || [ $? -eq 1 ]
           test -s /tmp/sase_report.html
           test -s /tmp/sase_report.json
+          sift --product palo_alto_gp \
+               --analyze-dir /tmp/sift_examples/palo_alto_gp_bundle \
+               --output /tmp/gp_report.html \
+               --json-output /tmp/gp_report.json || [ $? -eq 1 ]
+          test -s /tmp/gp_report.html
+          test -s /tmp/gp_report.json
           sift --product-dir /tmp/sift_examples/iot_gateway_product \
                --analyze-dir /tmp/sift_examples/iot_gateway_bundle \
                --output /tmp/iot_report.html \
@@ -189,6 +197,7 @@ jobs:
 
                   checks = [
                       ("--cli --validate-detections", [str(exe), "--cli", "--validate-detections"]),
+                      ("--cli --product palo_alto_gp --validate-detections", [str(exe), "--cli", "--product", "palo_alto_gp", "--validate-detections"]),
                       ("--cli evaluate", [str(exe), "--cli", "evaluate", str(repo / "regression" / "synthetic_benchmark_corpus.yaml")]),
                       ("--cli ablate", [str(exe), "--cli", "ablate", str(repo / "examples" / "linux_systemd_bundle"), "--product-dir", str(repo / "examples" / "linux_systemd_product")]),
                       ("--gui-smoke-test (live Tkinter window + subprocess + HTML report)", gui_cmd),

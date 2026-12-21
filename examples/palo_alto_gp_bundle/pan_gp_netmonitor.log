@@ -1,0 +1,2 @@
+2026-06-11 17:19:50 pan_gp_netmonitor[1840]: INFO  wlan0 RSSI=-84dBm roaming scan started
+2026-06-11 17:20:00 pan_gp_netmonitor[1840]: WARN  Underlay interface state changed: up -> down (default gateway lost)

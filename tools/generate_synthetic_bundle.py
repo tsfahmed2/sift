@@ -626,6 +626,445 @@ power_state:
     return prod_dir, bundle_dir, healthy_dir
 
 
+def build_palo_alto_gp_fixture(out_root: Path) -> Tuple[Path, Path, Path]:
+    """Generate a Palo Alto Networks GlobalProtect client product pack + bundles.
+
+    Includes:
+      - examples/palo_alto_gp_product/ (product.yaml, 12 GlobalProtect DSL rules, 13 causal edges)
+      - examples/palo_alto_gp_bundle/  (PanGPS.log, PanGPA.log, PanGPHip.log, pan_gp_netmonitor.log, gp_power_events.db)
+      - examples/palo_alto_gp_healthy_bundle/ (healthy baseline with static <portal-config> XML dump)
+    """
+    prod_dir = out_root / "palo_alto_gp_product"
+    det_dir = prod_dir / "detections"
+    bundle_dir = out_root / "palo_alto_gp_bundle"
+    healthy_dir = out_root / "palo_alto_gp_healthy_bundle"
+    det_dir.mkdir(parents=True, exist_ok=True)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    healthy_dir.mkdir(parents=True, exist_ok=True)
+
+    prod_yaml = """analyzer_name: "Sift"
+product_name: "Palo Alto GlobalProtect"
+product_full_name: "Palo Alto Networks GlobalProtect & Prisma Access Client"
+report_title: "Palo Alto GlobalProtect Diagnostic Report"
+report_filename_prefix: "globalprotect_report"
+cef_vendor: "PaloAltoNetworks"
+cef_product: "GlobalProtect"
+
+log_dirs:
+  macos:
+    - "/Library/Logs/PaloAltoNetworks/GlobalProtect"
+    - "~/Library/Logs/PaloAltoNetworks/GlobalProtect"
+    - "/Library/Application Support/PaloAltoNetworks/GlobalProtect"
+  windows:
+    - "%ProgramFiles%/Palo Alto Networks/GlobalProtect"
+    - "%LOCALAPPDATA%/Palo Alto Networks/GlobalProtect"
+    - "%ProgramData%/Palo Alto Networks/GlobalProtect"
+  linux:
+    - "/opt/paloaltonetworks/globalprotect"
+    - "~/.GlobalProtect"
+    - "/var/log/paloaltonetworks"
+
+process_names:
+  - "PanGPS"
+  - "PanGPA"
+  - "PanGPHip"
+  - "PanGPHipMp"
+
+log_file_patterns:
+  - "PanGPS*.log*"
+  - "PanGPA*.log*"
+  - "PanGPHip*.log*"
+  - "PanGPInstall*.log*"
+  - "pan_gp_*.log*"
+  - "PanGP_Network*.txt"
+  - "routePrint*.txt"
+  - "ipconfig*.txt"
+  - "ifconfig*.txt"
+  - "netstat*.txt"
+  - "system_info*.txt"
+  - "gp_power_events.db"
+  - "*.log"
+  - "*.log.gz"
+  - "*.log.zip"
+  - "*.evtx"
+  - "*.pcap"
+  - "*.pcapng"
+  - "*.har"
+
+timestamp_formats:
+  - regex: '\\((?:P\\d+-)?T[0-9A-Fa-fx]+\\)[^\\n]{0,40}?(\\d{2}/\\d{2}/\\d{4}\\s+\\d{2}:\\d{2}:\\d{2})'
+    strptime: "%m/%d/%Y %H:%M:%S"
+    line_start_regex: '^\\s*\\((?:P\\d+-)?T[0-9A-Fa-fx]+\\)'
+  - regex: '\\((?:P\\d+-)?T[0-9A-Fa-fx]+\\)[^\\n]{0,40}?(\\d{2}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2})'
+    strptime: "%m/%d/%y %H:%M:%S"
+    line_start_regex: '^\\s*\\((?:P\\d+-)?T[0-9A-Fa-fx]+\\)'
+
+skip_substrings:
+  - "<portal-config>"
+  - "<pan-gp-config>"
+  - "GP_STATIC_XML_CONFIG_DUMP"
+
+power_state:
+  client_logs: "^(?:PanGPS|PanGPHip)"
+  sleep_patterns:
+    - "Power event received: PBT_APMSUSPEND|System entering Modern Standby"
+  wake_patterns:
+    - "Power event received: PBT_APMRESUMEAUTOMATIC|System resumed from Modern Standby"
+  running_patterns:
+    - "PanGPS active user session unlocked and tunnel monitor resumed"
+  ledger:
+    file: "gp_power_events.db"
+    table: "GP_POWER_LEDGER"
+    time_column: "EPOCH_MS"
+    name_column: "POWER_EVENT"
+    suspend_event: "os_modern_standby_enter"
+    resume_event: "os_modern_standby_exit"
+"""
+    (prod_dir / "product.yaml").write_text(prod_yaml, encoding="utf-8")
+
+    rules_yaml = """- id: PAN-GP-001
+  name: GlobalProtect Portal TLS Certificate Validation Failure
+  severity: HIGH
+  category: Authentication
+  description: PanGPS rejected the GlobalProtect portal X.509 certificate chain during pre-login or getconfig.
+  log_sources:
+    - 'PanGPS.*\\.log'
+  detect:
+    match:
+      any_of:
+        - 'SSL connect failed to portal .* certificate verify failed'
+        - 'Portal server certificate verification failed: unable to get local issuer certificate'
+      sources:
+        - 'PanGPS.*\\.log'
+  fixes:
+    - Install the enterprise intermediate/root CA into the OS system trust store or portal trusted-root-CA profile.
+
+- id: PAN-GP-002
+  name: SAML / SSO Authentication Timeout or Expired Auth Cookie
+  severity: HIGH
+  category: Authentication
+  description: Embedded SAML login timed out or cached portal/gateway authcookie was rejected without subsequent recovery.
+  log_sources:
+    - 'PanGPA.*\\.log'
+    - 'PanGPS.*\\.log'
+  detect:
+    unresolved:
+      condition:
+        match:
+          any_of:
+            - 'SAML authentication timed out waiting for IdP callback'
+            - 'Gateway rejected authcookie: invalid or expired cookie'
+          sources:
+            - 'PanGPA.*\\.log'
+            - 'PanGPS.*\\.log'
+      resolved_by:
+        match:
+          pattern: 'SAML authentication succeeded and valid authcookie stored'
+          sources:
+            - 'PanGPA.*\\.log'
+            - 'PanGPS.*\\.log'
+  fixes:
+    - Clear cached GlobalProtect SAML cookies and verify IdP reachability outside the tunnel.
+
+- id: PAN-GP-003
+  name: IPSec ESP (UDP/4501) Blocked — Forced SSL Tunnel Fallback
+  severity: HIGH
+  category: Connectivity
+  description: GlobalProtect failed UDP/4501 IPSec negotiation and degraded to TCP/443 SSL tunnel transport.
+  log_sources:
+    - 'PanGPS.*\\.log'
+  detect:
+    correlate:
+      left:
+        match:
+          pattern: 'IPSec UDP/4501 ESP probe timed out to gateway'
+          sources:
+            - 'PanGPS.*\\.log'
+      right:
+        match:
+          pattern: 'Falling back to SSL tunnel mode after IPSec transport failure'
+          sources:
+            - 'PanGPS.*\\.log'
+      within: 90s
+      threshold: 1
+  fixes:
+    - Permit outbound UDP/4501 (GlobalProtect IPSec ESP) on local WLAN/guest firewalls to avoid TCP-over-TCP meltdown.
+
+- id: PAN-GP-004
+  name: PanGP Virtual Adapter Path-MTU / Fragmentation Drop
+  severity: MEDIUM
+  category: Network
+  description: Encapsulated frames exceeded the GlobalProtect virtual adapter MTU with DF set.
+  log_sources:
+    - 'PanGPS.*\\.log'
+  detect:
+    match:
+      pattern: 'PanGP virtual adapter MTU mismatch: frame exceeds tunnel MTU'
+      sources:
+        - 'PanGPS.*\\.log'
+  fixes:
+    - Lower the gateway agent tunnel MTU setting (e.g. 1360-1400) or enable TCP MSS clamping.
+
+- id: PAN-GP-005
+  name: Split-DNS Tunnel Resolver SERVFAIL / Timeout Burst
+  severity: HIGH
+  category: DNS
+  description: Four or more DNS queries through the GlobalProtect virtual adapter resolver failed within 60 seconds.
+  log_sources:
+    - 'PanGPS.*\\.log'
+  detect:
+    burst:
+      match:
+        pattern: 'PanGP split-DNS resolver query failed status=(?:SERVFAIL|TIMEOUT)'
+        sources:
+          - 'PanGPS.*\\.log'
+      threshold: 4
+      window: 60s
+  enrich:
+    counters:
+      split_dns_failures: 'split-DNS resolver query failed'
+  fixes:
+    - Verify tunnel transport stability and internal DNS server reachability over the GlobalProtect gateway.
+
+- id: PAN-GP-006
+  name: Gateway Keepalive / IPSec DPD Timeout Storm
+  severity: HIGH
+  category: Connectivity
+  description: Four or more consecutive gateway keepalive or Dead Peer Detection probes timed out within 90 seconds.
+  log_sources:
+    - 'PanGPS.*\\.log'
+  detect:
+    burst:
+      match:
+        pattern: 'Gateway keepalive/DPD response timeout waiting for tunnel peer'
+        sources:
+          - 'PanGPS.*\\.log'
+      threshold: 4
+      window: 90s
+  enrich:
+    counters:
+      keepalive_timeouts: 'Gateway keepalive/DPD response timeout'
+  fixes:
+    - Inspect physical underlay packet loss, WLAN roam stability, and UDP/4501 path filtering.
+
+- id: PAN-GP-007
+  name: GlobalProtect Tunnel Disconnected — Virtual Adapter Down
+  severity: CRITICAL
+  category: Connectivity
+  description: Active GlobalProtect tunnel tore down and disabled the PanGP virtual Ethernet interface.
+  log_sources:
+    - 'PanGPS.*\\.log'
+  detect:
+    match:
+      pattern: 'Tunnel state changed: Connected -> Disconnected \\(reason: [A-Za-z0-9_-]+\\)'
+      sources:
+        - 'PanGPS.*\\.log'
+  fixes:
+    - Restore underlay connectivity or resolve upstream authentication/keepalive failures causing tunnel teardown.
+
+- id: PAN-GP-008
+  name: Host Information Profile (HIP) Report Submission Failure
+  severity: HIGH
+  category: Posture
+  description: PanGPHip collected posture data but failed to submit /ssl-vpn/hipreport.esp or failed HIP policy evaluation.
+  log_sources:
+    - 'PanGPHip.*\\.log'
+    - 'PanGPS.*\\.log'
+  detect:
+    match:
+      any_of:
+        - 'HIP report submission failed: tunnel transport unavailable'
+        - 'HIP posture policy denied access: missing required endpoint protection'
+      sources:
+        - 'PanGPHip.*\\.log'
+        - 'PanGPS.*\\.log'
+  fixes:
+    - Ensure the GlobalProtect tunnel stays established during HIP submission and verify endpoint EDR/encryption compliance.
+
+- id: PAN-GP-009
+  name: PanGP Virtual Ethernet Driver / System Extension Bind Failure
+  severity: HIGH
+  category: System
+  description: GlobalProtect failed to open the PanGP virtual miniport driver (pangpd) or macOS system extension.
+  log_sources:
+    - 'PanGPS.*\\.log'
+    - 'PanGPInstall.*\\.log'
+  detect:
+    match:
+      any_of:
+        - 'Failed to open PanGP virtual adapter device driver pangpd'
+        - 'macOS system extension com\\.paloaltonetworks\\.GlobalProtect\\.client\\.extension blocked'
+      sources:
+        - 'PanGPS.*\\.log'
+        - 'PanGPInstall.*\\.log'
+  fixes:
+    - Reinstall or approve the Palo Alto Networks virtual adapter driver / macOS System Extension via MDM.
+
+- id: PAN-GP-010
+  name: Physical Underlay Default Gateway / WLAN Roam Loss
+  severity: HIGH
+  category: Network
+  description: Host lost its physical underlay default route or Wi-Fi association prior to tunnel degradation.
+  log_sources:
+    - 'pan_gp_netmonitor.*\\.log'
+  detect:
+    match:
+      pattern: 'Underlay interface state changed: up -> down \\(default gateway lost\\)'
+      sources:
+        - 'pan_gp_netmonitor.*\\.log'
+  fixes:
+    - Stabilize physical Wi-Fi/Ethernet link roaming and DHCP default-gateway reachability.
+
+- id: PAN-GP-011
+  name: Modern Standby / Dark-Wake Gateway Reconnect Failure
+  severity: HIGH
+  category: Connectivity
+  description: PanGPS logged transient gateway reconnect failures during brief unattended OS suspend wakeups.
+  log_sources:
+    - 'PanGPS.*\\.log'
+  detect:
+    match:
+      pattern: 'Auto-reconnect to gateway failed: network unreachable during standby probe'
+      sources:
+        - 'PanGPS.*\\.log'
+  fixes:
+    - Benign if isolated to Modern Standby (S0ix) or macOS Dark-Wake intervals; no action required.
+
+- id: PAN-GP-012
+  name: Tunnel Socket Teardown Prior to Host Suspend
+  severity: LOW
+  category: System
+  description: GlobalProtect closed its active transport socket while the endpoint entered OS suspend.
+  log_sources:
+    - 'PanGPS.*\\.log'
+  detect:
+    match:
+      pattern: 'Closing tunnel socket prior to OS suspend transition'
+      sources:
+        - 'PanGPS.*\\.log'
+  fixes:
+    - Expected client behavior during host sleep transitions.
+"""
+    (det_dir / "globalprotect_rules.yaml").write_text(rules_yaml, encoding="utf-8")
+
+    ce_yaml = """- [PAN-GP-010, PAN-GP-003]
+- [PAN-GP-010, PAN-GP-005]
+- [PAN-GP-010, PAN-GP-006]
+- [PAN-GP-001, PAN-GP-007]
+- [PAN-GP-002, PAN-GP-007]
+- [PAN-GP-003, PAN-GP-004]
+- [PAN-GP-003, PAN-GP-006]
+- [PAN-GP-006, PAN-GP-005]
+- [PAN-GP-006, PAN-GP-007]
+- [PAN-GP-007, PAN-GP-008]
+- [PAN-GP-009, PAN-GP-007]
+- [PAN-GP-011, PAN-GP-012]
+- [PAN-GP-011, PAN-GP-007]
+"""
+    (det_dir / "cause_effects.yaml").write_text(ce_yaml, encoding="utf-8")
+
+    def _ms(ts: dt.datetime) -> int:
+        return int((ts - EPOCH_NAIVE).total_seconds() * 1000)
+
+    def _gp_utc(ts: dt.datetime, sev: str, line_no: int, msg: str, tid: int = 9104) -> str:
+        # Authentic GlobalProtect (P4812-T9104)Sev(line): MM/DD/YY HH:MM:SS:mmm(+0200) format
+        # Written in UTC despite printed (+0200) offset, calibrated against gp_power_events.db
+        return f"(P4812-T{tid}){sev:<5}({line_no:4d}): {ts:%m/%d/%y %H:%M:%S}:120(+0200) {msg}"
+
+    db_path = bundle_dir / "gp_power_events.db"
+    if db_path.exists():
+        db_path.unlink()
+
+    ledger_rows: List[Tuple[int, str]] = []
+    gps_lines: List[str] = [
+        _gp_utc(dt.datetime(2026, 6, 11, 1, 0, 0), "Info", 210, "PanGPS 6.2.4-c19 starting service; portal=gp.corp.example"),
+        _gp_utc(dt.datetime(2026, 6, 11, 1, 0, 5), "Dump", 88, "<portal-config> SSL connect failed to portal template certificate verify failed </portal-config>"),
+    ]
+    gpa_lines: List[str] = [
+        _gp_utc(dt.datetime(2026, 6, 11, 1, 0, 2), "Info", 112, "PanGPA user agent connected to PanGPS local named pipe", tid=6200),
+    ]
+    hip_lines: List[str] = [
+        _gp_utc(dt.datetime(2026, 6, 11, 1, 0, 8), "Info", 304, "PanGPHip initial HIP posture report submitted OK", tid=7310),
+    ]
+
+    # 1. Overnight Modern Standby (01:20 -> 07:20 UTC) with 6 unattended Dark-Wake / S0ix maintenance pulses
+    s_start = dt.datetime(2026, 6, 11, 1, 20, 0)
+    s_end = dt.datetime(2026, 6, 11, 7, 20, 0)
+    gps_lines.append(_gp_utc(s_start, "Info", 518, "Power event received: PBT_APMSUSPEND"))
+    ledger_rows.append((_ms(s_start), "os_modern_standby_enter"))
+    for k in range(6):
+        wt = s_start + dt.timedelta(minutes=45 * (k + 1))
+        gps_lines.append(_gp_utc(wt, "Warn", 640, "Auto-reconnect to gateway failed: network unreachable during standby probe"))
+        gps_lines.append(_gp_utc(wt + dt.timedelta(seconds=2), "Info", 645, "Closing tunnel socket prior to OS suspend transition"))
+    gps_lines.append(_gp_utc(s_end, "Info", 524, "Power event received: PBT_APMRESUMEAUTOMATIC"))
+    gps_lines.append(_gp_utc(s_end + dt.timedelta(seconds=2), "Info", 530, "PanGPS active user session unlocked and tunnel monitor resumed"))
+    ledger_rows.append((_ms(s_end), "os_modern_standby_exit"))
+
+    # 2. Two short morning lid-close suspend cycles (09:00 and 10:00 UTC) so UTC vs local (+0200) anchor score is 6 vs 0
+    for ch in (9, 10):
+        cs = dt.datetime(2026, 6, 11, ch, 0, 0)
+        ce = cs + dt.timedelta(minutes=15)
+        gps_lines.append(_gp_utc(cs, "Info", 518, "Power event received: PBT_APMSUSPEND"))
+        ledger_rows.append((_ms(cs), "os_modern_standby_enter"))
+        gps_lines.append(_gp_utc(ce, "Info", 524, "Power event received: PBT_APMRESUMEAUTOMATIC"))
+        gps_lines.append(_gp_utc(ce + dt.timedelta(seconds=2), "Info", 530, "PanGPS active user session unlocked and tunnel monitor resumed"))
+        ledger_rows.append((_ms(ce), "os_modern_standby_exit"))
+
+    # 3. Daytime cascade at 15:20 UTC (= 17:20 local +0200 in pan_gp_netmonitor.log!):
+    # Physical underlay WLAN roam drops default gateway (PAN-GP-010 at local 17:20:00 = 15:20:00 UTC)
+    # -> IPSec UDP/4501 blocked & forced SSL fallback (PAN-GP-003 at 15:20:10..15:20:16 UTC)
+    # -> Gateway keepalive/DPD timeout burst (PAN-GP-006 at 15:20:20..15:20:38 UTC)
+    # -> Split-DNS SERVFAIL burst (PAN-GP-005 at 15:20:24..15:20:42 UTC)
+    # -> Tunnel disconnected (PAN-GP-007 at 15:20:48 UTC)
+    # -> HIP report submission failed (PAN-GP-008 at 15:20:54 UTC)
+    netmon_lines = [
+        "2026-06-11 17:19:50 pan_gp_netmonitor[1840]: INFO  wlan0 RSSI=-84dBm roaming scan started",
+        "2026-06-11 17:20:00 pan_gp_netmonitor[1840]: WARN  Underlay interface state changed: up -> down (default gateway lost)",
+    ]
+    t_inc = dt.datetime(2026, 6, 11, 15, 20, 10)
+    gps_lines.append(_gp_utc(t_inc, "Warn", 1102, "IPSec UDP/4501 ESP probe timed out to gateway gw-eu-central.gpcloudservice.com"))
+    gps_lines.append(_gp_utc(t_inc + dt.timedelta(seconds=6), "Warn", 1118, "Falling back to SSL tunnel mode after IPSec transport failure"))
+    for i in range(4):
+        gps_lines.append(_gp_utc(t_inc + dt.timedelta(seconds=10 + i * 6), "Error", 1290, "Gateway keepalive/DPD response timeout waiting for tunnel peer"))
+        gps_lines.append(_gp_utc(t_inc + dt.timedelta(seconds=14 + i * 6), "Warn", 1410, "PanGP split-DNS resolver query failed status=SERVFAIL"))
+    gps_lines.append(_gp_utc(t_inc + dt.timedelta(seconds=38), "Error", 1502, "Tunnel state changed: Connected -> Disconnected (reason: keepalive-timeout)"))
+    hip_lines.append(_gp_utc(t_inc + dt.timedelta(seconds=44), "Error", 412, "HIP report submission failed: tunnel transport unavailable", tid=7310))
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("CREATE TABLE GP_POWER_LEDGER (EPOCH_MS INTEGER, POWER_EVENT TEXT)")
+        conn.executemany("INSERT INTO GP_POWER_LEDGER VALUES (?, ?)", ledger_rows)
+        conn.commit()
+    finally:
+        conn.close()
+
+    (bundle_dir / "PanGPS.log").write_text("\n".join(gps_lines) + "\n", encoding="utf-8")
+    (bundle_dir / "PanGPA.log").write_text("\n".join(gpa_lines) + "\n", encoding="utf-8")
+    (bundle_dir / "PanGPHip.log").write_text("\n".join(hip_lines) + "\n", encoding="utf-8")
+    (bundle_dir / "pan_gp_netmonitor.log").write_text("\n".join(netmon_lines) + "\n", encoding="utf-8")
+
+    # Healthy GlobalProtect baseline bundle (zero faults; includes <portal-config> XML dump trap)
+    (healthy_dir / "PanGPS.log").write_text(
+        _gp_utc(dt.datetime(2026, 6, 11, 12, 0, 0), "Info", 210, "GlobalProtect tunnel connected via IPSec ESP UDP/4501") + "\n"
+        + _gp_utc(dt.datetime(2026, 6, 11, 12, 0, 5), "Dump", 90, "<portal-config> Tunnel state changed: Connected -> Disconnected (reason: template) </portal-config>") + "\n",
+        encoding="utf-8",
+    )
+    (healthy_dir / "PanGPA.log").write_text(
+        _gp_utc(dt.datetime(2026, 6, 11, 12, 0, 1), "Info", 115, "GlobalProtect agent status: Connected", tid=6200) + "\n",
+        encoding="utf-8",
+    )
+    (healthy_dir / "PanGPHip.log").write_text(
+        _gp_utc(dt.datetime(2026, 6, 11, 12, 0, 3), "Info", 308, "HIP report check ok", tid=7310) + "\n",
+        encoding="utf-8",
+    )
+    (healthy_dir / "pan_gp_netmonitor.log").write_text(
+        "2026-06-11 14:00:00 pan_gp_netmonitor[1840]: INFO  Underlay default gateway reachable\n",
+        encoding="utf-8",
+    )
+
+    return prod_dir, bundle_dir, healthy_dir
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate synthetic Sift demo bundles")
     parser.add_argument("--output-dir", default="examples", help="Target directory for synthetic fixtures")
@@ -638,6 +1077,7 @@ def main() -> int:
     sase_bundle = build_sase_darkwake_bundle(out_root, product_cfg)
     iot_prod, iot_bundle = build_iot_gateway_fixture(out_root)
     lnx_prod, lnx_bundle, lnx_healthy = build_linux_systemd_otlp_fixture(out_root)
+    gp_prod, gp_bundle, gp_healthy = build_palo_alto_gp_fixture(out_root)
 
     print(f"[+] Wrote SASE Dark-Wake bundle : {sase_bundle}")
     print(f"[+] Wrote custom product schema : {iot_prod}")
@@ -645,6 +1085,9 @@ def main() -> int:
     print(f"[+] Wrote Linux/OTLP product    : {lnx_prod}")
     print(f"[+] Wrote Linux/OTLP bundle     : {lnx_bundle}")
     print(f"[+] Wrote Linux healthy bundle  : {lnx_healthy}")
+    print(f"[+] Wrote GlobalProtect product : {gp_prod}")
+    print(f"[+] Wrote GlobalProtect bundle  : {gp_bundle}")
+    print(f"[+] Wrote GP healthy bundle     : {gp_healthy}")
 
     if args.verify:
         env = copy.deepcopy(os.environ)
@@ -741,7 +1184,56 @@ def main() -> int:
             for slp_id in ("LNX-SLP-009", "LNX-SLP-010"):
                 assert lnx_findings[slp_id]["sleep_time"] is True
 
-            print("[+] Verification passed: clock=utc, sleep_time=[MAC-057, MAC-064, MAC-065], active=[ZIA-010->ZIA-009], custom product=[EDGE-001->EDGE-002->EDGE-003], linux_otlp=[LNX-NET-002->LNX-DNS-001->LNX-RPC-005->LNX-POOL-006->LNX-SYS-008].")
+            gp_json = tmp_p / "gp.json"
+            subprocess.run(
+                [sys.executable, "-B", "-m", "zscaler_analyzer", "--product-dir", str(gp_prod), "--validate-detections"],
+                env=env,
+                check=True,
+            )
+            proc_gp = subprocess.run(
+                [
+                    sys.executable, "-B", "-m", "zscaler_analyzer",
+                    "--product-dir", str(gp_prod),
+                    "--analyze-dir", str(gp_bundle),
+                    "--output", str(tmp_p / "gp.html"),
+                    "--json-output", str(gp_json),
+                ],
+                env=env,
+            )
+            if proc_gp.returncode not in (0, 1):
+                raise subprocess.CalledProcessError(proc_gp.returncode, proc_gp.args)
+            gp_data = json.loads(gp_json.read_text(encoding="utf-8"))
+            gp_findings = {f["id"]: f for f in gp_data.get("findings", [])}
+            assert ((gp_data.get("power_model") or {}).get("clock") or {}).get("client_log_clock") == "utc", (
+                f"Expected GlobalProtect clock=utc, got {gp_data.get('power_model')}"
+            )
+            assert gp_findings["PAN-GP-010"]["is_root_cause"] is True, f"GP findings: {gp_findings}"
+            for sec_id in ("PAN-GP-003", "PAN-GP-005", "PAN-GP-006", "PAN-GP-007", "PAN-GP-008"):
+                assert gp_findings[sec_id]["is_secondary"] is True, f"Expected {sec_id} secondary: {gp_findings[sec_id]}"
+            for slp_id in ("PAN-GP-011", "PAN-GP-012"):
+                assert gp_findings[slp_id]["sleep_time"] is True, f"Expected {slp_id} sleep_time: {gp_findings[slp_id]}"
+            assert "PAN-GP-001" not in gp_findings, "skip_substrings <portal-config> must suppress XML config dump"
+
+            gp_healthy_json = tmp_p / "gp_healthy.json"
+            proc_gph = subprocess.run(
+                [
+                    sys.executable, "-B", "-m", "zscaler_analyzer",
+                    "--product-dir", str(gp_prod),
+                    "--analyze-dir", str(gp_healthy),
+                    "--output", str(tmp_p / "gp_healthy.html"),
+                    "--json-output", str(gp_healthy_json),
+                ],
+                env=env,
+            )
+            assert proc_gph.returncode == 0
+            gph_data = json.loads(gp_healthy_json.read_text(encoding="utf-8"))
+            assert gph_data.get("findings") == [], f"Expected 0 findings on GP healthy baseline: {gph_data.get('findings')}"
+
+            print(
+                "[+] Verification passed: clock=utc, sleep_time=[MAC-057, MAC-064, MAC-065], "
+                "active=[ZIA-010->ZIA-009], custom product=[EDGE-001->EDGE-002->EDGE-003], "
+                "linux_otlp=[LNX-NET-002->...], palo_alto_gp=[PAN-GP-010->PAN-GP-003/005/006/007/008]."
+            )
 
     return 0
 
