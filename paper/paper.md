@@ -42,21 +42,21 @@ Investigators can retarget `Sift` to any software stack via a declarative produc
 
 # State of the field
 
-Open-source telemetry tools address distinct layers of this workflow (\autoref{tab:comparison}). `Drain` and `Loghub` standardize unsupervised template mining [@he2017drain; @zhu2019tools], while sequence models such as `DeepLog` learn statistical anomalies over parsed log events [@du2017deeplog]. `Sentinel` introduces fail-fast statistical signal validation (variance, IQR, and feature predictability checks over `pandas` DataFrames) prior to fitting unsupervised or deep outlier detectors (`scikit-learn`, `PyTorch`) on enterprise and ZTNA logs [@alvarez2026sentinel]. For forensic and signature workflows, `Plaso` builds disk super-timelines [@plaso], `Zeek` extracts network-protocol records [@paxson1999bro], `Hayabusa` matches rules over Windows Event Logs [@hayabusa], and `Sigma`/`pySigma` transpile portable signatures into SIEM queries [@sigma; @pysigma]. Classical fault-localization graphs model symptom propagation [@katzela1995schemes; @steinder2004survey; @bahl2007sherlock; @soldani2022anomaly], yet generally assume synchronized clocks and continuously active hosts.
+Open-source telemetry tools address distinct layers of this workflow (\autoref{tab:comparison}). `Drain` and `Loghub` standardize unsupervised template mining [@he2017drain; @zhu2019tools], while sequence models such as `DeepLog` learn statistical anomalies over parsed log events [@du2017deeplog]. For forensic and signature workflows, `Plaso` builds disk super-timelines [@plaso], `Zeek` extracts network-protocol records [@paxson1999bro], `Hayabusa` matches rules over Windows Event Logs [@hayabusa], and `Sigma`/`pySigma` transpile portable signatures into SIEM queries [@sigma; @pysigma]. Classical fault-localization graphs model symptom propagation [@katzela1995schemes; @steinder2004survey; @bahl2007sherlock; @soldani2022anomaly], yet generally assume synchronized clocks and continuously active hosts.
 
-| Capability | Drain | Plaso | Hayabusa | Sigma / pySigma | Sentinel | **Sift** |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Offline archive, binary trace & OTLP replay | -- | Yes | EVTX | Backend-dep. | Tabular logs | **Yes** |
-| Pre-analysis telemetry signal validation | -- | -- | -- | -- | Statistical | **Temporal** |
-| Shared-event UTC/local clock calibration | -- | -- | -- | -- | -- | **Yes** |
-| Host suspend / dark-wake isolation | -- | -- | -- | -- | -- | **Yes** |
-| Typed temporal burst, join & recovery DSL | -- | -- | Partial | Correlation | ML outliers | **Yes** |
-| Directed causal partitioning & ablation | -- | -- | -- | -- | -- | **Yes** |
-| Sigma import & deterministic PII redaction | -- | -- | -- | Native / -- | -- | **Yes** |
+| Capability | Drain | Plaso | Hayabusa | Sigma / pySigma | **Sift** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Offline archive, binary trace & OTLP replay | -- | Yes | EVTX | Backend-dep. | **Yes** |
+| Pre-analysis telemetry readiness validation | -- | -- | -- | -- | **Yes** |
+| Shared-event UTC/local clock calibration | -- | -- | -- | -- | **Yes** |
+| Host suspend / dark-wake isolation | -- | -- | -- | -- | **Yes** |
+| Typed temporal burst, join & recovery DSL | -- | -- | Partial | Correlation | **Yes** |
+| Directed causal partitioning & ablation | -- | -- | -- | -- | **Yes** |
+| Sigma import & deterministic PII redaction | -- | -- | -- | Native / -- | **Yes** |
 
 : Comparison of representative open-source log and diagnostic tools.\label{tab:comparison}
 
-`Sift` complements statistical anomaly pipelines like `Sentinel` by targeting deterministic, cross-layer root-cause attribution: it validates temporal parseability and record-collapse integrity up front, calibrates mixed UTC/local clocks, isolates host sleep intervals, and partitions explicit failure hypotheses across a causal DAG with zero ML runtime dependencies (`PyYAML` only).
+`Sift` targets deterministic, cross-layer root-cause attribution: it validates temporal parseability and record-collapse integrity up front, calibrates mixed UTC/local clocks, isolates host sleep intervals, and partitions explicit failure hypotheses across a causal DAG with zero ML runtime dependencies (`PyYAML` only).
 
 # Software design
 
@@ -73,7 +73,7 @@ Open-source telemetry tools address distinct layers of this workflow (\autoref{t
 
 # Research impact statement
 
-`Sift` includes $286$ declarative DSL detections ($13$ binary trace rules) and $482$ directed dependency pairs for enterprise SASE, VPN, DNS, Windows, and macOS diagnostics, plus vendor-neutral **Linux `systemd` + `NetworkManager` + OpenTelemetry** ($10$ rules, $9$ edges) and **Edge IoT** packs, verified by $214$ automated tests across Linux, macOS, and Windows.
+`Sift` includes $286$ declarative DSL detections ($13$ binary trace rules) and $482$ directed dependency pairs for enterprise SASE, VPN, DNS, Windows, and macOS diagnostics, plus vendor-neutral **Linux `systemd` + `NetworkManager` + OpenTelemetry** ($10$ rules, $9$ edges) and **Edge IoT** packs, verified by $218$ automated tests across Linux, macOS, and Windows.
 
 ![Empirical replay, prefilter pruning, counterfactual ablation, and 18-run temporal sensitivity results.\label{fig:empirical}](figure_empirical.png){width="100%"}
 
@@ -85,7 +85,7 @@ Open-source telemetry tools address distinct layers of this workflow (\autoref{t
 
 # AI usage disclosure
 
-Generative AI tools—specifically Anthropic Claude (including Claude Code) and Google Gemini / Antigravity—assisted with software refactoring, scaffolding optional analysis and evaluation modules (`triage.py`, `anomaly.py`, `cef.py`, `compare.py`, `trends.py`, `watcher.py`, `redaction.py`, `authoring.py`, `ablation.py`, `evaluation.py`, `sigma_import.py`), writing unit tests, and editing manuscript prose. All architectural decisions, DSL semantics, clock and power-state algorithms, domain detection rules, security controls, and benchmark claims were directed, reviewed, and verified by the human author against the static quality gates and $214$-test automated suite.
+Generative AI tools—specifically Anthropic Claude (including Claude Code) and Google Gemini / Antigravity—assisted with software refactoring, scaffolding optional analysis and evaluation modules (`triage.py`, `anomaly.py`, `cef.py`, `compare.py`, `trends.py`, `watcher.py`, `redaction.py`, `authoring.py`, `ablation.py`, `evaluation.py`, `sigma_import.py`), writing unit tests, and editing manuscript prose. All architectural decisions, DSL semantics, clock and power-state algorithms, domain detection rules, security controls, and benchmark claims were directed, reviewed, and verified by the human author against the static quality gates and $218$-test automated suite.
 
 # Acknowledgements
 
