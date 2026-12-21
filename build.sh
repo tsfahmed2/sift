@@ -207,15 +207,15 @@ elif [ "$COMPILER" = "pyinstaller" ]; then
 
     PYINSTALLER_ARGS=(
         --noconfirm
-        --specpath build
+        --specpath "$SCRIPT_DIR/build"
         --name "$OUTPUT_NAME"
         --hidden-import=yaml
         --hidden-import=sqlite3
     )
 
-    # Add YAML data files (separator is : on macOS/Linux)
+    # Add YAML data files (separator is : on macOS/Linux; use absolute paths for --specpath)
     for f in detections/*.yaml detections/*.md; do
-        [ -f "$f" ] && PYINSTALLER_ARGS+=(--add-data "$f:detections")
+        [ -f "$f" ] && PYINSTALLER_ARGS+=(--add-data "$SCRIPT_DIR/$f:detections")
     done
 
     # Include all package submodules dynamically for PyInstaller
@@ -228,14 +228,14 @@ elif [ "$COMPILER" = "pyinstaller" ]; then
     # Include Jinja2 template files
     if [ -d "zscaler_analyzer/templates" ]; then
         for f in zscaler_analyzer/templates/*.html; do
-            [ -f "$f" ] && PYINSTALLER_ARGS+=(--add-data "$f:zscaler_analyzer/templates")
+            [ -f "$f" ] && PYINSTALLER_ARGS+=(--add-data "$SCRIPT_DIR/$f:zscaler_analyzer/templates")
         done
     fi
 
     # Include product.yaml, timeline.yaml, and gap_exclusions.yaml at the bundle root
-    [ -f "product.yaml" ]        && PYINSTALLER_ARGS+=(--add-data "product.yaml:.")
-    [ -f "timeline.yaml" ]       && PYINSTALLER_ARGS+=(--add-data "timeline.yaml:.")
-    [ -f "gap_exclusions.yaml" ] && PYINSTALLER_ARGS+=(--add-data "gap_exclusions.yaml:.")
+    [ -f "product.yaml" ]        && PYINSTALLER_ARGS+=(--add-data "$SCRIPT_DIR/product.yaml:.")
+    [ -f "timeline.yaml" ]       && PYINSTALLER_ARGS+=(--add-data "$SCRIPT_DIR/timeline.yaml:.")
+    [ -f "gap_exclusions.yaml" ] && PYINSTALLER_ARGS+=(--add-data "$SCRIPT_DIR/gap_exclusions.yaml:.")
 
     if [ "$BUILD_GUI" = true ]; then
         PYINSTALLER_ARGS+=(
@@ -253,7 +253,7 @@ elif [ "$COMPILER" = "pyinstaller" ]; then
         info "Building with PyInstaller (--onedir)..."
     fi
 
-    "$PYTHON" -m PyInstaller "${PYINSTALLER_ARGS[@]}" "$ENTRY_POINT"
+    "$PYTHON" -m PyInstaller "${PYINSTALLER_ARGS[@]}" "$SCRIPT_DIR/$ENTRY_POINT"
 fi
 
 # ── Locate output ─────────────────────────────────────────────────────────────

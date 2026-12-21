@@ -73,7 +73,9 @@ if "%PYTHON%"=="" (
     echo [x] Python not found. Install Python 3.10+ first.
     exit /b 1
 )
-for /f "usebackq tokens=*" %%v in (`%PYTHON% -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"`) do set PY_VERSION=%%v
+%PYTHON% -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" > "%TEMP%\sift_pyver.tmp"
+set /p PY_VERSION=<"%TEMP%\sift_pyver.tmp"
+del /q "%TEMP%\sift_pyver.tmp" >nul 2>&1
 %PYTHON% -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
 if errorlevel 1 (
     echo [x] Python 3.10+ is required ^(found %PY_VERSION%^).
@@ -210,12 +212,12 @@ if "%COMPILER%"=="pyinstaller" (
 
     set "ADDDATA="
     for %%f in (detections\*.yaml detections\*.md) do (
-        set "ADDDATA=!ADDDATA! --add-data %%f;detections"
+        set "ADDDATA=!ADDDATA! --add-data "%%~ff;detections""
     )
 
     set PI_CMD=%PYTHON% -m PyInstaller --noconfirm --specpath build --name %OUTPUT_NAME% --hidden-import=yaml --hidden-import=sqlite3 --collect-submodules=zscaler_analyzer --collect-submodules=sift !ADDDATA!
 
-    set PI_CMD=!PI_CMD! --hidden-import=jinja2 --add-data zscaler_analyzer\templates;zscaler_analyzer\templates --add-data product.yaml;. --add-data timeline.yaml;. --add-data gap_exclusions.yaml;.
+    set PI_CMD=!PI_CMD! --hidden-import=jinja2 --add-data "%CD%\zscaler_analyzer\templates;zscaler_analyzer\templates" --add-data "%CD%\product.yaml;." --add-data "%CD%\timeline.yaml;." --add-data "%CD%\gap_exclusions.yaml;."
 
     if "%BUILD_GUI%"=="true" (
         set PI_CMD=!PI_CMD! --windowed --hidden-import=tkinter
@@ -230,7 +232,7 @@ if "%COMPILER%"=="pyinstaller" (
         echo [+] Building with PyInstaller (--onedir^)...
     )
 
-    !PI_CMD! %ENTRY_POINT%
+    !PI_CMD! "%CD%\%ENTRY_POINT%"
     if errorlevel 1 (
         echo [x] PyInstaller build failed
         exit /b 1
