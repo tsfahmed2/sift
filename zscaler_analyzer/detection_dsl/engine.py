@@ -101,12 +101,113 @@ def _compile_pattern(pat: Any, flags: int = re.IGNORECASE) -> re.Pattern:
 
 
 def _compile_match_patterns(spec: Dict[str, Any]) -> List[re.Pattern]:
-    """`match:` spec → list of compiled regexes.
-    A spec has either `pattern: regex` or `any_of: [regex, ...]`.
-    """
+    """`match:` spec → list of compiled flat regexes (legacy helper)."""
     if spec.get("pattern"):
         return [_compile_pattern(spec["pattern"])]
-    return [_compile_pattern(p) for p in (spec.get("any_of") or [])]
+    return [_compile_pattern(p) for p in (spec.get("any_of") or []) if isinstance(p, str)]
+
+
+@dataclass(slots=True)
+class _CompiledClause:
+    """Recursive single-event Boolean regex predicate (`pattern`, `any_of`, `all_of`, `not_any_of`)."""
+    pattern: Optional[re.Pattern] = None
+    any_of: List[Union[re.Pattern, "_CompiledClause"]] = field(default_factory=list)
+    all_of: List[Union[re.Pattern, "_CompiledClause"]] = field(default_factory=list)
+    not_any_of: List[Union[re.Pattern, "_CompiledClause"]] = field(default_factory=list)
+
+
+def _compile_clause_list(items: Any) -> List[Union[re.Pattern, _CompiledClause]]:
+    out: List[Union[re.Pattern, _CompiledClause]] = []
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if isinstance(item, str):
+            out.append(_compile_pattern(item))
+        elif isinstance(item, dict):
+            sub = _compile_boolean_clause(item)
+            if sub is not None:
+                out.append(sub)
+    return out
+
+
+def _compile_boolean_clause(spec: Dict[str, Any]) -> Optional[_CompiledClause]:
+    if not isinstance(spec, dict):
+        return None
+    pat_obj: Optional[re.Pattern] = None
+    if spec.get("pattern"):
+        pat_obj = _compile_pattern(spec["pattern"])
+    any_items = _compile_clause_list(spec.get("any_of"))
+    all_items = _compile_clause_list(spec.get("all_of"))
+    not_items = _compile_clause_list(spec.get("not_any_of"))
+    if pat_obj is None and not any_items and not all_items and not not_items:
+        return None
+    return _CompiledClause(
+        pattern=pat_obj,
+        any_of=any_items,
+        all_of=all_items,
+        not_any_of=not_items,
+    )
+
+
+def _eval_boolean_clause(
+    clause: _CompiledClause, text: str
+) -> Tuple[bool, Optional[re.Pattern], Optional[re.Match]]:
+    """Evaluate a compiled Boolean clause against ``text``, returning
+    ``(matched, first_positive_pattern, first_positive_match)``.
+    """
+    for neg in clause.not_any_of:
+        if isinstance(neg, re.Pattern):
+            if neg.search(text):
+                return False, None, None
+        else:
+            if _eval_boolean_clause(neg, text)[0]:
+                return False, None, None
+
+    winning_pat: Optional[re.Pattern] = None
+    match_obj: Optional[re.Match] = None
+
+    if clause.pattern is not None:
+        m = clause.pattern.search(text)
+        if not m:
+            return False, None, None
+        winning_pat, match_obj = clause.pattern, m
+
+    if clause.all_of:
+        for req in clause.all_of:
+            if isinstance(req, re.Pattern):
+                m = req.search(text)
+                if not m:
+                    return False, None, None
+                if match_obj is None:
+                    winning_pat, match_obj = req, m
+            else:
+                ok, sub_p, sub_m = _eval_boolean_clause(req, text)
+                if not ok:
+                    return False, None, None
+                if match_obj is None and sub_m is not None:
+                    winning_pat, match_obj = sub_p, sub_m
+
+    if clause.any_of:
+        any_hit = False
+        for alt in clause.any_of:
+            if isinstance(alt, re.Pattern):
+                m = alt.search(text)
+                if m:
+                    any_hit = True
+                    if match_obj is None:
+                        winning_pat, match_obj = alt, m
+                    break
+            else:
+                ok, sub_p, sub_m = _eval_boolean_clause(alt, text)
+                if ok:
+                    any_hit = True
+                    if match_obj is None and sub_m is not None:
+                        winning_pat, match_obj = sub_p, sub_m
+                    break
+        if not any_hit:
+            return False, None, None
+
+    return True, winning_pat, match_obj
 
 
 def _compile_source_filters(spec: Dict[str, Any]) -> List[re.Pattern]:
@@ -144,11 +245,11 @@ def _source_matches(filters: List[re.Pattern], event_source: str) -> bool:
     )
 
 
-def _apply_extract(pattern: re.Pattern, match_obj: re.Match,
+def _apply_extract(pattern: Optional[re.Pattern], match_obj: Optional[re.Match],
                    extract_spec: Optional[Dict[str, int]]) -> Dict[str, Any]:
     """Pull named fields from a regex match. The extract spec maps
     field-name → 1-based capture-group index."""
-    if not extract_spec:
+    if not extract_spec or match_obj is None:
         return {}
     out: Dict[str, Any] = {}
     for name, idx in extract_spec.items():
@@ -218,8 +319,10 @@ def evaluate_match(spec: Dict[str, Any],
 
     Spec shape:
         match:
-          pattern: <regex>           # OR any_of: [...]
-          any_of: [<regex>, ...]
+          pattern: <regex>           # OR any_of: [...] / all_of: [...]
+          any_of: [<regex|clause>, ...]
+          all_of: [<regex|clause>, ...]
+          not_any_of: [<regex|clause>, ...]
           sources: [<regex>, ...]    # optional source filter
           extract: { name: group_idx, ... }
           extract_record: { name: regex_with_capture, ... }
@@ -229,20 +332,13 @@ def evaluate_match(spec: Dict[str, Any],
     if not isinstance(spec, dict):
         return []
 
-    patterns = _compile_match_patterns(spec)
-    if not patterns:
+    if not (spec.get("pattern") or spec.get("any_of") or spec.get("all_of")):
+        return []
+    root_clause = _compile_boolean_clause(spec)
+    if root_clause is None:
         return []
 
     src_filters = _compile_source_filters(spec)
-    # not_any_of: exclusion patterns — an event matching ANY of these is
-    # skipped even if a positive pattern matched. This was silently
-    # ignored as an unknown key before (MAC-021's exclusions were dead).
-    neg_patterns = []
-    for _p in (spec.get("not_any_of") or []):
-        try:
-            neg_patterns.append(_compile_pattern(str(_p)))
-        except re.error:
-            pass
     extract_spec = spec.get("extract") or {}
     extract_record_compiled = _compile_extract_record_patterns(spec.get("extract_record") or {})
 
@@ -260,19 +356,8 @@ def evaluate_match(spec: Dict[str, Any],
         # Source filter
         if not _source_matches(src_filters, ev.source):
             continue
-        # Exclusion patterns (not_any_of) — skip excluded events outright
-        if neg_patterns and any(np.search(ev.text) for np in neg_patterns):
-            continue
-        # Pattern match — first hit wins (for any_of)
-        match_obj: Optional[re.Match] = None
-        winning_pat: Optional[re.Pattern] = None
-        for pat in patterns:
-            m = pat.search(ev.text)
-            if m:
-                match_obj = m
-                winning_pat = pat
-                break
-        if not match_obj:
+        matched_ok, winning_pat, match_obj = _eval_boolean_clause(root_clause, ev.text)
+        if not matched_ok:
             continue
 
         # Build extracted fields

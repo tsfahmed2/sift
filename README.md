@@ -26,7 +26,7 @@ pip install -e .
 pip install -e ".[all,dev]"
 ```
 
-Optional extras can also be installed individually: `html` (`Jinja2`), `traces` (`python-evtx`), `diagnostics` (`psutil`), `crypto` (`cryptography`), `zia` (`certifi`), and `dev` (`pytest`).
+Optional extras can also be installed individually: `html` (`Jinja2`), `traces` (`python-evtx`), `diagnostics` (`psutil`), `crypto` (`cryptography`), `zia` (`certifi`), `docs` (`mkdocs`), and `dev` (`pytest`).
 
 ## Run
 
@@ -98,9 +98,10 @@ pip install pyinstaller            # or: pip install nuitka
 pip install -e ".[html]"           # build scripts bundle Jinja2 templates
 ```
 
-**macOS / Linux (`./build.sh`):**
+**macOS / Linux (`./build.sh` or `bash build.sh`):**
 ```bash
 ./build.sh                         # single-file CLI binary (./sift or ./dist/sift)
+bash build.sh                      # portable fallback if executable bit is stripped
 ./build.sh --gui                   # single-file GUI binary (includes --cli mode)
 ./build.sh --gui --app             # macOS Sift.app bundle (Nuitka)
 ./build.sh --pyinstaller --onedir  # folder distribution with editable YAMLs
@@ -218,6 +219,8 @@ Three limits matter for a new product:
 python3 -m zscaler_analyzer --validate-detections
 python3 tools/audit_detection_patterns.py --min 1 --quiet
 python3 experiments/run_sensor_grid.py --verify
+python3 experiments/run_prefilter_benchmark.py --lines 5000 --verify
+python3 -m sift evaluate regression/synthetic_benchmark_corpus.yaml
 python3 -m pytest tests/ -q
 ```
 

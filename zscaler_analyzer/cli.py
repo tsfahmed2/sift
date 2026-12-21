@@ -680,7 +680,8 @@ def _handle_subcommands(argv: List[str]) -> Tuple[Optional[int], List[str]]:
         return None, argv
 
     first = argv[idx]
-    rest = leading_opts + argv[idx + 1:]
+    tail = argv[idx + 1:]
+    rest = leading_opts + tail
 
     if first == "init-product":
         ap = argparse.ArgumentParser(prog="sift init-product",
@@ -789,25 +790,40 @@ def _handle_subcommands(argv: List[str]) -> Tuple[Optional[int], List[str]]:
         ap.add_argument("manifests", nargs="+", help="One or more YAML ground-truth manifest files")
         ap.add_argument("--format", choices=("markdown", "json"), default="markdown")
         ap.add_argument("--output", "-o", default=None, help="Optional output file path")
+        ap.add_argument(
+            "--allow-missing-bundles",
+            action="store_true",
+            default=False,
+            help="Record missing bundle_dir targets on disk as skipped instead of invalid "
+                 "(strict mode is the default; zero evaluated cases always fails).",
+        )
         ns = ap.parse_args(rest)
         from .evaluation import evaluate_corpus, format_evaluation_markdown
         try:
-            summary = evaluate_corpus(ns.manifests)
+            summary = evaluate_corpus(
+                ns.manifests,
+                allow_missing_bundles=ns.allow_missing_bundles,
+            )
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2, []
         rendered = (
-            _json.dumps(summary, indent=2, default=str)
+            _json.dumps(summary, indent=2, allow_nan=False)
             if ns.format == "json"
             else format_evaluation_markdown(summary)
         )
         if ns.output:
-            with open(os.path.expanduser(ns.output), "w", encoding="utf-8") as fh:
+            out_p = os.path.abspath(os.path.expanduser(ns.output))
+            Path(out_p).parent.mkdir(parents=True, exist_ok=True)
+            with open(out_p, "w", encoding="utf-8") as fh:
                 fh.write(rendered + "\n")
         else:
             print(rendered)
-        rc_exit = 0 if summary["cases_passed"] == summary["cases_evaluated"] else 1
-        return rc_exit, []
+        if summary["document_errors"] or summary["cases_invalid"] > 0:
+            return 2, []
+        if not summary["all_passed"]:
+            return 1, []
+        return 0, []
 
     if first == "import-sigma":
         ap = argparse.ArgumentParser(
@@ -840,26 +856,26 @@ def _handle_subcommands(argv: List[str]) -> Tuple[Optional[int], List[str]]:
         return None, ["--validate-detections"] + rest
 
     if first == "analyze":
-        if rest and not rest[0].startswith("-"):
-            return None, ["--analyze-dir", rest[0]] + rest[1:]
+        if tail and not tail[0].startswith("-"):
+            return None, leading_opts + ["--analyze-dir", tail[0]] + tail[1:]
         return None, rest
 
     if first == "compare":
-        return None, ["--compare"] + rest
+        return None, leading_opts + ["--compare"] + tail
 
     if first == "trend":
-        return None, ["--trend"] + rest
+        return None, leading_opts + ["--trend"] + tail
 
     if first == "watch":
-        return None, ["--watch"] + rest
+        return None, leading_opts + ["--watch"] + tail
 
     if first == "diff":
-        if not rest or rest[0] not in ("fix", "config", "evidence"):
+        if not tail or tail[0] not in ("fix", "config", "evidence"):
             print("Usage: sift diff <fix|config|evidence> <A> <B> [options]", file=sys.stderr)
             return 2, []
-        kind = rest[0]
+        kind = tail[0]
         flag = {"fix": "--fix-verify", "config": "--config-diff", "evidence": "--evidence-diff"}[kind]
-        return None, [flag] + rest[1:]
+        return None, leading_opts + [flag] + tail[1:]
 
     # Positional path shortcut: `sift /path/to/bundle_or_zip [options]`
     if not first.startswith("-") and (os.path.isdir(first) or os.path.isfile(first)):
@@ -1340,6 +1356,19 @@ def main() -> int:
     t1_elapsed = (datetime.datetime.now() - t1_start).total_seconds()
     _debug(f"Phase 1 completed in {t1_elapsed:.1f}s — {total:,} total lines")
 
+    # Measure structural readiness before detection; attach clock status after power_model
+    from . import compute_signal_quality
+    _sig_qual = compute_signal_quality(all_lines, collector.errors)
+    if not _sig_qual["analyzable"]:
+        _log(
+            f"  ⚠  Readiness warning ({_sig_qual['readiness_reason']}): "
+            f"limited timestamped text structure "
+            f"(text_lines={_sig_qual['text_log_lines']}, "
+            f"timestamp_ratio={_sig_qual['timestamp_parse_ratio']}, "
+            f"collapsed_warnings={_sig_qual['collapsed_record_warnings']}); "
+            f"continuing exploratory analysis."
+        )
+
     # ── 1a. ENTERPRISE CONFIG (auto-detect from log content) ─────────────
     from .enterprise_config import (
         get_enterprise_config, set_enterprise_config,
@@ -1646,6 +1675,10 @@ def main() -> int:
                 (c, e) for c, e in correlator.active_edges
                 if c not in _sup_ids and e not in _sup_ids
             ]
+            correlator.edge_diagnostics = [
+                d for d in correlator.edge_diagnostics
+                if d.get("cause") not in _sup_ids and d.get("effect") not in _sup_ids
+            ]
             for _f in findings:
                 if hasattr(_f, "caused_findings"):
                     _f.caused_findings = [e for e in _f.caused_findings if e not in _sup_ids]
@@ -1729,6 +1762,8 @@ def main() -> int:
             enterprise_config=ent_cfg,
         )
         all_lines = collector.all_lines()
+        if suppressed_records:
+            suppressed_records = redactor.redact_obj(suppressed_records)
         if _trace_lines_out:
             try:
                 Path(_trace_lines_out).parent.mkdir(parents=True, exist_ok=True)
@@ -1756,6 +1791,9 @@ def main() -> int:
     from .reporters_markdown import build_markdown_report
     from .reporters_dag import render_ux_overlay_html, inject_ux_overlay
     _pm_dict = power_model.to_dict(power) if power else None
+    _sig_qual["clock_status"] = (
+        ((_pm_dict or {}).get("clock") or {}).get("client_log_clock") or "n/a"
+    )
     md_summary = build_markdown_report(
         findings, root_causes, sysinfo,
         hours=args.hours,
@@ -1809,20 +1847,12 @@ def main() -> int:
             stats, findings, root_causes, secondary_ids,
             collector, args.hours, json_path, sysinfo,
             power_model=_pm_dict,
+            signal_quality=_sig_qual,
+            active_edges=correlator.active_edges,
+            edge_diagnostics=correlator.edge_diagnostics,
+            suppressed_findings=suppressed_records,
+            redacted=bool(redactor),
         )
-        if suppressed_records or redactor:
-            try:
-                import json as _json
-                with open(json_path, "r", encoding="utf-8") as _jfh:
-                    _jdata = _json.load(_jfh)
-                if suppressed_records:
-                    _jdata["suppressed_findings"] = suppressed_records
-                if redactor:
-                    _jdata["redacted"] = True
-                with open(json_path, "w", encoding="utf-8") as _jfh:
-                    _json.dump(_jdata, _jfh, indent=2, default=str)
-            except Exception:
-                pass
         _log(f"  ✓  JSON report saved: {json_path}")
         _debug(f"JSON report size: {os.path.getsize(json_path):,} bytes")
 
@@ -1845,6 +1875,11 @@ def main() -> int:
                     stats, findings, root_causes, secondary_ids,
                     collector, args.hours, _llm_json, sysinfo,
                     power_model=_pm_dict,
+                    signal_quality=_sig_qual,
+                    active_edges=correlator.active_edges,
+                    edge_diagnostics=correlator.edge_diagnostics,
+                    suppressed_findings=suppressed_records,
+                    redacted=bool(redactor),
                 )
             with open(_llm_json, encoding="utf-8") as fh:
                 _ws = Workspace(

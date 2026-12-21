@@ -16,6 +16,7 @@ from zscaler_analyzer import (
     compute_signal_quality,
     main,
     reload_product_context,
+    scoped_product_context,
 )
 
 
@@ -69,5 +70,6 @@ __all__ = [
     "convert_sigma_yaml",
     "apply_product_dir",
     "reload_product_context",
+    "scoped_product_context",
     "main",
 ]

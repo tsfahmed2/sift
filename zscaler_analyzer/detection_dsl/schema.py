@@ -135,8 +135,12 @@ class DetectionValidator:
 
     # Allowed keys inside `match:`
     KNOWN_MATCH_FIELDS = {
-        "pattern", "any_of", "not_any_of", "sources", "extract", "extract_record",
+        "pattern", "any_of", "all_of", "not_any_of", "sources", "extract", "extract_record",
         "where", "threshold",
+    }
+
+    KNOWN_BOOLEAN_CLAUSE_FIELDS = {
+        "pattern", "any_of", "all_of", "not_any_of",
     }
 
     KNOWN_BURST_FIELDS = {
@@ -339,6 +343,61 @@ class DetectionValidator:
         elif op == "unresolved":
             self._check_unresolved("detect.unresolved", d["unresolved"])
 
+    def _collect_clause_regexes(self, clause: Any, out: List[str]) -> None:
+        if isinstance(clause, str):
+            out.append(clause)
+        elif isinstance(clause, dict):
+            if isinstance(clause.get("pattern"), str):
+                out.append(clause["pattern"])
+            for key in ("any_of", "all_of"):
+                items = clause.get(key)
+                if isinstance(items, list):
+                    for sub in items:
+                        self._collect_clause_regexes(sub, out)
+
+    def _check_boolean_clause_items(self, path: str, items: Any, field_name: str) -> None:
+        if not isinstance(items, list) or len(items) == 0:
+            self._err("DSL022", f"{path}.{field_name}",
+                      f"`{field_name}:` must be a non-empty list of regex strings or boolean clauses")
+            return
+        for i, item in enumerate(items):
+            ipath = f"{path}.{field_name}[{i}]"
+            if isinstance(item, str):
+                err = is_compilable_regex(item)
+                if err:
+                    self._err("DSL024", ipath, f"invalid regex: {err}")
+            elif isinstance(item, dict):
+                self._check_nested_boolean_clause(ipath, item)
+            else:
+                self._err("DSL024", ipath,
+                          f"`{field_name}` item must be a regex string or boolean clause mapping, "
+                          f"got {type(item).__name__}")
+
+    def _check_nested_boolean_clause(self, path: str, clause: Dict[str, Any]) -> None:
+        for k in clause:
+            if k not in self.KNOWN_BOOLEAN_CLAUSE_FIELDS:
+                self._warn("DSL021", f"{path}.{k}",
+                           f"unknown boolean clause field {k!r}",
+                           hint=f"valid: {', '.join(sorted(self.KNOWN_BOOLEAN_CLAUSE_FIELDS))}")
+        has_any = any(bool(clause.get(k)) for k in self.KNOWN_BOOLEAN_CLAUSE_FIELDS)
+        if not has_any:
+            self._err("DSL022", path,
+                      "nested boolean clause must specify at least one of `pattern:`, `any_of:`, `all_of:`, or `not_any_of:`")
+            return
+        if clause.get("pattern") and (clause.get("any_of") or clause.get("all_of")):
+            self._err("DSL023", path,
+                      "`pattern:` is mutually exclusive with `any_of:` and `all_of:`")
+        if clause.get("pattern"):
+            if not isinstance(clause["pattern"], str):
+                self._err("DSL024", f"{path}.pattern", "`pattern:` must be a regex string")
+            else:
+                err = is_compilable_regex(clause["pattern"])
+                if err:
+                    self._err("DSL024", f"{path}.pattern", f"invalid regex: {err}")
+        for lkey in ("any_of", "all_of", "not_any_of"):
+            if lkey in clause and clause[lkey] is not None:
+                self._check_boolean_clause_items(path, clause[lkey], lkey)
+
     def _check_match(self, path: str, m: Any) -> None:
         if not isinstance(m, dict):
             self._err("DSL020", path, "`match:` must be a mapping")
@@ -349,14 +408,14 @@ class DetectionValidator:
                 self._warn("DSL021", f"{path}.{k}",
                            f"unknown match field {k!r}",
                            hint=f"valid: {', '.join(sorted(self.KNOWN_MATCH_FIELDS))}")
-        # Need either pattern or any_of
-        if not m.get("pattern") and not m.get("any_of"):
+        # Need at least one positive matcher: pattern, any_of, or all_of
+        if not m.get("pattern") and not m.get("any_of") and not m.get("all_of"):
             self._err("DSL022", path,
-                      "`match:` must specify either `pattern:` or `any_of:`")
+                      "`match:` must specify `pattern:`, `any_of:`, or `all_of:`")
             return
-        if m.get("pattern") and m.get("any_of"):
+        if m.get("pattern") and (m.get("any_of") or m.get("all_of")):
             self._err("DSL023", path,
-                      "`pattern:` and `any_of:` are mutually exclusive")
+                      "`pattern:` is mutually exclusive with `any_of:` and `all_of:`")
         if m.get("pattern"):
             err = is_compilable_regex(str(m["pattern"]))
             if err:
@@ -364,16 +423,9 @@ class DetectionValidator:
                           f"invalid regex: {err}",
                           hint="single-quote the YAML string to "
                                "avoid backslash interpretation")
-        for i, p in enumerate(m.get("any_of") or []):
-            err = is_compilable_regex(str(p))
-            if err:
-                self._err("DSL024", f"{path}.any_of[{i}]",
-                          f"invalid regex: {err}")
-        for i, p in enumerate(m.get("not_any_of") or []):
-            err = is_compilable_regex(str(p))
-            if err:
-                self._err("DSL024", f"{path}.not_any_of[{i}]",
-                          f"invalid regex: {err}")
+        for lkey in ("any_of", "all_of", "not_any_of"):
+            if lkey in m and m[lkey] is not None:
+                self._check_boolean_clause_items(path, m[lkey], lkey)
         # extract: { name: capture_group_int } — capture indices must be valid
         ext = m.get("extract")
         if ext is not None:
@@ -381,11 +433,9 @@ class DetectionValidator:
                 self._err("DSL025", f"{path}.extract",
                           "`extract:` must be a mapping of name → capture group index")
             else:
-                # Validate against the maximum capture group count across pattern / any_of
-                pats_to_check = (
-                    [m["pattern"]] if m.get("pattern")
-                    else (m.get("any_of") if isinstance(m.get("any_of"), list) else [])
-                )
+                # Validate against the maximum capture group count across positive regexes
+                pats_to_check: List[str] = []
+                self._collect_clause_regexes(m, pats_to_check)
                 ngroups = 0
                 min_ngroups: Optional[int] = None
                 for pat in pats_to_check:

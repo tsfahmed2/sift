@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         include:
           - os: macos-latest
             python-version: "3.12"
@@ -38,8 +38,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ".[dev]"
 
-      - name: Gate 1 — Validate DSL detections and cause-effect DAG
-        run: python -m zscaler_analyzer --validate-detections
+      - name: Gate 1 — Validate DSL detections and dependency catalogs
+        run: |
+          python -m zscaler_analyzer --validate-detections
+          python -m sift validate --product palo_alto_gp
+          python -m sift validate --product linux_systemd
+          python -m sift validate --product iot_gateway
 
       - name: Gate 2 — Static pattern lint regression guard
         shell: bash
@@ -51,7 +55,7 @@ jobs:
           except (AttributeError, OSError):
               pass
 
-          MAX_LEGACY_HIGH_CRIT = 0  # tightened to zero CRITICAL/HIGH multi-flag rules
+          MAX_LEGACY_HIGH_CRIT = 0  # zero CRITICAL/HIGH multi-flag rules permitted
           proc = subprocess.run(
               [sys.executable, "tools/audit_detection_patterns.py", "--min", "1", "--quiet"],
               capture_output=True,
@@ -76,32 +80,85 @@ jobs:
       - name: Gate 3 — Run pytest suite
         run: python -m pytest tests/ --basetemp=pytest-tmp -v
 
-      - name: Gate 4 — Out-of-tree CLI smoke test and synthetic bundle verification
-        if: matrix.os == 'ubuntu-latest'
+      - name: Gate 4 — Strict benchmarks, docs build, and out-of-tree wheel verification
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: |
           python tools/generate_synthetic_bundle.py --output-dir /tmp/sift_examples --verify
-          python experiments/run_sensor_grid.py --verify
-          python -m sift evaluate regression/synthetic_benchmark_corpus.yaml
-          python -m sift ablate /tmp/sift_examples/linux_systemd_bundle --product-dir /tmp/sift_examples/linux_systemd_product
-          python -m sift ablate /tmp/sift_examples/palo_alto_gp_bundle --product-dir /tmp/sift_examples/palo_alto_gp_product
-          cd /tmp
-          sift --validate-detections
-          sift --product palo_alto_gp --validate-detections
-          sift --analyze-dir /tmp/sift_examples/sase_darkwake_bundle --output /tmp/sase_report.html --json-output /tmp/sase_report.json || [ $? -eq 1 ]
-          test -s /tmp/sase_report.html
-          test -s /tmp/sase_report.json
-          sift --product palo_alto_gp \
-               --analyze-dir /tmp/sift_examples/palo_alto_gp_bundle \
-               --output /tmp/gp_report.html \
-               --json-output /tmp/gp_report.json || [ $? -eq 1 ]
-          test -s /tmp/gp_report.html
-          test -s /tmp/gp_report.json
-          sift --product-dir /tmp/sift_examples/iot_gateway_product \
-               --analyze-dir /tmp/sift_examples/iot_gateway_bundle \
-               --output /tmp/iot_report.html \
-               --json-output /tmp/iot_report.json
-          test -s /tmp/iot_report.html
-          test -s /tmp/iot_report.json
+          python experiments/run_sensor_grid.py --verify --json-out /tmp/sift_sensor_grid.json
+          python experiments/run_prefilter_benchmark.py --lines 5000 --verify --json-out /tmp/sift_prefilter_fast.json
+          python -m sift evaluate regression/synthetic_benchmark_corpus.yaml --format json -o /tmp/sift_eval.json
+          python -m sift ablate /tmp/sift_examples/linux_systemd_bundle --product-dir /tmp/sift_examples/linux_systemd_product --format json -o /tmp/sift_linux_ablate.json
+          python -m sift ablate /tmp/sift_examples/palo_alto_gp_bundle --product-dir /tmp/sift_examples/palo_alto_gp_product --format json -o /tmp/sift_gp_ablate.json
+
+          # Strict MkDocs documentation site build & rendered link target check
+          python -m pip install ".[docs]" build
+          python -m mkdocs build --strict --site-dir /tmp/sift_docs_site
+          test -s /tmp/sift_docs_site/index.html
+          test -s /tmp/sift_docs_site/architecture/index.html
+          test -s /tmp/sift_docs_site/authoring_guide/index.html
+          test -s /tmp/sift_docs_site/python_api/index.html
+          test -s /tmp/sift_docs_site/research_workflows/index.html
+
+          # Build wheel and install into a clean out-of-tree venv with PYTHONPATH unset
+          python -m build --outdir /tmp/sift_dist
+          python -m venv /tmp/sift_wheel_venv
+          env -u PYTHONPATH /tmp/sift_wheel_venv/bin/python -m pip install --upgrade pip
+          env -u PYTHONPATH /tmp/sift_wheel_venv/bin/python -m pip install /tmp/sift_dist/*.whl
+
+          env -u PYTHONPATH /tmp/sift_wheel_venv/bin/python - <<'PY'
+          import json, os, pathlib, subprocess, sys
+          import sift
+
+          repo_cwd = pathlib.Path.cwd().resolve()
+          sift_file = pathlib.Path(sift.__file__).resolve()
+          assert "/tmp/sift_wheel_venv" in sift_file.as_posix(), f"sift imported from checkout instead of wheel: {sift_file}"
+
+          # Verify strict evaluation succeeded cleanly (0 invalid, 0 skipped, 6/6 passed)
+          ev = json.loads(pathlib.Path("/tmp/sift_eval.json").read_text(encoding="utf-8"))
+          assert ev["cases_requested"] == 6 and ev["cases_evaluated"] == 6 and ev["cases_passed"] == 6
+          assert ev["cases_invalid"] == 0 and ev["cases_skipped"] == 0
+
+          sift_bin = "/tmp/sift_wheel_venv/bin/sift"
+          out_root = pathlib.Path("/tmp/sift_wheel_runs")
+          out_root.mkdir(parents=True, exist_ok=True)
+          clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+          # Out-of-tree wheel validation and corpus evaluation
+          for vcmd in (
+              [sift_bin, "--validate-detections"],
+              [sift_bin, "validate", "--product", "palo_alto_gp"],
+              [sift_bin, "validate", "--product", "linux_systemd"],
+              [sift_bin, "validate", "--product", "iot_gateway"],
+              [sift_bin, "evaluate", str(repo_cwd / "regression" / "synthetic_benchmark_corpus.yaml")],
+          ):
+              r = subprocess.run(vcmd, cwd="/tmp", env=clean_env, capture_output=True, text=True)
+              assert r.returncode == 0, f"Command {vcmd} failed (rc={r.returncode}):\n{r.stdout}\n{r.stderr}"
+
+          # Out-of-tree wheel analyses: accept exit 1 ONLY when fresh JSON confirms CRITICAL >= 1
+          cases = [
+              ("sase", [], "/tmp/sift_examples/sase_darkwake_bundle", ["ZIA-010"], 6, True),
+              ("gp", ["--product", "palo_alto_gp"], "/tmp/sift_examples/palo_alto_gp_bundle", ["PAN-GP-010"], 8, True),
+              ("linux", ["--product", "linux_systemd"], "/tmp/sift_examples/linux_systemd_bundle", ["LNX-NET-002"], 7, True),
+              ("iot", ["--product", "iot_gateway"], "/tmp/sift_examples/iot_gateway_bundle", ["EDGE-001"], 3, False),
+          ]
+          for tag, extra, bpath, exp_roots, exp_total, has_crit in cases:
+              html_p = out_root / f"{tag}.html"
+              json_p = out_root / f"{tag}.json"
+              cmd = [sift_bin, *extra, "analyze", bpath, "--output", str(html_p), "--json-output", str(json_p), "--silent"]
+              r = subprocess.run(cmd, cwd="/tmp", env=clean_env, capture_output=True, text=True)
+              assert html_p.is_file() and html_p.stat().st_size > 4096, f"Missing/empty HTML for {tag}"
+              assert json_p.is_file() and json_p.stat().st_size > 200, f"Missing/empty JSON for {tag}"
+              payload = json.loads(json_p.read_text(encoding="utf-8"))
+              crit_n = int(payload["stats"]["critical"])
+              if has_crit:
+                  assert r.returncode == 1 and crit_n >= 1, f"Expected exit 1 with CRITICAL>=1 for {tag}, got rc={r.returncode}, crit={crit_n}"
+              else:
+                  assert r.returncode == 0 and crit_n == 0, f"Expected exit 0 with CRITICAL==0 for {tag}, got rc={r.returncode}, crit={crit_n}"
+              got_roots = sorted(f["id"] for f in payload["findings"] if f.get("is_root_cause"))
+              assert got_roots == exp_roots, f"Root mismatch on {tag}: got {got_roots}, expected {exp_roots}"
+              assert len(payload["findings"]) == exp_total, f"Finding count mismatch on {tag}"
+          print("Out-of-tree wheel & strict benchmark verification passed!")
+          PY
 
   gui-e2e:
     name: GUI Build & E2E (${{ matrix.os }})
@@ -129,12 +186,11 @@ jobs:
       - name: Install GUI build dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ".[report]" pyinstaller
+          python -m pip install ".[html]" pyinstaller
 
-      - name: Compile GUI binary (Linux & macOS via build.sh + sift_gui.spec)
+      - name: Compile GUI binary (Linux & macOS via direct ./build.sh + sift_gui.spec)
         if: runner.os != 'Windows'
         run: |
-          chmod +x build.sh
           ./build.sh --gui --pyinstaller
           test -x dist/sift_gui
           if [ "$RUNNER_OS" = "macOS" ]; then
@@ -153,7 +209,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "dist\sift_gui.exe")) { throw "Missing spec-built dist\sift_gui.exe" }
 
-      - name: Out-of-tree compiled GUI end-to-end verification
+      - name: Out-of-tree compiled GUI end-to-end verification (SASE & GlobalProtect)
         shell: bash
         run: |
           python - <<'PY'
@@ -187,20 +243,25 @@ jobs:
 
               for label, exe in targets:
                   print(f"\n=== Verifying {label}: {exe} ({exe.stat().st_size:,} bytes) ===")
-                  work_bundle = tp / f"bundle_{len(list(tp.iterdir()))}"
-                  shutil.copytree(repo / "examples" / "sase_darkwake_bundle", work_bundle)
-                  rep_out = tp / f"report_{len(list(tp.iterdir()))}.html"
+                  sase_bundle = tp / f"sase_{len(list(tp.iterdir()))}"
+                  shutil.copytree(repo / "examples" / "sase_darkwake_bundle", sase_bundle)
+                  sase_out = tp / f"sase_rep_{len(list(tp.iterdir()))}.html"
 
-                  gui_cmd = [str(exe), "--gui-smoke-test", str(work_bundle), "--smoke-output", str(rep_out)]
-                  if sys_name == "Linux":
-                      gui_cmd = ["xvfb-run", "-a"] + gui_cmd
+                  gp_bundle = tp / f"gp_{len(list(tp.iterdir()))}"
+                  shutil.copytree(repo / "examples" / "palo_alto_gp_bundle", gp_bundle)
+                  gp_out = tp / f"gp_rep_{len(list(tp.iterdir()))}.html"
+
+                  prefix = ["xvfb-run", "-a"] if sys_name == "Linux" else []
+                  gui_sase_cmd = prefix + [str(exe), "--gui-smoke-test", str(sase_bundle), "--smoke-output", str(sase_out)]
+                  gui_gp_cmd = prefix + [str(exe), "--gui-smoke-test", str(gp_bundle), "--product", "palo_alto_gp", "--smoke-output", str(gp_out)]
 
                   checks = [
                       ("--cli --validate-detections", [str(exe), "--cli", "--validate-detections"]),
                       ("--cli --product palo_alto_gp --validate-detections", [str(exe), "--cli", "--product", "palo_alto_gp", "--validate-detections"]),
                       ("--cli evaluate", [str(exe), "--cli", "evaluate", str(repo / "regression" / "synthetic_benchmark_corpus.yaml")]),
                       ("--cli ablate", [str(exe), "--cli", "ablate", str(repo / "examples" / "linux_systemd_bundle"), "--product-dir", str(repo / "examples" / "linux_systemd_product")]),
-                      ("--gui-smoke-test (live Tkinter window + subprocess + HTML report)", gui_cmd),
+                      ("--gui-smoke-test SASE", gui_sase_cmd),
+                      ("--gui-smoke-test GlobalProtect", gui_gp_cmd),
                   ]
                   for chk_name, cmd in checks:
                       res = subprocess.run(
@@ -218,8 +279,9 @@ jobs:
                           print("STDERR:\n", res.stderr)
                           sys.exit(res.returncode)
 
-                  assert rep_out.is_file() and rep_out.stat().st_size > 15_000, f"Invalid report: {rep_out}"
-                  html_txt = rep_out.read_text(encoding="utf-8", errors="replace")
-                  assert "ZIA-010" in html_txt, "Expected root cause ZIA-010 missing from GUI HTML report"
-                  print(f"  PASS: {label} generated {rep_out.stat().st_size:,}-byte HTML report out-of-tree!")
+                  for rep_out, expected_root in ((sase_out, "ZIA-010"), (gp_out, "PAN-GP-010")):
+                      assert rep_out.is_file() and rep_out.stat().st_size > 15_000, f"Invalid report: {rep_out}"
+                      html_txt = rep_out.read_text(encoding="utf-8", errors="replace")
+                      assert expected_root in html_txt, f"Expected root cause {expected_root} missing from {rep_out}"
+                  print(f"  PASS: {label} verified SASE (ZIA-010) and GlobalProtect (PAN-GP-010) out-of-tree!")
           PY

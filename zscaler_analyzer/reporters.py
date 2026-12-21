@@ -1245,8 +1245,101 @@ def generate_text_report(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  REPORT GENERATOR — JSON
+#  REPORT GENERATOR — JSON (Shared CLI & Python API Payload Builder)
 # ──────────────────────────────────────────────────────────────────────────────
+
+def build_analysis_payload(
+    *,
+    stats: Statistics,
+    findings: List[Finding],
+    root_causes: List[Finding],
+    secondary_ids: Set[str],
+    collector: LogCollector,
+    hours: float,
+    signal_quality: Optional[Dict[str, Any]] = None,
+    active_edges: Optional[List[Tuple[str, str]]] = None,
+    edge_diagnostics: Optional[List[Dict[str, Any]]] = None,
+    power_model: Optional[Dict[str, Any]] = None,
+    suppressed_findings: Optional[List[Dict[str, Any]]] = None,
+    redacted: bool = False,
+    sysinfo: Optional[SystemInfo] = None,
+) -> Dict[str, Any]:
+    """Build the canonical JSON-serializable analysis payload shared between
+    ``sift.analyze_bundle()`` and CLI ``--json-output``.
+
+    Mode-specific ``meta`` fields (``generated_at``, ``hostname``, ``os_version``,
+    ``zscaler_version``, ``source_coverage``) are included when ``sysinfo`` is
+    supplied by the CLI report runner; all analytical and evidence structures
+    are identical across both entry points.
+    """
+    from . import compute_signal_quality
+
+    root_cause_ids = {r.id for r in root_causes}
+    sig_qual = (
+        dict(signal_quality)
+        if signal_quality is not None
+        else compute_signal_quality(collector.all_lines(), collector.errors, power_model)
+    )
+    meta: Dict[str, Any] = {
+        "version": VERSION,
+        "hours_analyzed": hours,
+        "log_directory": getattr(collector, "source_bundle_path", None) or collector.found_log_dir,
+        "log_files": list(collector.log_files),
+    }
+    if sysinfo is not None:
+        meta.update({
+            "generated_at": sysinfo.generated_at,
+            "hostname": sysinfo.hostname,
+            "os_version": f"{sysinfo.os_name} {sysinfo.os_version}",
+            "zscaler_version": sysinfo.zscaler_ver,
+            "source_coverage": _summarize_source_coverage(collector),
+        })
+
+    return {
+        "meta": meta,
+        "signal_quality": sig_qual,
+        "stats": {
+            "total_findings": stats.total_findings,
+            "critical": stats.critical_count,
+            "high": stats.high_count,
+            "medium": stats.medium_count,
+            "low": stats.low_count,
+            "info": stats.info_count,
+            "total_log_lines": stats.total_log_lines,
+            "file_lines": stats.total_file_lines,
+            "syslog_lines": stats.total_syslog_lines,
+        },
+        "findings": [
+            {
+                **f.to_dict(),
+                "confidence": f.confidence,
+                "first_seen": (
+                    f.timeline.first_seen.isoformat()
+                    if getattr(f, "timeline", None) and f.timeline.first_seen
+                    else None
+                ),
+                "last_seen": (
+                    f.timeline.last_seen.isoformat()
+                    if getattr(f, "timeline", None) and f.timeline.last_seen
+                    else None
+                ),
+                "is_root_cause": f.id in root_cause_ids,
+                "unexplained": bool(getattr(f, "unexplained", False)),
+                "is_secondary": f.id in secondary_ids,
+                "sleep_time": bool(getattr(f, "sleep_time", False)),
+                "power_context": getattr(f, "power_context", None),
+                "caused_findings": list(getattr(f, "caused_findings", None) or []),
+            }
+            for f in findings
+        ],
+        "active_edges": [[c, e] for c, e in (active_edges or [])],
+        "edge_diagnostics": list(edge_diagnostics or []),
+        "power_model": power_model,
+        "suppressed_findings": list(suppressed_findings or []),
+        "collection_warnings": list(collector.errors),
+        "redacted": bool(redacted),
+    }
+
 
 def generate_json_report(
     stats: Statistics,
@@ -1254,47 +1347,32 @@ def generate_json_report(
     root_causes: List[Finding],
     secondary_ids: Set[str],
     collector: LogCollector,
-    hours: int,
+    hours: float,
     report_path: str,
     sysinfo: SystemInfo,
     power_model: Optional[Dict] = None,
+    *,
+    signal_quality: Optional[Dict[str, Any]] = None,
+    active_edges: Optional[List[Tuple[str, str]]] = None,
+    edge_diagnostics: Optional[List[Dict[str, Any]]] = None,
+    suppressed_findings: Optional[List[Dict[str, Any]]] = None,
+    redacted: bool = False,
 ) -> None:
-    root_cause_ids = {r.id for r in root_causes}
-    coverage = _summarize_source_coverage(collector)
-    payload = {
-        "meta": {
-            "version":        VERSION,
-            "generated_at":   sysinfo.generated_at,
-            "hostname":       sysinfo.hostname,
-            "os_version":     f"{sysinfo.os_name} {sysinfo.os_version}",
-            "zscaler_version": sysinfo.zscaler_ver,
-            "hours_analyzed": hours,
-            "log_directory":  getattr(collector, "source_bundle_path", None) or collector.found_log_dir,
-            "log_files":      collector.log_files,
-            "source_coverage": coverage,
-        },
-        "stats": {
-            "total_findings":    stats.total_findings,
-            "critical":          stats.critical_count,
-            "high":              stats.high_count,
-            "total_log_lines":   stats.total_log_lines,
-            "file_lines":        stats.total_file_lines,
-            "syslog_lines":      stats.total_syslog_lines,
-        },
-        "findings": [
-            {
-                **f.to_dict(),
-                "is_root_cause": f.id in root_cause_ids,
-                "unexplained": bool(getattr(f, "unexplained", False)),
-                "is_secondary":  f.id in secondary_ids,
-                "sleep_time": bool(getattr(f, "sleep_time", False)),
-                "power_context": getattr(f, "power_context", None),
-            }
-            for f in findings
-        ],
-        "power_model": power_model,
-        "collection_warnings": collector.errors,
-    }
+    payload = build_analysis_payload(
+        stats=stats,
+        findings=findings,
+        root_causes=root_causes,
+        secondary_ids=secondary_ids,
+        collector=collector,
+        hours=hours,
+        signal_quality=signal_quality,
+        active_edges=active_edges,
+        edge_diagnostics=edge_diagnostics,
+        power_model=power_model,
+        suppressed_findings=suppressed_findings,
+        redacted=redacted,
+        sysinfo=sysinfo,
+    )
     with open(report_path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2)
+        json.dump(payload, fh, indent=2, allow_nan=False)
 

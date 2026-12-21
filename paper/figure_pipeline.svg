@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="1120" height="430" font-family="DejaVu Sans, Liberation Sans, Arial, Helvetica, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 440" width="1120" height="440" font-family="DejaVu Sans, Liberation Sans, Arial, Helvetica, sans-serif">
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
@@ -6,158 +6,125 @@
     <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
     </marker>
-    <filter id="shadow" x="-3%" y="-3%" width="106%" height="110%">
-      <feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.08"/>
-    </filter>
   </defs>
 
-  <!-- Clean white background for print / JOSS PDF -->
-  <rect width="1120" height="430" fill="#ffffff"/>
+  <rect width="1120" height="440" fill="#ffffff"/>
 
-  <!-- Title -->
   <text x="560" y="30" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">
-    Sift Replay Pipeline: Declarative Cross-Layer Detection, Power-State Calibration, and Causal Classification
+    Sift Six-Stage Replay Pipeline: Structural Readiness, Power-State Calibration, and Dependency Classification
   </text>
 
   <!-- TOP CONFIG / INPUT STRIP -->
-  <g filter="url(#shadow)">
-    <rect x="24" y="50" width="230" height="72" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.3"/>
-    <text x="139" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#1e293b">Offline Support Bundle</text>
-    <text x="139" y="90" text-anchor="middle" font-size="10.5" fill="#475569">Text &amp; rotated .zip/.gz logs, .evtx,</text>
-    <text x="139" y="105" text-anchor="middle" font-size="10.5" fill="#475569">.pcap, .etl, .har, .ips, SQLite DBs</text>
-  </g>
+  <rect x="24" y="50" width="236" height="72" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="142" y="71" text-anchor="middle" font-size="12" font-weight="700" fill="#1e293b">Offline Support Bundle</text>
+  <text x="142" y="89" text-anchor="middle" font-size="10.5" fill="#475569">Text &amp; rotated .zip/.gz/.tgz logs,</text>
+  <text x="142" y="105" text-anchor="middle" font-size="10.5" fill="#475569">.otlp.jsonl, .evtx, .pcap, .ips, SQLite</text>
 
-  <g filter="url(#shadow)">
-    <rect x="294" y="50" width="320" height="72" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.3"/>
-    <text x="454" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#1d4ed8">Product Pack (--product-dir / --product)</text>
-    <text x="454" y="90" text-anchor="middle" font-size="10.5" fill="#1e40af">product.yaml (globs, timestamp_formats, skip_substrings)</text>
-    <text x="454" y="105" text-anchor="middle" font-size="10.5" fill="#1e40af">detections/*.yaml (DSL rules) + cause_effects.yaml</text>
-  </g>
+  <rect x="290" y="50" width="328" height="72" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="454" y="71" text-anchor="middle" font-size="12" font-weight="700" fill="#1d4ed8">Product Pack (--product-dir / --product)</text>
+  <text x="454" y="89" text-anchor="middle" font-size="10.5" fill="#1e40af">product.yaml (globs, timestamp_formats, skip_substrings)</text>
+  <text x="454" y="105" text-anchor="middle" font-size="10.5" fill="#1e40af">detections/*.yaml (DSL rules) + cause_effects.yaml</text>
 
-  <g filter="url(#shadow)">
-    <rect x="654" y="50" width="220" height="72" rx="8" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.3"/>
-    <text x="764" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#15803d">Static Quality Gates</text>
-    <text x="764" y="90" text-anchor="middle" font-size="10.5" fill="#166534">DSL000–DSL115 schema lint</text>
-    <text x="764" y="105" text-anchor="middle" font-size="10.5" fill="#166534">Pattern FP &amp; ReDoS audit</text>
-  </g>
+  <rect x="648" y="50" width="230" height="72" rx="8" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.4"/>
+  <text x="763" y="71" text-anchor="middle" font-size="12" font-weight="700" fill="#15803d">Static Quality Gates</text>
+  <text x="763" y="89" text-anchor="middle" font-size="10.5" fill="#166534">DSL001–DSL134 schema lint</text>
+  <text x="763" y="105" text-anchor="middle" font-size="10.5" fill="#166534">Pattern FP &amp; AST ReDoS audit</text>
 
-  <g filter="url(#shadow)">
-    <rect x="910" y="50" width="186" height="72" rx="8" fill="#fefce8" stroke="#eab308" stroke-width="1.3"/>
-    <text x="1003" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#a16207">Optional Controls</text>
-    <text x="1003" y="90" text-anchor="middle" font-size="10.5" fill="#854d0e">--ignore baselines.yaml</text>
-    <text x="1003" y="105" text-anchor="middle" font-size="10.5" fill="#854d0e">--redact (PII pseudonymizer)</text>
-  </g>
+  <rect x="906" y="50" width="190" height="72" rx="8" fill="#fefce8" stroke="#eab308" stroke-width="1.4"/>
+  <text x="1001" y="71" text-anchor="middle" font-size="12" font-weight="700" fill="#a16207">Optional Controls</text>
+  <text x="1001" y="89" text-anchor="middle" font-size="10.5" fill="#854d0e">--ignore baselines.yaml</text>
+  <text x="1001" y="105" text-anchor="middle" font-size="10.5" fill="#854d0e">--redact (PII pseudonymizer)</text>
 
-  <!-- Vertical feed arrows into pipeline -->
-  <line x1="100" y1="122" x2="100" y2="162" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-muted)"/>
-  <line x1="350" y1="122" x2="350" y2="162" stroke="#64748b" stroke-width="1.4" marker-end="url(#arrow-muted)"/>
-  <line x1="790" y1="122" x2="790" y2="162" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arrow-muted)"/>
-  <line x1="1003" y1="122" x2="1003" y2="162" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arrow-muted)"/>
+  <line x1="103" y1="122" x2="103" y2="161" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow-muted)"/>
+  <line x1="340" y1="122" x2="340" y2="161" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow-muted)"/>
+  <line x1="790" y1="122" x2="790" y2="161" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-muted)"/>
+  <line x1="1001" y1="122" x2="1001" y2="161" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-muted)"/>
 
   <!-- 6-STAGE MAIN PIPELINE -->
-  <!-- Stage 1 -->
-  <g filter="url(#shadow)">
-    <rect x="24" y="165" width="158" height="96" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
-    <rect x="24" y="165" width="158" height="24" rx="8" fill="#1e293b"/>
-    <rect x="24" y="181" width="158" height="8" fill="#1e293b"/>
-    <text x="103" y="181" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">1. Collect &amp; Parse</text>
-    <text x="103" y="205" text-anchor="middle" font-size="10" fill="#334155">Safe archive stream</text>
-    <text x="103" y="220" text-anchor="middle" font-size="10" fill="#334155">Two-tier dedupe</text>
-    <text x="103" y="235" text-anchor="middle" font-size="10" fill="#334155">Wrapped-line join &amp;</text>
-    <text x="103" y="249" text-anchor="middle" font-size="10" fill="#334155">time-window anchor</text>
-  </g>
-  <line x1="182" y1="213" x2="206" y2="213" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="24" y="165" width="158" height="100" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.7"/>
+  <rect x="24" y="165" width="158" height="25" rx="8" fill="#1e293b"/>
+  <rect x="24" y="182" width="158" height="8" fill="#1e293b"/>
+  <text x="103" y="182" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">1. Collect &amp; Readiness</text>
+  <text x="103" y="205" text-anchor="middle" font-size="10" fill="#334155">Safe archive &amp; dedupe</text>
+  <text x="103" y="220" text-anchor="middle" font-size="10" fill="#334155">Wrapped-line join</text>
+  <text x="103" y="235" text-anchor="middle" font-size="10" fill="#334155">Text ts coverage &amp;</text>
+  <text x="103" y="250" text-anchor="middle" font-size="10" fill="#334155">snapshot separation</text>
+  <line x1="182" y1="215" x2="206" y2="215" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Stage 2 -->
-  <g filter="url(#shadow)">
-    <rect x="208" y="165" width="158" height="96" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
-    <rect x="208" y="165" width="158" height="24" rx="8" fill="#1e293b"/>
-    <rect x="208" y="181" width="158" height="8" fill="#1e293b"/>
-    <text x="287" y="181" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">2. Detect (DSL)</text>
-    <text x="287" y="205" text-anchor="middle" font-size="10" fill="#334155">Source bucket + literal</text>
-    <text x="287" y="220" text-anchor="middle" font-size="10" fill="#334155">anchor prefilter</text>
-    <text x="287" y="235" text-anchor="middle" font-size="10" fill="#334155">match / burst /</text>
-    <text x="287" y="249" text-anchor="middle" font-size="10" fill="#334155">correlate / unresolved</text>
-  </g>
-  <line x1="366" y1="213" x2="390" y2="213" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="208" y="165" width="158" height="100" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.7"/>
+  <rect x="208" y="165" width="158" height="25" rx="8" fill="#1e293b"/>
+  <rect x="208" y="182" width="158" height="8" fill="#1e293b"/>
+  <text x="287" y="182" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">2. Detect (DSL)</text>
+  <text x="287" y="205" text-anchor="middle" font-size="10" fill="#334155">Source bucket + AST</text>
+  <text x="287" y="220" text-anchor="middle" font-size="10" fill="#334155">literal anchor filter</text>
+  <text x="287" y="235" text-anchor="middle" font-size="10" fill="#334155">match (any/all/not) /</text>
+  <text x="287" y="250" text-anchor="middle" font-size="10" fill="#334155">burst / join / unresolved</text>
+  <line x1="366" y1="215" x2="390" y2="215" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Stage 3 -->
-  <g filter="url(#shadow)">
-    <rect x="392" y="165" width="158" height="96" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
-    <rect x="392" y="165" width="158" height="24" rx="8" fill="#1e293b"/>
-    <rect x="392" y="181" width="158" height="8" fill="#1e293b"/>
-    <text x="471" y="181" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">3. Enrich &amp; Recovery</text>
-    <text x="471" y="205" text-anchor="middle" font-size="10" fill="#334155">Counters, stats, groups,</text>
-    <text x="471" y="220" text-anchor="middle" font-size="10" fill="#334155">state_machine</text>
-    <text x="471" y="235" text-anchor="middle" font-size="10" fill="#334155">Active / recovered /</text>
-    <text x="471" y="249" text-anchor="middle" font-size="10" fill="#334155">staleness &amp; snapshot tag</text>
-  </g>
-  <line x1="550" y1="213" x2="574" y2="213" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="392" y="165" width="158" height="100" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.7"/>
+  <rect x="392" y="165" width="158" height="25" rx="8" fill="#1e293b"/>
+  <rect x="392" y="182" width="158" height="8" fill="#1e293b"/>
+  <text x="471" y="182" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">3. Enrich &amp; Recovery</text>
+  <text x="471" y="205" text-anchor="middle" font-size="10" fill="#334155">Counters, stats, groups,</text>
+  <text x="471" y="220" text-anchor="middle" font-size="10" fill="#334155">state_machine</text>
+  <text x="471" y="235" text-anchor="middle" font-size="10" fill="#334155">Active / recovered /</text>
+  <text x="471" y="250" text-anchor="middle" font-size="10" fill="#334155">staleness &amp; snapshot tag</text>
+  <line x1="550" y1="215" x2="574" y2="215" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Stage 4 -->
-  <g filter="url(#shadow)">
-    <rect x="576" y="165" width="158" height="96" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="1.8"/>
-    <rect x="576" y="165" width="158" height="24" rx="8" fill="#2563eb"/>
-    <rect x="576" y="181" width="158" height="8" fill="#2563eb"/>
-    <text x="655" y="181" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">4. Clock &amp; Power</text>
-    <text x="655" y="205" text-anchor="middle" font-size="10" fill="#1e3a8a">UTC vs. local test</text>
-    <text x="655" y="220" text-anchor="middle" font-size="10" fill="#1e3a8a">vs. SQLite epoch DB</text>
-    <text x="655" y="235" text-anchor="middle" font-size="10" fill="#1e3a8a">Suspend &amp; dark-wake</text>
-    <text x="655" y="249" text-anchor="middle" font-size="10" fill="#1e3a8a">90% (+10 s) sleep tag</text>
-  </g>
-  <line x1="734" y1="213" x2="758" y2="213" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="576" y="165" width="158" height="100" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="1.9"/>
+  <rect x="576" y="165" width="158" height="25" rx="8" fill="#2563eb"/>
+  <rect x="576" y="182" width="158" height="8" fill="#2563eb"/>
+  <text x="655" y="182" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">4. Clock &amp; Power</text>
+  <text x="655" y="205" text-anchor="middle" font-size="10" fill="#1e3a8a">UTC vs. local (&lt;=5 s tol.)</text>
+  <text x="655" y="220" text-anchor="middle" font-size="10" fill="#1e3a8a">vs. SQLite epoch ledger</text>
+  <text x="655" y="235" text-anchor="middle" font-size="10" fill="#1e3a8a">Suspend &amp; dark-wake</text>
+  <text x="655" y="250" text-anchor="middle" font-size="10" fill="#1e3a8a">&gt;=90% (+10 s) sleep tag</text>
+  <line x1="734" y1="215" x2="758" y2="215" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Stage 5 -->
-  <g filter="url(#shadow)">
-    <rect x="760" y="165" width="158" height="96" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.8"/>
-    <rect x="760" y="165" width="158" height="24" rx="8" fill="#7c3aed"/>
-    <rect x="760" y="181" width="158" height="8" fill="#7c3aed"/>
-    <text x="839" y="181" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">5. Correlate</text>
-    <text x="839" y="205" text-anchor="middle" font-size="10" fill="#4c1d95">Directed dependency</text>
-    <text x="839" y="220" text-anchor="middle" font-size="10" fill="#4c1d95">evaluation (-30 s tol.)</text>
-    <text x="839" y="235" text-anchor="middle" font-size="10" fill="#4c1d95">Reject inverted links</text>
-    <text x="839" y="249" text-anchor="middle" font-size="10" fill="#4c1d95">4-way partition</text>
-  </g>
-  <line x1="918" y1="213" x2="942" y2="213" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="760" y="165" width="158" height="100" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.9"/>
+  <rect x="760" y="165" width="158" height="25" rx="8" fill="#7c3aed"/>
+  <rect x="760" y="182" width="158" height="8" fill="#7c3aed"/>
+  <text x="839" y="182" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">5. Correlate</text>
+  <text x="839" y="205" text-anchor="middle" font-size="10" fill="#4c1d95">Directed dependency</text>
+  <text x="839" y="220" text-anchor="middle" font-size="10" fill="#4c1d95">graph (-30 s tol.)</text>
+  <text x="839" y="235" text-anchor="middle" font-size="10" fill="#4c1d95">Skip sleep-&gt;awake/inv.;</text>
+  <text x="839" y="250" text-anchor="middle" font-size="10" fill="#4c1d95">keep UNKNOWN untimed</text>
+  <line x1="918" y1="215" x2="942" y2="215" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Stage 6 -->
-  <g filter="url(#shadow)">
-    <rect x="944" y="165" width="152" height="96" rx="8" fill="#ffffff" stroke="#0f766e" stroke-width="1.8"/>
-    <rect x="944" y="165" width="152" height="24" rx="8" fill="#0f766e"/>
-    <rect x="944" y="181" width="152" height="8" fill="#0f766e"/>
-    <text x="1020" y="181" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">6. Render &amp; Export</text>
-    <text x="1020" y="205" text-anchor="middle" font-size="10" fill="#134e4a">Offline HTML + graph</text>
-    <text x="1020" y="220" text-anchor="middle" font-size="10" fill="#134e4a">JSON / Markdown / CEF</text>
-    <text x="1020" y="235" text-anchor="middle" font-size="10" fill="#134e4a">Compare / Trend / Diff</text>
-    <text x="1020" y="249" text-anchor="middle" font-size="10" fill="#134e4a">Read-only MCP server</text>
-  </g>
+  <rect x="944" y="165" width="152" height="100" rx="8" fill="#ffffff" stroke="#0f766e" stroke-width="1.9"/>
+  <rect x="944" y="165" width="152" height="25" rx="8" fill="#0f766e"/>
+  <rect x="944" y="182" width="152" height="8" fill="#0f766e"/>
+  <text x="1020" y="182" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">6. Render &amp; Export</text>
+  <text x="1020" y="205" text-anchor="middle" font-size="10" fill="#134e4a">Shared CLI/API JSON</text>
+  <text x="1020" y="220" text-anchor="middle" font-size="10" fill="#134e4a">Offline HTML / MD / CEF</text>
+  <text x="1020" y="235" text-anchor="middle" font-size="10" fill="#134e4a">Evaluate / Ablate / Diff</text>
+  <text x="1020" y="250" text-anchor="middle" font-size="10" fill="#134e4a">Read-only MCP server</text>
 
-  <!-- Arrow down from Stage 5 to 4-way Partition -->
-  <line x1="839" y1="261" x2="839" y2="294" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="839" y1="265" x2="839" y2="297" stroke="#7c3aed" stroke-width="1.7" marker-end="url(#arrow)"/>
 
-  <!-- BOTTOM: 4-WAY FINDING PARTITION -->
-  <rect x="24" y="298" width="1072" height="110" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
-  <text x="42" y="320" font-size="12" font-weight="700" fill="#0f172a">
-    Four-Way Finding Classification (Hypotheses Backed by Preserved Line Evidence)
+  <!-- BOTTOM: 4-WAY FINDING PARTITION WITH EXPLICIT PRECEDENCE -->
+  <rect x="24" y="302" width="1072" height="118" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+  <text x="42" y="324" font-size="12" font-weight="700" fill="#0f172a">
+    Four-Way Finding Partition in Precedence Order: (1) Secondary (S)  &gt;  (2) Sleep-Cycle (W)  &gt;  (3) Candidate Roots (R) / (4) Unexplained (U)
   </text>
 
-  <rect x="42" y="332" width="242" height="62" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="1.3"/>
-  <text x="163" y="352" text-anchor="middle" font-size="11.5" font-weight="700" fill="#991b1b">Candidate Root Causes</text>
-  <text x="163" y="369" text-anchor="middle" font-size="10" fill="#7f1d1d">Active, no retained incoming cause;</text>
-  <text x="163" y="383" text-anchor="middle" font-size="10" fill="#7f1d1d">modeled as cause (or low unmodeled)</text>
+  <rect x="42" y="338" width="244" height="68" rx="6" fill="#fff7ed" stroke="#ea580c" stroke-width="1.4"/>
+  <text x="164" y="357" text-anchor="middle" font-size="11.5" font-weight="700" fill="#9a3412">1. Downstream Secondary (S)</text>
+  <text x="164" y="374" text-anchor="middle" font-size="10" fill="#7c2d12">&gt;=1 retained incoming link (incl.</text>
+  <text x="164" y="389" text-anchor="middle" font-size="10" fill="#7c2d12">cycles); precedes sleep bucket</text>
 
-  <rect x="304" y="332" width="242" height="62" rx="6" fill="#fff7ed" stroke="#ea580c" stroke-width="1.3"/>
-  <text x="425" y="352" text-anchor="middle" font-size="11.5" font-weight="700" fill="#9a3412">Downstream Secondary</text>
-  <text x="425" y="369" text-anchor="middle" font-size="10" fill="#7c2d12">Explained by ≥1 retained incoming</text>
-  <text x="425" y="383" text-anchor="middle" font-size="10" fill="#7c2d12">dependency link (incl. mutual cycles)</text>
+  <rect x="304" y="338" width="244" height="68" rx="6" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.4" stroke-dasharray="5,3"/>
+  <text x="426" y="357" text-anchor="middle" font-size="11.5" font-weight="700" fill="#3730a3">2. Sleep-Cycle Artifacts (W)</text>
+  <text x="426" y="374" text-anchor="middle" font-size="10" fill="#312e81">In V \ S with &gt;=90% hits (incl. untimed)</text>
+  <text x="426" y="389" text-anchor="middle" font-size="10" fill="#312e81">in suspend or +10 s wake tail</text>
 
-  <rect x="566" y="332" width="242" height="62" rx="6" fill="#fefce8" stroke="#ca8a04" stroke-width="1.3"/>
-  <text x="687" y="352" text-anchor="middle" font-size="11.5" font-weight="700" fill="#854d0e">Unexplained Symptoms</text>
-  <text x="687" y="369" text-anchor="middle" font-size="10" fill="#713f12">Modeled only as effect (or HIGH/CRIT</text>
-  <text x="687" y="383" text-anchor="middle" font-size="10" fill="#713f12">unmodeled) with no fired cause</text>
+  <rect x="566" y="338" width="244" height="68" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="688" y="357" text-anchor="middle" font-size="11.5" font-weight="700" fill="#991b1b">3. Candidate Root Causes (R)</text>
+  <text x="688" y="374" text-anchor="middle" font-size="10" fill="#7f1d1d">Hypotheses in V \ (S u W) modeled</text>
+  <text x="688" y="389" text-anchor="middle" font-size="10" fill="#7f1d1d">as cause (or low-sev unmodeled)</text>
 
-  <rect x="828" y="332" width="248" height="62" rx="6" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.3" stroke-dasharray="5,3"/>
-  <text x="952" y="352" text-anchor="middle" font-size="11.5" font-weight="700" fill="#3730a3">Sleep-Cycle Artifacts</text>
-  <text x="952" y="369" text-anchor="middle" font-size="10" fill="#312e81">≥90% of hits inside suspend intervals</text>
-  <text x="952" y="383" text-anchor="middle" font-size="10" fill="#312e81">or +10 s wake tail (precedence bucket)</text>
+  <rect x="828" y="338" width="250" height="68" rx="6" fill="#fefce8" stroke="#ca8a04" stroke-width="1.4"/>
+  <text x="953" y="357" text-anchor="middle" font-size="11.5" font-weight="700" fill="#854d0e">4. Unexplained Symptoms (U)</text>
+  <text x="953" y="374" text-anchor="middle" font-size="10" fill="#713f12">In V \ (S u W), effect-only or</text>
+  <text x="953" y="389" text-anchor="middle" font-size="10" fill="#713f12">HIGH/CRIT unmodeled without cause</text>
 </svg>

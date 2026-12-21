@@ -13,9 +13,10 @@ import-path compatibility. The user-facing product name is "Sift" (see
 product.yaml analyzer_name).
 """
 
+import contextlib as _contextlib
 import os as _os
 import sys as _sys
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
 if _sys.version_info < (3, 10):
     # On 3.9 the collector fails on every file and the report comes out empty.
@@ -86,37 +87,8 @@ def apply_product_dir(argv: Optional[List[str]] = None) -> Optional[str]:
 _UNSET = object()
 
 
-def reload_product_context(
-    product_dir: object = _UNSET,
-    detections_dir: object = _UNSET,
-) -> None:
-    """Reload product configuration, constants, detections, and cause-effect pairs in-place.
-
-    Pass ``product_dir=None`` (or call with no arguments) to reset back to the
-    bundled default product. Safe to call without ``importlib.reload()`` side effects.
-    """
-    if product_dir is _UNSET and detections_dir is _UNSET:
-        _os.environ.pop("SIFT_PRODUCT_DIR", None)
-        _os.environ.pop("SIFT_PRODUCT_YAML", None)
-        _os.environ.pop("SIFT_DETECTIONS_DIR", None)
-    else:
-        if product_dir is not _UNSET:
-            if product_dir:
-                pdir = _os.path.abspath(_os.path.expanduser(str(product_dir)))
-                _os.environ["SIFT_PRODUCT_DIR"] = pdir
-                _os.environ["SIFT_PRODUCT_YAML"] = _os.path.join(pdir, "product.yaml")
-                _os.environ["SIFT_DETECTIONS_DIR"] = _os.path.join(pdir, "detections")
-            else:
-                _os.environ.pop("SIFT_PRODUCT_DIR", None)
-                _os.environ.pop("SIFT_PRODUCT_YAML", None)
-                _os.environ.pop("SIFT_DETECTIONS_DIR", None)
-
-        if detections_dir is not _UNSET:
-            if detections_dir:
-                _os.environ["SIFT_DETECTIONS_DIR"] = _os.path.abspath(_os.path.expanduser(str(detections_dir)))
-            elif not _os.environ.get("SIFT_PRODUCT_DIR"):
-                _os.environ.pop("SIFT_DETECTIONS_DIR", None)
-
+def _refresh_active_product_state() -> None:
+    """Reset and reload in-memory product configuration, detections, and caches."""
     from .product_config import reset_product_config
     from .constants import refresh_constants
     from .loaders import reload_detections, _load_cause_effects_from_yaml
@@ -144,6 +116,83 @@ def reload_product_context(
         pass
 
 
+def reload_product_context(
+    product_dir: object = _UNSET,
+    detections_dir: object = _UNSET,
+) -> None:
+    """Reload product configuration, constants, detections, and cause-effect pairs in-place.
+
+    Pass ``product_dir=None`` (or call with no arguments) to reset back to the
+    bundled default product. Safe to call without ``importlib.reload()`` side effects.
+    Validates ``product.yaml`` existence before mutating environment state.
+    """
+    resolved_pdir: Optional[str] = None
+    resolved_ddir: Optional[str] = None
+    if product_dir is not _UNSET and product_dir:
+        resolved_pdir = _os.path.abspath(_os.path.expanduser(str(product_dir)))
+        if not _os.path.isfile(_os.path.join(resolved_pdir, "product.yaml")):
+            raise FileNotFoundError(f"no product.yaml in product folder {resolved_pdir}")
+    if detections_dir is not _UNSET and detections_dir:
+        resolved_ddir = _os.path.abspath(_os.path.expanduser(str(detections_dir)))
+        if not _os.path.isdir(resolved_ddir):
+            raise FileNotFoundError(f"detections directory not found: {resolved_ddir}")
+
+    if product_dir is _UNSET and detections_dir is _UNSET:
+        _os.environ.pop("SIFT_PRODUCT_DIR", None)
+        _os.environ.pop("SIFT_PRODUCT_YAML", None)
+        _os.environ.pop("SIFT_DETECTIONS_DIR", None)
+    else:
+        if product_dir is not _UNSET:
+            if resolved_pdir:
+                _os.environ["SIFT_PRODUCT_DIR"] = resolved_pdir
+                _os.environ["SIFT_PRODUCT_YAML"] = _os.path.join(resolved_pdir, "product.yaml")
+                _os.environ["SIFT_DETECTIONS_DIR"] = _os.path.join(resolved_pdir, "detections")
+            else:
+                _os.environ.pop("SIFT_PRODUCT_DIR", None)
+                _os.environ.pop("SIFT_PRODUCT_YAML", None)
+                _os.environ.pop("SIFT_DETECTIONS_DIR", None)
+
+        if detections_dir is not _UNSET:
+            if resolved_ddir:
+                _os.environ["SIFT_DETECTIONS_DIR"] = resolved_ddir
+            elif not _os.environ.get("SIFT_PRODUCT_DIR"):
+                _os.environ.pop("SIFT_DETECTIONS_DIR", None)
+
+    _refresh_active_product_state()
+
+
+@_contextlib.contextmanager
+def scoped_product_context(
+    product_dir: Optional[str] = None,
+    detections_dir: Optional[str] = None,
+) -> Iterator[None]:
+    """Exception-safe context manager that temporarily activates ``product_dir``
+    and/or ``detections_dir`` and unconditionally restores the exact prior
+    product state on exit (even if loading or analysis raises).
+    """
+    if product_dir is None and detections_dir is None:
+        yield
+        return
+
+    prev_env = {
+        k: _os.environ.get(k)
+        for k in ("SIFT_PRODUCT_DIR", "SIFT_PRODUCT_YAML", "SIFT_DETECTIONS_DIR")
+    }
+    try:
+        reload_product_context(
+            product_dir=product_dir if product_dir is not None else _UNSET,
+            detections_dir=detections_dir if detections_dir is not None else _UNSET,
+        )
+        yield
+    finally:
+        for k, val in prev_env.items():
+            if val is None:
+                _os.environ.pop(k, None)
+            else:
+                _os.environ[k] = val
+        _refresh_active_product_state()
+
+
 if _is_sift_cli_invocation() or _os.environ.get("SIFT_PRODUCT_DIR"):
     apply_product_dir(_sys.argv[1:] if _is_sift_cli_invocation() else [])
 
@@ -159,48 +208,99 @@ def compute_signal_quality(
     collection_warnings,
     power_dict: Optional[dict] = None,
 ):
-    """Fail-fast telemetry readiness & signal-quality metrics for a collected bundle.
+    """Structural telemetry readiness and signal-quality metrics for a bundle.
 
-    Quantifies whether an offline bundle carries sufficient timestamped structure
-    and uncollapsed records for temporal operators (``burst``, ``correlate``,
-    ``unresolved``) and causal ordering.
+    Evaluated after collection and timestamp windowing, prior to rule detection.
+    Measures ``timestamp_parse_ratio`` strictly over eligible text log rows
+    (``timestamped_text_lines / text_log_lines``) so structured snapshot sources
+    (SQLite ledgers, plists, registry exports, crash dumps) never inflate text
+    timestamp coverage. When ``text_log_lines == 0`` and ``snapshot_lines > 0``,
+    ``timestamp_parse_ratio`` is ``None`` and ``snapshot_only`` is ``True``.
+
+    Formal eligibility rule (``analyzable``):
+      - ``total_lines > 0`` and ``collapsed_record_warnings == 0``, AND
+      - Either ``text_log_lines > 0`` with ``timestamp_parse_ratio >= 0.5``,
+        OR ``snapshot_only`` is ``True`` (non-empty structured snapshot records
+        with no untimed/corrupt text logs).
+
+    ``temporal_span_seconds`` is computed across ``timestamped_text_lines``
+    (documented via ``temporal_span_population``); snapshot timestamps are
+    summarized separately in ``snapshot_temporal_span_seconds``.
     """
     from .timeline import _extract_timestamp
+    from .utils import normalize_archive_source_name
 
     total = len(all_lines)
     sources = {src for src, _ in all_lines}
     snapshot_exts = (".db", ".sqlite", ".sqlite3", ".plist", ".reg", ".ips", ".crash", ".dmp", ".mdmp")
     text_lines = 0
     snapshot_lines = 0
-    timestamps = []
+    text_timestamps = []
+    snapshot_timestamps = []
     for src, ln in all_lines:
-        is_snap = str(src).lower().endswith(snapshot_exts)
+        raw_src = str(src).lower()
+        norm_src = normalize_archive_source_name(str(src)).lower()
+        is_snap = raw_src.endswith(snapshot_exts) or norm_src.endswith(snapshot_exts)
+        ts = _extract_timestamp(ln)
         if is_snap:
             snapshot_lines += 1
+            if ts is not None:
+                snapshot_timestamps.append(ts)
         else:
             text_lines += 1
-        ts = _extract_timestamp(ln)
-        if ts is not None:
-            timestamps.append(ts)
-    denom = text_lines if text_lines > 0 else total
-    ts_ratio = round(min(1.0, len(timestamps) / denom), 4) if denom else 0.0
-    span_s = round((max(timestamps) - min(timestamps)).total_seconds(), 2) if len(timestamps) >= 2 else 0.0
+            if ts is not None:
+                text_timestamps.append(ts)
+
+    snapshot_only = bool(total > 0 and text_lines == 0 and snapshot_lines > 0)
+    ts_ratio = round(len(text_timestamps) / text_lines, 4) if text_lines > 0 else None
+    span_s = (
+        round((max(text_timestamps) - min(text_timestamps)).total_seconds(), 2)
+        if len(text_timestamps) >= 2
+        else 0.0
+    )
+    snap_span_s = (
+        round((max(snapshot_timestamps) - min(snapshot_timestamps)).total_seconds(), 2)
+        if len(snapshot_timestamps) >= 2
+        else 0.0
+    )
     collapsed_warnings = sum(
         1 for w in (collection_warnings or [])
         if "merged" in str(w).lower() or "carry a time" in str(w).lower()
     )
     clock_status = ((power_dict or {}).get("clock") or {}).get("client_log_clock") or "n/a"
-    analyzable = bool(total > 0 and (text_lines == 0 or ts_ratio >= 0.5) and collapsed_warnings == 0)
+
+    if total == 0:
+        analyzable = False
+        readiness_reason = "no_usable_records"
+    elif collapsed_warnings > 0:
+        analyzable = False
+        readiness_reason = "collapsed_records"
+    elif snapshot_only:
+        analyzable = True
+        readiness_reason = "snapshot_only_eligible"
+    elif ts_ratio is None or ts_ratio < 0.5:
+        analyzable = False
+        readiness_reason = "insufficient_text_timestamps"
+    else:
+        analyzable = True
+        readiness_reason = "ok"
+
     return {
         "total_lines": total,
         "text_log_lines": text_lines,
         "snapshot_lines": snapshot_lines,
+        "snapshot_only": snapshot_only,
         "distinct_sources": len(sources),
-        "timestamped_lines": len(timestamps),
+        "timestamped_lines": len(text_timestamps),
+        "timestamped_text_lines": len(text_timestamps),
+        "timestamped_snapshot_lines": len(snapshot_timestamps),
         "timestamp_parse_ratio": ts_ratio,
         "temporal_span_seconds": span_s,
+        "temporal_span_population": "timestamped_text_lines",
+        "snapshot_temporal_span_seconds": snap_span_s,
         "collapsed_record_warnings": collapsed_warnings,
         "clock_status": clock_status,
+        "readiness_reason": readiness_reason,
         "analyzable": analyzable,
     }
 
@@ -216,118 +316,109 @@ def analyze_bundle(
 ):
     """Programmatic Python API for replaying a log directory or archive bundle.
 
-    Runs Sift's four-stage replay pipeline (collection, DSL detection, shared-event
-    clock/power-state modeling, and directed dependency correlation) in-process and
-    returns a JSON-serializable dictionary matching the ``--json-output`` schema.
+    Runs Sift's offline replay pipeline (collection, pre-detection structural
+    readiness, DSL detection, shared-event clock/power-state modeling, and
+    directed dependency correlation) in-process and returns a JSON-serializable
+    dictionary built by the same shared serializer as ``--json-output``.
     """
-    prev_pdir = _os.environ.get("SIFT_PRODUCT_DIR")
-    prev_pyaml = _os.environ.get("SIFT_PRODUCT_YAML")
-    prev_ddir = _os.environ.get("SIFT_DETECTIONS_DIR")
-    if product_dir is not None:
-        reload_product_context(product_dir=product_dir)
-
     from . import power_model as _pm
     from .analysis import IssueDetector, RootCauseCorrelator, Statistics
     from .collectors import LogCollector
+    from .reporters import build_analysis_payload
     from .utils import _setup_logging
 
-    _setup_logging(silent=True, log_output=None, debug_log=None)
-    collector = LogCollector(
-        log_dir=_os.path.abspath(_os.path.expanduser(path)),
-        hours=hours,
-        include_debug=include_debug,
-        skip_mtime_filter=True,
-    )
-    try:
-        if not collector.find_log_dir():
-            raise FileNotFoundError(
-                "; ".join(collector.errors) or f"Log path not found: {path}"
-            )
-        collector.collect_file_logs()
-        collector.filter_lines_by_timestamp()
-        all_lines = collector.all_lines()
-
-        detector = IssueDetector(all_lines)
-        findings = detector.detect()
-
-        power = _pm.build(all_lines, collector.log_files)
-        if power:
-            _pm.annotate_findings(findings, power["timeline"])
-
-        correlator = RootCauseCorrelator(
-            findings,
-            clock_info=power["clock"] if power else None,
+    with scoped_product_context(product_dir=product_dir):
+        _setup_logging(silent=True, log_output=None, debug_log=None)
+        collector = LogCollector(
+            log_dir=_os.path.abspath(_os.path.expanduser(path)),
+            hours=hours,
+            include_debug=include_debug,
+            skip_mtime_filter=True,
         )
-        root_causes, secondary_ids = correlator.correlate()
+        try:
+            if not collector.find_log_dir():
+                raise FileNotFoundError(
+                    "; ".join(collector.errors) or f"Log path not found: {path}"
+                )
+            collector.collect_file_logs()
+            collector.filter_lines_by_timestamp()
+            all_lines = collector.all_lines()
 
-        suppressed_records = []
-        if ignore_path:
-            from .baselines import apply_suppressions, load_suppressions
-            rules, _ = load_suppressions(_os.path.expanduser(ignore_path))
-            findings, suppressed_records = apply_suppressions(findings, rules)
-            if suppressed_records:
-                sup_ids = {s["id"] for s in suppressed_records}
-                root_causes = [rc for rc in root_causes if rc.id not in sup_ids]
-                secondary_ids = {sid for sid in secondary_ids if sid not in sup_ids}
-                correlator.active_edges = [
-                    (c, e) for c, e in correlator.active_edges
-                    if c not in sup_ids and e not in sup_ids
-                ]
+            # Measure structural readiness before detection; attach clock status after power_model
+            sig_qual = compute_signal_quality(all_lines, collector.errors)
 
-        if redact:
-            from .redaction import Redactor
-            Redactor().redact_run(collector=collector, findings=findings)
+            detector = IssueDetector(all_lines)
+            findings = detector.detect()
 
-        stats = Statistics(collector, findings)
-        root_cause_ids = {r.id for r in root_causes}
-        pm_dict = _pm.to_dict(power) if power else None
-        sig_qual = compute_signal_quality(all_lines, collector.errors, pm_dict)
-        return {
-            "meta": {
-                "version": VERSION,
-                "hours_analyzed": hours,
-                "log_directory": getattr(collector, "source_bundle_path", None) or collector.found_log_dir,
-                "log_files": list(collector.log_files),
-            },
-            "signal_quality": sig_qual,
-            "stats": {
-                "total_findings": stats.total_findings,
-                "critical": stats.critical_count,
-                "high": stats.high_count,
-                "total_log_lines": stats.total_log_lines,
-            },
-            "findings": [
-                {
-                    **f.to_dict(),
-                    "is_root_cause": f.id in root_cause_ids,
-                    "unexplained": bool(getattr(f, "unexplained", False)),
-                    "is_secondary": f.id in secondary_ids,
-                    "sleep_time": bool(getattr(f, "sleep_time", False)),
-                    "power_context": getattr(f, "power_context", None),
-                }
-                for f in findings
-            ],
-            "active_edges": list(correlator.active_edges),
-            "edge_diagnostics": list(correlator.edge_diagnostics),
-            "power_model": pm_dict,
-            "suppressed_findings": suppressed_records,
-            "collection_warnings": list(collector.errors),
-        }
-    finally:
-        collector.cleanup()
-        if product_dir is not None:
-            if prev_pdir:
-                reload_product_context(product_dir=prev_pdir, detections_dir=prev_ddir)
-            else:
-                reload_product_context(product_dir=None, detections_dir=None)
-                if prev_pyaml:
-                    _os.environ["SIFT_PRODUCT_YAML"] = prev_pyaml
+            power = _pm.build(all_lines, collector.log_files)
+            if power:
+                _pm.annotate_findings(findings, power["timeline"])
+
+            correlator = RootCauseCorrelator(
+                findings,
+                clock_info=power["clock"] if power else None,
+            )
+            root_causes, secondary_ids = correlator.correlate()
+
+            suppressed_records = []
+            if ignore_path:
+                from .baselines import apply_suppressions, load_suppressions
+                rules, _ = load_suppressions(_os.path.expanduser(ignore_path))
+                findings, suppressed_records = apply_suppressions(findings, rules)
+                if suppressed_records:
+                    sup_ids = {s["id"] for s in suppressed_records}
+                    root_causes = [rc for rc in root_causes if rc.id not in sup_ids]
+                    secondary_ids = {sid for sid in secondary_ids if sid not in sup_ids}
+                    correlator.active_edges = [
+                        (c, e) for c, e in correlator.active_edges
+                        if c not in sup_ids and e not in sup_ids
+                    ]
+                    correlator.edge_diagnostics = [
+                        d for d in correlator.edge_diagnostics
+                        if d.get("cause") not in sup_ids and d.get("effect") not in sup_ids
+                    ]
+                    for _f in findings:
+                        if hasattr(_f, "caused_findings"):
+                            _f.caused_findings = [
+                                e for e in _f.caused_findings if e not in sup_ids
+                            ]
+
+            if redact:
+                from .redaction import Redactor
+                redactor = Redactor()
+                redactor.redact_run(collector=collector, findings=findings)
+                if suppressed_records:
+                    suppressed_records = redactor.redact_obj(suppressed_records)
+
+            stats = Statistics(collector, findings)
+            pm_dict = _pm.to_dict(power) if power else None
+            sig_qual["clock_status"] = (
+                ((pm_dict or {}).get("clock") or {}).get("client_log_clock") or "n/a"
+            )
+            return build_analysis_payload(
+                stats=stats,
+                findings=findings,
+                root_causes=root_causes,
+                secondary_ids=secondary_ids,
+                collector=collector,
+                hours=hours,
+                signal_quality=sig_qual,
+                active_edges=correlator.active_edges,
+                edge_diagnostics=correlator.edge_diagnostics,
+                power_model=pm_dict,
+                suppressed_findings=suppressed_records,
+                redacted=bool(redact),
+                sysinfo=None,
+            )
+        finally:
+            collector.cleanup()
 
 
 __all__ = [
     "main",
     "analyze_bundle",
     "compute_signal_quality",
+    "scoped_product_context",
     "ISSUE_DEFINITIONS",
     "VERSION",
     "apply_product_dir",

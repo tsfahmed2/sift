@@ -192,19 +192,25 @@ def audit_pattern(p: str) -> List[str]:
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _walk_for_any_of(node: Any) -> List[List[str]]:
-    """Return every symptom `any_of` list found under `node`.
+    """Return every positive symptom `any_of` / `all_of` regex list found under `node`.
 
-    Excludes `left:` inside `correlate: { presence_gate: true }` and
-    `recovery:` / `resolved_by:` resolution matchers, since neither can
-    fire a finding on its own.
+    Excludes `left:` inside `correlate: { presence_gate: true }`, `not_any_of:`,
+    and `recovery:` / `resolved_by:` resolution matchers, since none of those
+    can fire a finding on its own.
     """
     out: List[List[str]] = []
     if isinstance(node, dict):
         is_pg = bool(node.get("presence_gate"))
-        if "any_of" in node and isinstance(node["any_of"], list):
-            out.append([str(p) for p in node["any_of"]])
+        for list_key in ("any_of", "all_of"):
+            if list_key in node and isinstance(node[list_key], list):
+                str_pats = [p for p in node[list_key] if isinstance(p, str)]
+                if str_pats:
+                    out.append(str_pats)
+                for sub in node[list_key]:
+                    if isinstance(sub, dict):
+                        out.extend(_walk_for_any_of(sub))
         for k, v in node.items():
-            if k in ("recovery", "resolved_by"):
+            if k in ("recovery", "resolved_by", "not_any_of", "any_of", "all_of"):
                 continue
             if is_pg and k == "left":
                 continue

@@ -43,8 +43,15 @@ ACTIVITY_GAP_S = 30
 # Connections left over from the last wake window time out in the first
 # seconds after a full wake. They belong to the sleep, not to the user.
 WAKE_SETTLE_S = 10
-# A ledger event and a log line within this many seconds are the same event.
+# A ledger event and a log line within this many seconds (inclusive) are
+# matched as the same sleep/wake transition during clock calibration.
 ANCHOR_TOLERANCE_S = 5
+# Adjacent or duplicate suspend intervals separated by at most this many
+# seconds are merged into a single continuous suspend interval.
+INTERVAL_MERGE_GAP_S = 5
+# Activity starting within the final seconds before a full wake notification
+# is treated as the full wake itself rather than an in-suspend wake window.
+PRE_WAKE_GUARD_S = 5
 # A finding is "sleep-time" when at least this share of its hits fall
 # while the machine was suspended (or in the WAKE_SETTLE_S after).
 SLEEP_SHARE = 0.9
@@ -216,7 +223,11 @@ def activity_windows(seconds: List[datetime.datetime]) -> List[Interval]:
 
 def _estimate_drift_ppm(pairs: List[Tuple[datetime.datetime, float]]) -> Optional[float]:
     """Ordinary-least-squares clock-drift slope in parts-per-million (ppm) across
-    matched (ledger_utc, signed_residual_s) anchors spanning at least 600 s."""
+    at least two matched (ledger_utc, signed_residual_s) anchors spanning >= 600 s.
+
+    Note: Drift estimation is diagnostic reporting only; Sift never rewrites or
+    drift-corrects raw log timestamps.
+    """
     if len(pairs) < 2:
         return None
     t0 = pairs[0][0]
@@ -317,7 +328,7 @@ class PowerTimeline:
     def __init__(self, intervals: List[Interval], windows: List[Interval]):
         merged: List[Interval] = []
         for s, e in sorted(intervals):
-            if merged and (s - merged[-1][1]).total_seconds() <= ANCHOR_TOLERANCE_S:
+            if merged and (s - merged[-1][1]).total_seconds() <= INTERVAL_MERGE_GAP_S:
                 merged[-1] = (merged[-1][0], max(merged[-1][1], e))
             else:
                 merged.append((s, e))
@@ -325,13 +336,13 @@ class PowerTimeline:
         self._starts = [s for s, _ in merged]
         # Activity that STARTS inside a suspend = the machine woke while
         # asleep. (Activity already running when sleep was announced is the
-        # tail of normal use; activity that starts in the last seconds
-        # before the wake notification is the full wake itself.) A window
+        # tail of normal use; activity that starts in the last PRE_WAKE_GUARD_S
+        # seconds before the wake notification is the full wake itself.) A window
         # that runs into the full wake is clipped there.
         self.wake_windows: List[Interval] = []
         for ws, we in windows:
             i = bisect.bisect_right(self._starts, ws) - 1
-            if i >= 0 and (merged[i][1] - ws).total_seconds() > ANCHOR_TOLERANCE_S:
+            if i >= 0 and (merged[i][1] - ws).total_seconds() > PRE_WAKE_GUARD_S:
                 self.wake_windows.append((ws, min(we, merged[i][1])))
 
     def state_at(self, ts: datetime.datetime) -> str:

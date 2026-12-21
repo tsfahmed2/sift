@@ -5,3 +5,5 @@ nav:
   - Home: index.md
   - Python API: python_api.md
   - Research Workflows: research_workflows.md
+  - Architecture: architecture.md
+  - Authoring Guide: authoring_guide.md

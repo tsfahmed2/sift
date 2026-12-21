@@ -141,8 +141,12 @@ def _collect_regexes(obj: Any, out: List[str]) -> None:
         for k, v in obj.items():
             if k in ("pattern", "from") and isinstance(v, str):
                 out.append(v)
-            elif k in ("any_of", "not_any_of") and isinstance(v, list):
-                out.extend(str(x) for x in v)
+            elif k in ("any_of", "all_of", "not_any_of") and isinstance(v, list):
+                for x in v:
+                    if isinstance(x, str):
+                        out.append(x)
+                    else:
+                        _collect_regexes(x, out)
             else:
                 _collect_regexes(v, out)
     elif isinstance(obj, list):

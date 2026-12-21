@@ -1,0 +1,727 @@
+{
+  "ablations_four_products": [
+    {
+      "bundle": "sase_darkwake_bundle",
+      "condition_counts": [
+        1,
+        2,
+        1,
+        3,
+        6
+      ],
+      "conditions": [
+        {
+          "alert_compression_ratio": 6.0,
+          "condition": "full_sift",
+          "count": 1,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "ZIA-010"
+          ],
+          "sleep_cycle_count": 1
+        },
+        {
+          "alert_compression_ratio": 3.0,
+          "condition": "no_power_isolation",
+          "count": 2,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "MAC-057",
+            "ZIA-010"
+          ],
+          "sleep_cycle_count": 0
+        },
+        {
+          "alert_compression_ratio": 6.0,
+          "condition": "uncalibrated_clock",
+          "count": 1,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "ZIA-010"
+          ],
+          "sleep_cycle_count": 1
+        },
+        {
+          "alert_compression_ratio": 2.0,
+          "condition": "flat_no_causal_dag",
+          "count": 3,
+          "counts_are_flat_alerts": true,
+          "ids": [
+            "ZIA-003",
+            "ZIA-009",
+            "ZIA-010"
+          ],
+          "sleep_cycle_count": 3
+        },
+        {
+          "alert_compression_ratio": 1.0,
+          "condition": "naive_stateless_alerts",
+          "count": 6,
+          "counts_are_flat_alerts": true,
+          "ids": [
+            "MAC-057",
+            "MAC-064",
+            "MAC-065",
+            "ZIA-003",
+            "ZIA-009",
+            "ZIA-010"
+          ],
+          "sleep_cycle_count": 0
+        }
+      ],
+      "fixture": "SASE Dark-Wake",
+      "full_root_ids": [
+        "ZIA-010"
+      ],
+      "total_findings": 6,
+      "total_hits": 57,
+      "uncalibrated_retains_sleep_count": 1
+    },
+    {
+      "bundle": "linux_systemd_bundle",
+      "condition_counts": [
+        1,
+        2,
+        2,
+        5,
+        7
+      ],
+      "conditions": [
+        {
+          "alert_compression_ratio": 7.0,
+          "condition": "full_sift",
+          "count": 1,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "LNX-NET-002"
+          ],
+          "sleep_cycle_count": 1
+        },
+        {
+          "alert_compression_ratio": 3.5,
+          "condition": "no_power_isolation",
+          "count": 2,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "LNX-NET-002",
+            "LNX-SLP-009"
+          ],
+          "sleep_cycle_count": 0
+        },
+        {
+          "alert_compression_ratio": 3.5,
+          "condition": "uncalibrated_clock",
+          "count": 2,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "LNX-DNS-001",
+            "LNX-NET-002"
+          ],
+          "sleep_cycle_count": 1
+        },
+        {
+          "alert_compression_ratio": 1.4,
+          "condition": "flat_no_causal_dag",
+          "count": 5,
+          "counts_are_flat_alerts": true,
+          "ids": [
+            "LNX-DNS-001",
+            "LNX-NET-002",
+            "LNX-POOL-006",
+            "LNX-RPC-005",
+            "LNX-SYS-008"
+          ],
+          "sleep_cycle_count": 2
+        },
+        {
+          "alert_compression_ratio": 1.0,
+          "condition": "naive_stateless_alerts",
+          "count": 7,
+          "counts_are_flat_alerts": true,
+          "ids": [
+            "LNX-DNS-001",
+            "LNX-NET-002",
+            "LNX-POOL-006",
+            "LNX-RPC-005",
+            "LNX-SLP-009",
+            "LNX-SLP-010",
+            "LNX-SYS-008"
+          ],
+          "sleep_cycle_count": 0
+        }
+      ],
+      "fixture": "Linux + OTLP",
+      "full_root_ids": [
+        "LNX-NET-002"
+      ],
+      "total_findings": 7,
+      "total_hits": 21,
+      "uncalibrated_retains_sleep_count": 1
+    },
+    {
+      "bundle": "palo_alto_gp_bundle",
+      "condition_counts": [
+        1,
+        2,
+        2,
+        6,
+        8
+      ],
+      "conditions": [
+        {
+          "alert_compression_ratio": 8.0,
+          "condition": "full_sift",
+          "count": 1,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "PAN-GP-010"
+          ],
+          "sleep_cycle_count": 1
+        },
+        {
+          "alert_compression_ratio": 4.0,
+          "condition": "no_power_isolation",
+          "count": 2,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "PAN-GP-010",
+            "PAN-GP-011"
+          ],
+          "sleep_cycle_count": 0
+        },
+        {
+          "alert_compression_ratio": 4.0,
+          "condition": "uncalibrated_clock",
+          "count": 2,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "PAN-GP-003",
+            "PAN-GP-010"
+          ],
+          "sleep_cycle_count": 1
+        },
+        {
+          "alert_compression_ratio": 1.3333,
+          "condition": "flat_no_causal_dag",
+          "count": 6,
+          "counts_are_flat_alerts": true,
+          "ids": [
+            "PAN-GP-003",
+            "PAN-GP-005",
+            "PAN-GP-006",
+            "PAN-GP-007",
+            "PAN-GP-008",
+            "PAN-GP-010"
+          ],
+          "sleep_cycle_count": 2
+        },
+        {
+          "alert_compression_ratio": 1.0,
+          "condition": "naive_stateless_alerts",
+          "count": 8,
+          "counts_are_flat_alerts": true,
+          "ids": [
+            "PAN-GP-003",
+            "PAN-GP-005",
+            "PAN-GP-006",
+            "PAN-GP-007",
+            "PAN-GP-008",
+            "PAN-GP-010",
+            "PAN-GP-011",
+            "PAN-GP-012"
+          ],
+          "sleep_cycle_count": 0
+        }
+      ],
+      "fixture": "Palo Alto GlobalProtect",
+      "full_root_ids": [
+        "PAN-GP-010"
+      ],
+      "total_findings": 8,
+      "total_hits": 25,
+      "uncalibrated_retains_sleep_count": 1
+    },
+    {
+      "bundle": "iot_gateway_bundle",
+      "condition_counts": [
+        1,
+        1,
+        1,
+        3,
+        3
+      ],
+      "conditions": [
+        {
+          "alert_compression_ratio": 3.0,
+          "condition": "full_sift",
+          "count": 1,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "EDGE-001"
+          ],
+          "sleep_cycle_count": 0
+        },
+        {
+          "alert_compression_ratio": 3.0,
+          "condition": "no_power_isolation",
+          "count": 1,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "EDGE-001"
+          ],
+          "sleep_cycle_count": 0
+        },
+        {
+          "alert_compression_ratio": 3.0,
+          "condition": "uncalibrated_clock",
+          "count": 1,
+          "counts_are_flat_alerts": false,
+          "ids": [
+            "EDGE-001"
+          ],
+          "sleep_cycle_count": 0
+        },
+        {
+          "alert_compression_ratio": 1.0,
+          "condition": "flat_no_causal_dag",
+          "count": 3,
+          "counts_are_flat_alerts": true,
+          "ids": [
+            "EDGE-001",
+            "EDGE-002",
+            "EDGE-003"
+          ],
+          "sleep_cycle_count": 0
+        },
+        {
+          "alert_compression_ratio": 1.0,
+          "condition": "naive_stateless_alerts",
+          "count": 3,
+          "counts_are_flat_alerts": true,
+          "ids": [
+            "EDGE-001",
+            "EDGE-002",
+            "EDGE-003"
+          ],
+          "sleep_cycle_count": 0
+        }
+      ],
+      "fixture": "Edge IoT",
+      "full_root_ids": [
+        "EDGE-001"
+      ],
+      "total_findings": 3,
+      "total_hits": 7,
+      "uncalibrated_retains_sleep_count": 0
+    }
+  ],
+  "corpus_evaluation": {
+    "calibration": {
+      "clock_accuracy": 1.0,
+      "clock_correct_cases": 3,
+      "clock_labeled_cases": 3,
+      "sleep_correct_cases": 3,
+      "sleep_isolation_accuracy": 1.0,
+      "sleep_labeled_cases": 3
+    },
+    "cases_evaluated": 6,
+    "cases_passed": 6,
+    "cases_requested": 6,
+    "detection": {
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tn": 22,
+      "tp": 24,
+      "unlabeled_fired": 0
+    },
+    "healthy_baselines": {
+      "cases": 2,
+      "false_positive_cases": 0,
+      "false_positive_rate": 0.0,
+      "total_false_positives": 0
+    },
+    "root_cause_localization": {
+      "any_overlap_accuracy": 1.0,
+      "any_overlap_count": 4,
+      "compression_contributing_cases": 4,
+      "exact_match_accuracy": 1.0,
+      "exact_match_count": 4,
+      "healthy_empty_root_accuracy": 1.0,
+      "healthy_empty_root_count": 2,
+      "healthy_empty_root_labeled_cases": 2,
+      "incident_labeled_cases": 4,
+      "labeled_cases": 6,
+      "mean_alert_compression": 6.0,
+      "mean_hit_compression": 27.5,
+      "top1_accuracy": 1.0,
+      "top1_count": 4,
+      "unlabeled_root_cases": 0
+    }
+  },
+  "prefilter_50k": {
+    "candidate_stages": {
+      "naive_raw_cartesian_pairs": 14300000,
+      "pruned_fraction_vs_eligible": 0.991649,
+      "pruned_fraction_vs_raw_cartesian": 0.991649,
+      "pruned_percent_vs_eligible": 99.16,
+      "pruned_percent_vs_raw_cartesian": 99.16,
+      "reduction_factor_vs_eligible": 119.74,
+      "reduction_factor_vs_raw_cartesian": 119.75,
+      "rules_invoking_dsl_evaluator": 48,
+      "stage0_eligible_event_rule_pairs": 14299715,
+      "stage1_after_source_bucketing_pairs": 3975777,
+      "stage1_fraction_of_eligible": 0.278032,
+      "stage2_after_literal_anchor_pairs": 119420,
+      "stage2_fraction_of_eligible": 0.008351
+    },
+    "catalog": {
+      "catalog_sha256": "fbe8fff31bc41c9a68ff39a5b8bf18e9487a3b7365b4c6868a6a95d0e0e79eea",
+      "rules_ignoring_skip_substrings": 1,
+      "rules_with_literal_anchor": 281,
+      "rules_with_source_filter": 285,
+      "sift_version": "3.8.1",
+      "total_rules": 286
+    },
+    "fired_hit_counts": {
+      "MAC-057": 24,
+      "MAC-064": 12,
+      "MAC-065": 12,
+      "ZIA-003": 4,
+      "ZIA-009": 4,
+      "ZIA-010": 1
+    },
+    "input_sha256": "935b5cd38480a7f6eabbb5ef5ba5a8ed91a5989f16d7b92355ed4fce2c780ccd",
+    "line_vs_event_accounting": {
+      "explanation": "Routine configuration-dump lines matching product.yaml skip_substrings (e.g. 'Policy Snapshot:') are dropped before lines_to_events() for rules without ignore_skip_substrings=true, while rules with ignore_skip_substrings=true evaluate the full unfiltered event stream.",
+      "lines_dropped_by_skip_substrings": 1,
+      "post_skip_filtered_events": 49999,
+      "raw_lines": 50000,
+      "skip_substrings_count": 17,
+      "unfiltered_events": 50000
+    },
+    "provenance_status": "deterministic_synthetic_replacement",
+    "seed": 20260609
+  },
+  "sase_darkwake": {
+    "clock": {
+      "anchors_local": 0,
+      "anchors_utc": 6,
+      "client_log_clock": "utc",
+      "device_utc_offset_minutes": -420,
+      "drift_ppm": 0.0,
+      "max_residual_s": 0.0,
+      "median_residual_s": 0.0,
+      "support_ratio": 1.0,
+      "total_marks": 6
+    },
+    "exclusive_sleep_bucket_ids": [
+      "MAC-057"
+    ],
+    "overnight_interval_hours": 8.21,
+    "overnight_interval_seconds": 29567.0,
+    "overnight_observed_burst_count": 12,
+    "overnight_observed_raw_burst_seconds": 48.0,
+    "per_interval_breakdown": [
+      {
+        "duration_hours": 8.2131,
+        "duration_seconds": 29567.0,
+        "estimator_active_seconds": 49.0,
+        "estimator_window_count": 13,
+        "interval_index": 1,
+        "observed_nonzero_burst_count": 12,
+        "observed_raw_burst_seconds": 48.0,
+        "sleep_utc": "2026-06-09T01:37:03",
+        "wake_utc": "2026-06-09T09:49:50",
+        "zero_duration_suspend_entry_marks": 1
+      },
+      {
+        "duration_hours": 0.3333,
+        "duration_seconds": 1200.0,
+        "estimator_active_seconds": 1.0,
+        "estimator_window_count": 1,
+        "interval_index": 2,
+        "observed_nonzero_burst_count": 0,
+        "observed_raw_burst_seconds": 0,
+        "sleep_utc": "2026-06-09T11:49:50",
+        "wake_utc": "2026-06-09T12:09:50",
+        "zero_duration_suspend_entry_marks": 1
+      },
+      {
+        "duration_hours": 0.3333,
+        "duration_seconds": 1200.0,
+        "estimator_active_seconds": 1.0,
+        "estimator_window_count": 1,
+        "interval_index": 3,
+        "observed_nonzero_burst_count": 0,
+        "observed_raw_burst_seconds": 0,
+        "sleep_utc": "2026-06-09T13:49:50",
+        "wake_utc": "2026-06-09T14:09:50",
+        "zero_duration_suspend_entry_marks": 1
+      }
+    ],
+    "powertimeline_estimator_run_fraction": 0.001595,
+    "powertimeline_estimator_run_seconds": 51.0,
+    "powertimeline_estimator_wake_windows": 15,
+    "rejected_sleep_to_awake_edges": [
+      [
+        "MAC-057",
+        "ZIA-003"
+      ],
+      [
+        "MAC-064",
+        "ZIA-003"
+      ]
+    ],
+    "retained_edges": [
+      [
+        "ZIA-010",
+        "ZIA-009"
+      ],
+      [
+        "ZIA-009",
+        "ZIA-003"
+      ],
+      [
+        "MAC-057",
+        "MAC-064"
+      ],
+      [
+        "MAC-057",
+        "MAC-065"
+      ]
+    ],
+    "root_causes": [
+      "ZIA-010"
+    ],
+    "secondary_ids": [
+      "MAC-064",
+      "MAC-065",
+      "ZIA-003",
+      "ZIA-009"
+    ],
+    "sleep_tagged_hit_count": 48,
+    "sleep_tagged_rule_ids": [
+      "MAC-057",
+      "MAC-064",
+      "MAC-065"
+    ],
+    "total_findings": 6,
+    "total_hits": 57,
+    "total_observed_nonzero_bursts": 12,
+    "total_observed_raw_burst_seconds": 48.0,
+    "total_suspended_hours": 8.88,
+    "total_suspended_seconds": 31967.0,
+    "total_zero_duration_entry_marks": 3
+  },
+  "sensor_grid_18": {
+    "burst_runs": 9,
+    "explained_runs": 3,
+    "matched_runs": 18,
+    "rows": [
+      {
+        "expected_role": "none",
+        "failures": 4,
+        "ok": true,
+        "radio": "absent",
+        "run": 1,
+        "sens1_fired": false,
+        "sens1_root_cause": false,
+        "sens2_role": "none",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "none",
+        "failures": 4,
+        "ok": true,
+        "radio": "before",
+        "run": 2,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "none",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "none",
+        "failures": 4,
+        "ok": true,
+        "radio": "after",
+        "run": 3,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "none",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "none",
+        "failures": 4,
+        "ok": true,
+        "radio": "absent",
+        "run": 4,
+        "sens1_fired": false,
+        "sens1_root_cause": false,
+        "sens2_role": "none",
+        "span_sec": 121
+      },
+      {
+        "expected_role": "none",
+        "failures": 4,
+        "ok": true,
+        "radio": "before",
+        "run": 5,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "none",
+        "span_sec": 121
+      },
+      {
+        "expected_role": "none",
+        "failures": 4,
+        "ok": true,
+        "radio": "after",
+        "run": 6,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "none",
+        "span_sec": 121
+      },
+      {
+        "expected_role": "unexplained",
+        "failures": 5,
+        "ok": true,
+        "radio": "absent",
+        "run": 7,
+        "sens1_fired": false,
+        "sens1_root_cause": false,
+        "sens2_role": "unexplained",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "secondary",
+        "failures": 5,
+        "ok": true,
+        "radio": "before",
+        "run": 8,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "secondary",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "unexplained",
+        "failures": 5,
+        "ok": true,
+        "radio": "after",
+        "run": 9,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "unexplained",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "none",
+        "failures": 5,
+        "ok": true,
+        "radio": "absent",
+        "run": 10,
+        "sens1_fired": false,
+        "sens1_root_cause": false,
+        "sens2_role": "none",
+        "span_sec": 121
+      },
+      {
+        "expected_role": "none",
+        "failures": 5,
+        "ok": true,
+        "radio": "before",
+        "run": 11,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "none",
+        "span_sec": 121
+      },
+      {
+        "expected_role": "none",
+        "failures": 5,
+        "ok": true,
+        "radio": "after",
+        "run": 12,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "none",
+        "span_sec": 121
+      },
+      {
+        "expected_role": "unexplained",
+        "failures": 6,
+        "ok": true,
+        "radio": "absent",
+        "run": 13,
+        "sens1_fired": false,
+        "sens1_root_cause": false,
+        "sens2_role": "unexplained",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "secondary",
+        "failures": 6,
+        "ok": true,
+        "radio": "before",
+        "run": 14,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "secondary",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "unexplained",
+        "failures": 6,
+        "ok": true,
+        "radio": "after",
+        "run": 15,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "unexplained",
+        "span_sec": 119
+      },
+      {
+        "expected_role": "unexplained",
+        "failures": 6,
+        "ok": true,
+        "radio": "absent",
+        "run": 16,
+        "sens1_fired": false,
+        "sens1_root_cause": false,
+        "sens2_role": "unexplained",
+        "span_sec": 121
+      },
+      {
+        "expected_role": "secondary",
+        "failures": 6,
+        "ok": true,
+        "radio": "before",
+        "run": 17,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "secondary",
+        "span_sec": 121
+      },
+      {
+        "expected_role": "unexplained",
+        "failures": 6,
+        "ok": true,
+        "radio": "after",
+        "run": 18,
+        "sens1_fired": true,
+        "sens1_root_cause": true,
+        "sens2_role": "unexplained",
+        "span_sec": 121
+      }
+    ],
+    "total_runs": 18,
+    "unexplained_runs": 6
+  },
+  "sift_version": "3.8.1"
+}

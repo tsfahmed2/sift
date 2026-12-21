@@ -148,6 +148,10 @@ The minimum viable detection — copy this as your starting template:
       look for, or an admin-portal field to check).'
 ```
 
+`detect.match` supports same-event Boolean composition via `any_of` (disjunction),
+`all_of` (same-event conjunction: every listed regex or nested `{any_of, all_of, not_any_of}`
+clause must match the same log record), and `not_any_of` (exclusion veto).
+
 Every field is justified below. Fields not listed here (`enrich`,
 `platforms`, `wide_context`, `min_count`, `references`, `recovery`)
 are optional extensions documented in their own section.

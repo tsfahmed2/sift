@@ -110,24 +110,24 @@ compressed `.log.zip` or a flat `.txt`.
 
 ### 2.3 Detection layer — `analysis.py` + `detection_dsl/`
 
-All 187 current detections use the DSL engine. The legacy regex-
-scanner path was removed once migration was complete; the validator
-now requires every detection to have a `detect:` block.
+All 286 default detections (plus the built-in Palo Alto GlobalProtect [12],
+Linux/OpenTelemetry [10], and Edge IoT [3] product packs) use the DSL engine.
+The legacy regex-scanner path was removed once migration was complete; the
+validator requires every detection to have a `detect:` block.
 
 **The DSL engine** (`detection_dsl/engine.py`) provides four operators
 under `detect:`:
 
 | Operator | Purpose |
 |---|---|
-| `match` | Regex over events with optional source filter, capture extraction, where-predicate. Used by every modern detection. |
+| `match` | Boolean regex predicate (`pattern`, `any_of`, `all_of` same-event conjunction, `not_any_of` veto) with optional source filter, capture extraction, and `where:` predicate. |
 | `burst` | Sliding-window threshold check, with optional `dedupe_within`, `group_by`. |
-| `correlate` | Cartesian join of `left` and `right` matches via `where:` + `within:` (with cardinality guardrail). |
+| `correlate` | Temporal or `presence_gate` join of `left` and `right` matches via `where:` + `within:` (with cardinality guardrail). |
 | `unresolved` | Trigger pattern with no matching recovery pattern within window. |
 
-**Plus six `enrich:` post-processing operators** (counters, extract_first,
-aggregate, state_machine, collect_unique, rate, stats) that turn raw
-matches into the structured "this fired N times across these
-providers, peaking at this minute" panels in the report.
+**Plus seven `enrich:` post-processing operators** (`counters`, `extract_first`,
+`extract_each`, `aggregate`, `state_machine`, `collect_unique`, `rate`, `stats`)
+that turn raw matches into structured panels in the report.
 
 **Where-clause language** (`detection_dsl/expression.py`): a tiny
 pure-expression language. Operators: comparison, logical, arithmetic,
@@ -136,17 +136,21 @@ duration, list. Field references via dotted paths (`left.iface`,
 `right.metric`). Recursive-descent parser, no external deps.
 
 **Schema validator + linter** (`detection_dsl/schema.py` +
-`__main__.py`): 30+ specific error codes (DSL000–DSL104) with
-column-precise locations. Available as
+`__main__.py`): 35+ specific error codes (`DSL001`–`DSL134`). Available as
 `python -m zscaler_analyzer.detection_dsl <file>` with `--json`,
 `--quiet`, `--strict` flags.
 
-**Performance envelope.** The scanner extracts a literal-substring
-anchor from each pattern and uses it as a fast `in` check before
-running the full regex. On real Zscaler logs this eliminates 95-99%
-of regex evaluations. Patterns that lead with a strong literal anchor
-(`isUdpEchoServerUpImpl: Connection failed`) are 5–10× faster than
-patterns without one.
+**Structural readiness (`compute_signal_quality`):** Measured right after
+collection and time-window filtering (before detection). Computes
+`timestamp_parse_ratio` strictly over eligible text rows (tracking snapshots
+separately via `snapshot_lines` and `snapshot_only`) so corrupt or untimed
+text bundles warn during exploratory analysis and fail fast during formal
+`sift evaluate` runs.
+
+**Performance envelope.** The scanner buckets events by source basename and
+extracts mandatory literal-substring anchors via `re._parser` AST inspection
+(`281/286` default rules armed; conservatively disabled whenever any
+disjunctive branch lacks a `>=4`-character mandatory literal).
 
 ### 2.4 Finding shape — `findings.py::Finding`
 
@@ -179,15 +183,20 @@ rest of the pipeline cannot:
 1. **Which clock are the client logs written in?** The logs label every
    line with the device's UTC offset, but the time in front of the label
    may be UTC. `calibrate` checks sleep/wake notifications in the logs
-   against the same events in the client's event database (Unix epochs)
-   and reports `utc`, `local`, or `unverified`. Nothing is assumed, and
-   no timestamp is shifted.
+   against same-kind events in the client's event database (Unix epochs)
+   within an inclusive `ANCHOR_TOLERANCE_S = 5` s window and reports
+   `utc`, `local`, or `unverified` (requiring strict `> 5x` dominance
+   when offset is nonzero, plus reporting residuals and diagnostic OLS
+   `drift_ppm` across `>=2` anchors spanning `>=600 s`). Raw log
+   timestamps are never rewritten or drift-corrected.
 2. **When was the machine asleep?** `PowerTimeline` holds the suspend
-   intervals (sleep notification → wake notification, or a line that
-   proves the machine was up) and the wake windows inside them.
-   `annotate_findings` sets `power_context` on each finding (timed hits
-   per power state) and `sleep_time` when at least 90% of them fall in a
-   suspend or the 10 s after it.
+   intervals (merging gaps `<= INTERVAL_MERGE_GAP_S = 5` s and importing
+   ledger-only intervals only when the clock is verified) and the wake
+   windows inside them (excluding activity starting within
+   `PRE_WAKE_GUARD_S = 5` s before full wake). `annotate_findings` sets
+   `power_context` on each finding and `sleep_time = True` when at least
+   `SLEEP_SHARE = 0.9` (90%, retaining untimed hits in the denominator)
+   of its hits fall in a suspend or the `WAKE_SETTLE_S = 10` s after it.
 
 All product strings (log names, notification lines, database schema) are
 in `power_state:` in `product.yaml`. The report gets a "Clock and power
@@ -219,19 +228,17 @@ Another product is selected with `--product-dir DIR` (or
 
 ### 2.5 Correlation layer — `analysis.py::RootCauseCorrelator`
 
-Given a list of `Finding` objects, builds a directed graph where
-edges are loaded from `detections/cause_effects.yaml` (e.g.
-`[ZIA-009, ZIA-003]` means ZIA-009 plausibly causes ZIA-003). The
-correlator:
+Given a list of `Finding` objects, evaluates directed dependency hypotheses
+loaded from `detections/cause_effects.yaml` (`482` default pairs; cycles are
+permitted in the directed dependency graph). For each fired pair `(u, v)`:
 
-1. Marks findings whose **all** incoming edges have firing causes as **secondary** (effect of something else).
-2. Marks findings with no firing causes as **root_cause** candidates.
-3. CRITICAL-severity findings are always promoted to root-cause status regardless of edges.
-4. Findings tagged `sleep_time` by the power model (§2.4a) go to their own `sleep_time` list. They are neither root causes nor promoted.
-
-Output is two sets: `root_causes` and `secondary_ids`, both passed to
-the renderer for the **Investigations** section. The graph is acyclic
-— the validator rejects cycles.
+1. Rejects `sleep -> awake` edges (`rejected_sleep_to_awake`) when `u.sleep_time` is `True` and `v.sleep_time` is `False`.
+2. Normalizes cross-source onset timestamps to UTC when `clock_info` establishes a verified client clock (`utc` or `local`) and device UTC offset, rejecting temporally inverted edges where `t0(v) - t0(u) < -30 s` (`INVERTED`). Edges where either endpoint lacks a timestamp yield `UNKNOWN` confidence and are **retained**.
+3. Partitions fired findings in strict precedence order:
+   - **Downstream secondary (`S`):** every finding with `>= 1` retained incoming edge (including non-inverted directed cycles, without arbitrary promotion; precedes the exclusive sleep bucket while keeping `finding.sleep_time`).
+   - **Sleep-cycle artifacts (`W`):** findings in `V \ S` with `sleep_time = True`.
+   - **Candidate root causes (`R`):** active hypotheses in `V \ (S u W)` modeled as a cause anywhere in `cause_effects.yaml` (or unmodeled `LOW`/`MEDIUM`/`INFO` findings).
+   - **Unexplained symptoms (`U`):** active findings in `V \ (S u W)` modeled only as an effect, or unmodeled `HIGH`/`CRITICAL` findings lacking a fired cause.
 
 ### 2.6 Renderer layer — `timeline_report.py`, `network_state_summary.py`, `reporters_trace.py`, `master_timeline.py`
 

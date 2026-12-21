@@ -2,6 +2,19 @@
 
 All notable changes to Sift are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **DSL same-event Boolean conjunction (`detect.match.all_of`) & recursive Boolean clauses:** Added `all_of` and nested `{any_of, all_of, not_any_of}` clause validation (`schema.py`), evaluation (`engine.py`), pattern linting (`tools/audit_detection_patterns.py`), rule-debugger tracing (`authoring.py`), and conservative `re._parser` AST literal-anchor prefiltering (`analysis.py`).
+- **Explicit Sigma Boolean AST parser (`sigma_import.py`):** Implemented recursive-descent parsing for `and`, `or`, `not`, parentheses, `1 of <pattern|them>`, and `all of <pattern|them>` with expression-driven negation (never auto-negating `filter*` selection names), quoted/unquoted field boundary handling, schema validation of converted rules, and atomic rejection of unsupported modifiers/aggregations.
+- **Reproducible 50,000-line prefilter benchmark & figure generator (`experiments/`):** Added deterministic `experiments/run_prefilter_benchmark.py` (`--lines`, `--verify`, `--json-out`) with unprefiltered reference verification and positive-control discrepancy detection, plus `experiments/generate_empirical_figure.py` and `experiments/expected_benchmark_measurements.json`.
+- **Documentation site & `docs` extra (`pyproject.toml`, `mkdocs.yml`, `docs/`):** Added optional `docs` dependency (`mkdocs>=1.5`) and self-contained `docs/architecture.md` and `docs/authoring_guide.md` targets passing `mkdocs build --strict`.
+
+### Fixed
+- **Corpus evaluation reliability (`evaluation.py`, `cli.py`):** Added pre-scan manifest/case schema and contradictory-label validation (preventing omitted `bundle_dir` from scanning the manifest directory), disjoint case accounting (`passed`, `failed`, `invalid`, `skipped` + `document_errors`), strict default missing-bundle and unusable-evidence rejection (`--allow-missing-bundles` opt-in; zero evaluated cases always fails), single-pass per-case confusion counts (counting all distinct fired rules as FP on `healthy_baseline: true` and tracking `unlabeled_fired` on incidents), full-precision $F_1 = 2\,\text{TP}/(2\,\text{TP}+\text{FP}+\text{FN})$ with `None`/`null`/`N/A` on zero denominators, and separation of `exact_match_accuracy`, `any_overlap_accuracy` (migrated from legacy `top1_hit_accuracy`), deterministic label-independent `top1_accuracy`, and `healthy_empty_root_accuracy`.
+- **Structural readiness, shared CLI/API JSON serialization & product isolation (`__init__.py`, `reporters.py`, `cli.py`):** Fixed `compute_signal_quality` so snapshot timestamps never inflate `timestamp_parse_ratio` over eligible text rows, moved readiness computation before detection, unified CLI `--json-output` and `sift.analyze_bundle()` on `build_analysis_payload()`, fixed leading `--product-dir` / `--product` subcommand translation in `cli.py`, and added exception-safe `scoped_product_context()`.
+- **Clock/power alignment, manuscript reconciliation & CI (`power_model.py`, `analysis.py`, `paper/`, `.github/workflows/ci.yml`, `build.sh`):** Distinguished `ANCHOR_TOLERANCE_S = 5`, `INTERVAL_MERGE_GAP_S = 5`, and `PRE_WAKE_GUARD_S = 5` constants, extended cross-source UTC normalization in `RootCauseCorrelator` to `"local"`-calibrated clients, reconciled `paper/paper.md` ($\tau_a = 5\text{ s}$, `UNKNOWN` untimed edges, sleep/secondary precedence, SASE wake-window accounting, and replacement 50k benchmark figures) and `ARCHITECTURE.md`, restored executable mode `100755` on `build.sh`, replaced `.[report]` with `.[html]`, and added Python `3.14` + strict `mkdocs` + JSON root-assertion gates to CI.
+
 ## [3.8.1] — 2026-12-20 (Publication Readiness, Features & Usability)
 
 ### Added

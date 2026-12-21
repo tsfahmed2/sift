@@ -316,18 +316,29 @@ def test_product_dir_without_settings_file_is_an_error(tmp_path):
 
 def test_merged_log_file_is_reported_not_analysed_silently():
     from zscaler_analyzer.collectors import LogCollector, _merged_warning
+    from zscaler_analyzer.timeline import _extract_timestamp
 
     # Palo Alto GlobalProtect (P1-T2) lines are now natively split into records
     gp_lines = ["(P1-T2)Info ( 10): 06/09/26 10:00:%02d:123 portal ok" % i for i in range(53)]
     gp_joined = LogCollector._join_wrapped_lines(gp_lines)
-    assert len(gp_joined) == 53
+    assert len(gp_joined) == 53 and len(set(gp_joined)) == 53
+    gp_ts = [_extract_timestamp(rec) for rec in gp_joined]
+    assert len(gp_ts) == 53 and all(ts is not None for ts in gp_ts)
+    assert gp_ts == sorted(gp_ts) and len(set(gp_ts)) == 53
     assert _merged_warning("/b/PanGPS.log", gp_lines, len(gp_joined)) is None
 
-    # A genuinely unrecognized prefix carrying a time-of-day still triggers the collapse warning
+    # A genuinely unrecognized prefix carrying a time-of-day collapses via the production joiner
     odd = ["[REC#%03d @ 10:00:%02d] custom daemon event" % (i, i) for i in range(53)]
-    assert "53 carry a time" in _merged_warning("/b/custom_daemon.log", odd, 1)
+    odd_joined = LogCollector._join_wrapped_lines(odd)
+    assert len(odd_joined) == 1
+    warn = _merged_warning("/b/custom_daemon.log", odd, len(odd_joined))
+    assert warn is not None
+    assert "53 carry a time" in warn and f"joined into {len(odd_joined)} record(s)" in warn
     assert _merged_warning("/b/client.log", odd, 50) is None       # normal wrapping
-    assert _merged_warning("/b/crash.ips", odd, 1) is None         # not a line log
-    assert _merged_warning("/b/tiny.log", odd[:5], 1) is None      # too small to judge
+    assert _merged_warning("/b/crash.ips", odd, len(odd_joined)) is None  # not a line log
+    tiny_joined = LogCollector._join_wrapped_lines(odd[:5])
+    assert _merged_warning("/b/tiny.log", odd[:5], len(tiny_joined)) is None  # too small to judge
     dump = ["2026-06-09 10:00:00 policy dump follows"] + ['  "key%d": "value",' % i for i in range(60)]
-    assert _merged_warning("/b/tray.log", dump, 1) is None         # one record over many lines
+    dump_joined = LogCollector._join_wrapped_lines(dump)
+    assert len(dump_joined) == 1
+    assert _merged_warning("/b/tray.log", dump, len(dump_joined)) is None  # one record over many lines

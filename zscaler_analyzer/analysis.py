@@ -28,34 +28,42 @@ from .findings import Finding
 from .timeline import _extract_timestamp
 
 
-def _collect_source_patterns(spec: Any, out: List[str]) -> None:
-    """Recursively walk a `detect:` block and accumulate every
-    `sources:` regex list it contains.
-
-    A detection's source filter can live at multiple depths:
-      detect: { match: { sources: [...] } }
-      detect: { burst: { match: { sources: [...] } } }
-      detect: { correlate: { left: { sources: [...] }, right: { sources: [...] } } }
-      detect: { unresolved: { condition: { match: { sources: [...] } },
-                              resolver: { match: { sources: [...] } } } }
-      detect: { state_machine: { match: { sources: [...] } } }
-
-    The pre-filter computes the UNION across all of these so we don't
-    accidentally drop events the inner operator still needs. If a
-    spec has no `sources:` anywhere, ``out`` stays empty and the
-    caller should pass the full event list.
+def _extract_detect_sources(spec: Any) -> Optional[List[str]]:
+    """Return a sound list of ``sources:`` regexes for ``spec``, or ``None``
+    when any branch/operand is unscoped (accepts events from all sources).
     """
-    if isinstance(spec, dict):
-        srcs = spec.get("sources")
-        if isinstance(srcs, list):
-            for s in srcs:
-                if isinstance(s, str):
-                    out.append(s)
-        for v in spec.values():
-            _collect_source_patterns(v, out)
-    elif isinstance(spec, list):
-        for item in spec:
-            _collect_source_patterns(item, out)
+    if not isinstance(spec, dict):
+        return None
+    if "match" in spec and isinstance(spec["match"], dict):
+        srcs = spec["match"].get("sources")
+        if isinstance(srcs, list) and srcs:
+            return [s for s in srcs if isinstance(s, str)]
+        return None
+    if "burst" in spec and isinstance(spec["burst"], dict):
+        return _extract_detect_sources(spec["burst"])
+    if "correlate" in spec and isinstance(spec["correlate"], dict):
+        c = spec["correlate"]
+        ls = _extract_detect_sources(c.get("left"))
+        rs = _extract_detect_sources(c.get("right"))
+        return (ls + rs) if (ls is not None and rs is not None) else None
+    if "unresolved" in spec and isinstance(spec["unresolved"], dict):
+        u = spec["unresolved"]
+        cs = _extract_detect_sources(u.get("condition"))
+        rs = _extract_detect_sources(u.get("resolved_by"))
+        return (cs + rs) if (cs is not None and rs is not None) else None
+    srcs_direct = spec.get("sources")
+    if isinstance(srcs_direct, list) and srcs_direct:
+        return [s for s in srcs_direct if isinstance(s, str)]
+    return None
+
+
+def _collect_source_patterns(spec: Any, out: List[str]) -> None:
+    """Populate ``out`` with sound source-filter patterns for ``spec``, or leave
+    ``out`` empty when ``spec`` has any unscoped operand requiring the full stream.
+    """
+    extracted = _extract_detect_sources(spec)
+    if extracted:
+        out.extend(extracted)
 
 
 def _bucket_events_by_basename(events: Iterable) -> Dict[str, List]:
@@ -74,58 +82,112 @@ def _bucket_events_by_basename(events: Iterable) -> Dict[str, List]:
 
 
 def _collect_any_of_patterns(spec: Any, out: List[str]) -> None:
-    """Recursively walk a `detect:` block and accumulate every regex
-    string in any nested `any_of:` (or `pattern:`) field.
-
-    Used by the literal-anchor prefilter to figure out which line
-    fragments a detection requires.
+    """Recursively walk a `detect:` block and accumulate every positive regex
+    string in nested `any_of:`, `all_of:`, or `pattern:` fields (excluding `not_any_of`).
     """
     if isinstance(spec, dict):
-        any_of = spec.get("any_of")
-        if isinstance(any_of, list):
-            for p in any_of:
-                if isinstance(p, str):
-                    out.append(p)
+        for key in ("any_of", "all_of"):
+            items = spec.get(key)
+            if isinstance(items, list):
+                for p in items:
+                    if isinstance(p, str):
+                        out.append(p)
+                    elif isinstance(p, dict):
+                        _collect_any_of_patterns(p, out)
         single = spec.get("pattern")
         if isinstance(single, str):
             out.append(single)
-        for v in spec.values():
+        for k, v in spec.items():
+            if k in ("any_of", "all_of", "not_any_of", "pattern"):
+                continue
             _collect_any_of_patterns(v, out)
     elif isinstance(spec, list):
         for item in spec:
             _collect_any_of_patterns(item, out)
 
 
+def _extract_clause_anchors(clause: Any) -> Optional[Set[str]]:
+    """Compute a sound mandatory literal-anchor set for a single-event Boolean
+    match clause, or ``None`` if no mandatory ``>=4``-character literal exists.
+
+    - Disjunction (``any_of``): requires EVERY branch to provide a non-empty
+      anchor set and returns their union; an unanchored branch yields ``None``.
+    - Conjunction (``all_of`` / ``pattern``): ANY anchored conjunct supplies a
+      necessary condition for the whole conjunction; selects the most selective
+      anchor set among anchored conjuncts.
+    - Negation (``not_any_of``): never contributes positive anchors.
+    """
+    if isinstance(clause, str):
+        return _extract_pattern_anchors(clause, min_len=4)
+    if not isinstance(clause, dict):
+        return None
+
+    conjunct_sets: List[Set[str]] = []
+    pat = clause.get("pattern")
+    if isinstance(pat, str):
+        pa = _extract_pattern_anchors(pat, min_len=4)
+        if pa:
+            conjunct_sets.append(pa)
+
+    all_of = clause.get("all_of")
+    if isinstance(all_of, list) and all_of:
+        for sub in all_of:
+            sa = _extract_clause_anchors(sub)
+            if sa:
+                conjunct_sets.append(sa)
+
+    any_of = clause.get("any_of")
+    if isinstance(any_of, list) and any_of:
+        disj_union: Set[str] = set()
+        all_covered = True
+        for sub in any_of:
+            sa = _extract_clause_anchors(sub)
+            if not sa:
+                all_covered = False
+                break
+            disj_union.update(sa)
+        if all_covered and disj_union:
+            conjunct_sets.append(disj_union)
+
+    if not conjunct_sets:
+        return None
+    return min(conjunct_sets, key=lambda s: (len(s), -min(len(a) for a in s)))
+
+
+def _extract_detect_anchors(spec: Any) -> Optional[Set[str]]:
+    """Compute a sound mandatory literal-anchor set across any DSL ``detect:``
+    operator (``match``, ``burst``, ``correlate``, ``unresolved``).
+    """
+    if not isinstance(spec, dict):
+        return None
+    if "match" in spec and isinstance(spec["match"], dict):
+        return _extract_clause_anchors(spec["match"])
+    if "burst" in spec and isinstance(spec["burst"], dict):
+        return _extract_detect_anchors(spec["burst"])
+    if "correlate" in spec and isinstance(spec["correlate"], dict):
+        c = spec["correlate"]
+        la = _extract_detect_anchors(c.get("left"))
+        ra = _extract_detect_anchors(c.get("right"))
+        return (la | ra) if (la and ra) else None
+    if "unresolved" in spec and isinstance(spec["unresolved"], dict):
+        u = spec["unresolved"]
+        ca = _extract_detect_anchors(u.get("condition"))
+        ra = _extract_detect_anchors(u.get("resolved_by"))
+        return (ca | ra) if (ca and ra) else None
+    if any(k in spec for k in ("pattern", "any_of", "all_of")):
+        return _extract_clause_anchors(spec)
+    return None
+
+
 def _build_anchor_filter(detect_spec: Dict[str, Any]
                          ) -> Optional["re.Pattern"]:
-    """Compile a fast literal-anchor regex for a detection, or return
-    None if the detection can't be safely prefiltered.
-
-    For each ``any_of`` regex inside ``detect_spec``, ``_extract_literal_hint``
-    returns the longest unbroken literal substring the line MUST contain
-    if the regex is to match. We union those literals into one
-    case-insensitive alternation. If even one pattern lacks a literal
-    hint (e.g. ``^.*$``) we abort — the detection might match a line
-    that contains none of the others, so the prefilter would be unsound.
-
-    Patterns are matched as the regex engine sees them: bare
-    ``any_of: ['foo', 'bar']`` produces ``(?i)foo|bar`` and is fed to
-    ``re.search``.
+    """Compile a sound fast literal-anchor regex for a detection, or return
+    ``None`` if no mandatory literal set is established (conservatively
+    disabling prefiltering so zero valid matches can ever be dropped).
     """
-    pats: List[str] = []
-    _collect_any_of_patterns(detect_spec, pats)
-    if not pats:
+    anchors = _extract_detect_anchors(detect_spec)
+    if not anchors:
         return None
-    anchors: Set[str] = set()
-    for pat in pats:
-        pat_anchors = _extract_pattern_anchors(pat, min_len=4)
-        if not pat_anchors:
-            # Pattern can match without any >=4-char mandatory literal —
-            # abort prefilter for the entire detection so we never drop a valid hit.
-            return None
-        anchors.update(pat_anchors)
-    # Dedupe + sort longest-first so the regex engine's literal
-    # alternation prefix-matches the most selective anchor first.
     uniq = sorted(anchors, key=len, reverse=True)
     try:
         return re.compile("|".join(re.escape(a) for a in uniq), re.IGNORECASE)
@@ -582,8 +644,14 @@ class IssueDetector:
 
 class RootCauseCorrelator:
     """
-    Correlates multiple findings to identify likely root causes
-    and distinguish primary causes from symptoms.
+    Partitions fired findings over a directed dependency graph into candidate
+    root-cause hypotheses, explained secondary symptoms, sleep-cycle findings,
+    and unexplained findings requiring review.
+
+    Cycles are permitted in the dependency catalog (every node with at least one
+    retained incoming edge is classified as secondary rather than arbitrarily
+    promoted). Missing timestamps yield ``UNKNOWN`` temporal confidence and
+    retain the catalog dependency edge rather than rejecting it as ``INVERTED``.
     """
 
     # Cause-effect pairs loaded from detections/cause_effects.yaml (YAML-only, no fallback)
@@ -619,10 +687,21 @@ class RootCauseCorrelator:
         except Exception:
             pass
 
+    def _is_client_source(self, src: str) -> bool:
+        if not self._client_src_re:
+            return False
+        from .utils import normalize_archive_source_name
+        base = os.path.basename(src)
+        norm_base = normalize_archive_source_name(base)
+        return bool(
+            self._client_src_re.search(base)
+            or (norm_base != base and self._client_src_re.search(norm_base))
+        )
+
     def _get_first_seen(self, finding: Finding) -> Optional[datetime.datetime]:
         """Extract the earliest timestamp from a finding's matched lines,
-        normalizing to UTC when ``clock_info`` proves client logs are UTC
-        while non-client OS logs use device-local time."""
+        normalizing to UTC when ``clock_info`` establishes a verified client
+        clock (``utc`` or ``local``) and device UTC offset."""
         ts: Optional[datetime.datetime] = None
         if hasattr(finding, 'timeline') and finding.timeline and hasattr(finding.timeline, 'first_seen'):
             ts = finding.timeline.first_seen
@@ -630,18 +709,27 @@ class RootCauseCorrelator:
             ts = finding.first_seen
         if ts is None:
             return None
-        if self.clock_info.get("clock") == "utc" and isinstance(
+        cal_clock = self.clock_info.get("clock")
+        if cal_clock in ("utc", "local") and isinstance(
             self.clock_info.get("offset"), datetime.timedelta
         ):
             dev_offset: datetime.timedelta = self.clock_info["offset"]
             matched = getattr(finding, "matched_lines", None) or []
-            if matched and isinstance(matched[0], (tuple, list)) and len(matched[0]) >= 2:
-                src0, line0 = str(matched[0][0]), str(matched[0][1])
-                if self._client_src_re and self._client_src_re.search(os.path.basename(src0)):
-                    return ts  # Client log is already calibrated UTC
+            chosen_pair = None
+            for item in matched:
+                if isinstance(item, (tuple, list)) and len(item) >= 2:
+                    if chosen_pair is None:
+                        chosen_pair = (str(item[0]), str(item[1]))
+                    if _extract_timestamp(str(item[1])) == ts:
+                        chosen_pair = (str(item[0]), str(item[1]))
+                        break
+            if chosen_pair is not None:
+                src0, line0 = chosen_pair
+                if self._is_client_source(src0):
+                    return ts if cal_clock == "utc" else (ts - dev_offset)
                 m_tz = self._EXPLICIT_TZ_RE.search(line0)
                 if m_tz:
-                    if m_tz.group(1):  # 'Z'
+                    if m_tz.group(1):  # 'Z' (e.g. OTLP / RFC-3339 UTC)
                         return ts
                     sign = -1 if m_tz.group(2) == "-" else 1
                     line_off = sign * datetime.timedelta(

@@ -55,12 +55,16 @@ def _summarize_condition(
     )
     rej_sleep = sum(1 for d in edge_diagnostics if d.get("status") == "rejected_sleep_to_awake")
     rej_inv = sum(1 for d in edge_diagnostics if d.get("status") == "rejected_inverted")
+    n_roots = len(root_ids)
+    alert_comp = round(total_f / n_roots, 4) if n_roots > 0 else None
+    hit_comp = round(total_hits / n_roots, 4) if n_roots > 0 else None
     return {
         "condition": condition_id,
         "label": label,
+        "counts_are_flat_alerts": condition_id in ("flat_no_causal_dag", "naive_stateless_alerts"),
         "total_findings": total_f,
         "total_hits": total_hits,
-        "root_cause_count": len(root_ids),
+        "root_cause_count": n_roots,
         "root_cause_ids": root_ids,
         "high_crit_root_count": len(high_crit_roots),
         "high_crit_root_ids": high_crit_roots,
@@ -70,8 +74,8 @@ def _summarize_condition(
         "active_edges_count": len(active_edges),
         "rejected_sleep_edges": rej_sleep,
         "rejected_inverted_edges": rej_inv,
-        "alert_compression_ratio": round(total_f / max(1, len(root_ids)), 2) if total_f else 1.0,
-        "hit_compression_ratio": round(total_hits / max(1, len(root_ids)), 2) if total_hits else 1.0,
+        "alert_compression_ratio": alert_comp,
+        "hit_compression_ratio": hit_comp,
     }
 
 
@@ -85,14 +89,24 @@ def run_ablation(
 ) -> Dict[str, Any]:
     """Replay ``bundle_path`` across 5 counterfactual pipeline conditions plus
     optional causal-tolerance and burst-window parameter sweeps."""
-    from . import reload_product_context
+    from . import scoped_product_context
 
-    prev_pdir = os.environ.get("SIFT_PRODUCT_DIR")
-    prev_pyaml = os.environ.get("SIFT_PRODUCT_YAML")
-    prev_ddir = os.environ.get("SIFT_DETECTIONS_DIR")
-    if product_dir is not None:
-        reload_product_context(product_dir=product_dir)
+    with scoped_product_context(product_dir=product_dir):
+        return _run_ablation_inner(
+            bundle_path,
+            hours=hours,
+            tolerances=tolerances,
+            burst_windows=burst_windows,
+        )
 
+
+def _run_ablation_inner(
+    bundle_path: str,
+    *,
+    hours: float,
+    tolerances: Sequence[float],
+    burst_windows: Optional[Sequence[str]],
+) -> Dict[str, Any]:
     _setup_logging(silent=True, log_output=None, debug_log=None)
     collector = LogCollector(
         log_dir=os.path.abspath(os.path.expanduser(bundle_path)),
@@ -122,7 +136,7 @@ def run_ablation(
         c_full = RootCauseCorrelator(f_full, clock_info=clock_info, tolerance_seconds=30.0, respect_sleep_isolation=True)
         rc_full, sec_full = c_full.correlate()
         conditions.append(_summarize_condition(
-            "full_sift", "Full Sift (Calibrated Clock + Sleep Isolation + Causal DAG)",
+            "full_sift", "Full Sift (Calibrated Clock + Sleep Isolation + Dependency Graph)",
             f_full, rc_full, sec_full, c_full.unexplained, c_full.sleep_time,
             c_full.active_edges, c_full.edge_diagnostics,
         ))
@@ -137,29 +151,30 @@ def run_ablation(
             c_nopwr.active_edges, c_nopwr.edge_diagnostics,
         ))
 
-        # 3. Uncalibrated clock (raw timestamps trusted without SQLite offset hypothesis check)
+        # 3. Uncalibrated cross-source clock (sleep annotations from PowerTimeline retained;
+        #    cross-source UTC/local offset normalization in RootCauseCorrelator disabled)
         f_noclk = _clone_findings_fresh(base_findings, keep_sleep=True)
         c_noclk = RootCauseCorrelator(f_noclk, clock_info=None, tolerance_seconds=30.0, respect_sleep_isolation=True)
         rc_noclk, sec_noclk = c_noclk.correlate()
         conditions.append(_summarize_condition(
-            "uncalibrated_clock", "Uncalibrated Clock (No Cross-Source UTC Alignment)",
+            "uncalibrated_clock", "Uncalibrated Cross-Source Clock (Sleep Tags Retained, No UTC Alignment)",
             f_noclk, rc_noclk, sec_noclk, c_noclk.unexplained, c_noclk.sleep_time,
             c_noclk.active_edges, c_noclk.edge_diagnostics,
         ))
 
-        # 4. Flat severity alerting with sleep isolation (no causal DAG)
+        # 4. Flat awake rule alerts (sleep-filtered flat alerts, no dependency graph)
         f_nodag = _clone_findings_fresh(base_findings, keep_sleep=True)
         awake_roots = [f for f in f_nodag if not getattr(f, "sleep_time", False)]
         asleep_only = [f for f in f_nodag if getattr(f, "sleep_time", False)]
         conditions.append(_summarize_condition(
-            "flat_no_causal_dag", "No Causal DAG (Sleep-Filtered Flat Rule Alerts)",
+            "flat_no_causal_dag", "Flat Awake Rule Alerts (Sleep Filtered, No Dependency Graph)",
             f_nodag, awake_roots, set(), [], asleep_only, [], [],
         ))
 
-        # 5. Naive stateless alerting (neither power-state isolation nor causal DAG)
+        # 5. All flat rule alerts (neither sleep isolation nor dependency graph)
         f_naive = _clone_findings_fresh(base_findings, keep_sleep=False)
         conditions.append(_summarize_condition(
-            "naive_stateless_alerts", "Naive Stateless Rules (No Sleep Isolation, No Causal DAG)",
+            "naive_stateless_alerts", "All Flat Rule Alerts (No Sleep Isolation, No Dependency Graph)",
             f_naive, list(f_naive), set(), [], [], [], [],
         ))
 
@@ -234,13 +249,6 @@ def run_ablation(
         }
     finally:
         collector.cleanup()
-        if product_dir is not None:
-            if prev_pdir:
-                reload_product_context(product_dir=prev_pdir, detections_dir=prev_ddir)
-            else:
-                reload_product_context(product_dir=None, detections_dir=None)
-                if prev_pyaml:
-                    os.environ["SIFT_PRODUCT_YAML"] = prev_pyaml
 
 
 def format_ablation_markdown(result: Dict[str, Any]) -> str:
@@ -248,17 +256,24 @@ def format_ablation_markdown(result: Dict[str, Any]) -> str:
     lines = [
         f"## Counterfactual Ablation — `{result['bundle']}` ({result['total_lines']:,} log lines)",
         "",
-        "| Pipeline Condition | Findings | Candidate Roots | HIGH/CRIT Roots | Secondary | Sleep-Cycle | Unexplained | Alert Compression |",
+        "| Pipeline Condition | Findings | Candidate Roots / Flat Alerts | HIGH/CRIT | Secondary | Sleep-Cycle | Unexplained | Alert Compression |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for c in result["conditions"]:
-        roots_str = f"{c['root_cause_count']} ({', '.join(c['root_cause_ids']) or 'none'})"
+        kind_tag = " alerts" if c.get("counts_are_flat_alerts") else ""
+        roots_str = f"{c['root_cause_count']}{kind_tag} ({', '.join(c['root_cause_ids']) or 'none'})"
+        comp = c.get("alert_compression_ratio")
+        comp_str = f"{comp:.2f}x" if comp is not None else "N/A"
         lines.append(
             f"| {c['label']} | {c['total_findings']} | {roots_str} | "
             f"{c['high_crit_root_count']} | {c['secondary_count']} | "
             f"{c['sleep_cycle_count']} | {c['unexplained_count']} | "
-            f"{c['alert_compression_ratio']:.2f}x |"
+            f"{comp_str} |"
         )
+    lines.extend([
+        "",
+        "_Note: Conditions 4 (`flat_no_causal_dag`) and 5 (`naive_stateless_alerts`) report unpartitioned flat rule alert counts rather than inferred causal candidates. Condition 3 (`uncalibrated_clock`) retains calibrated sleep annotations while disabling cross-source clock-offset alignment._",
+    ])
     if result.get("tolerance_sweep"):
         lines.extend([
             "",
@@ -289,14 +304,20 @@ def format_ablation_markdown(result: Dict[str, Any]) -> str:
 
 
 def format_ablation_csv(result: Dict[str, Any]) -> str:
-    """Serialize condition rows of ``run_ablation()`` as CSV."""
+    """Serialize condition rows of ``run_ablation()`` as CSV.
+
+    Undefined ``alert_compression_ratio`` values (when ``root_cause_count == 0``)
+    are serialized as an empty CSV cell.
+    """
     hdr = "condition,total_findings,total_hits,root_cause_count,high_crit_root_count,secondary_count,sleep_cycle_count,unexplained_count,alert_compression_ratio"
     rows = [hdr]
     for c in result["conditions"]:
+        comp = c.get("alert_compression_ratio")
+        comp_cell = "" if comp is None else str(comp)
         rows.append(
             f"{c['condition']},{c['total_findings']},{c['total_hits']},"
             f"{c['root_cause_count']},{c['high_crit_root_count']},"
             f"{c['secondary_count']},{c['sleep_cycle_count']},"
-            f"{c['unexplained_count']},{c['alert_compression_ratio']}"
+            f"{c['unexplained_count']},{comp_cell}"
         )
     return "\n".join(rows)
