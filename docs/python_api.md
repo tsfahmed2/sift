@@ -13,6 +13,10 @@ result = analyze_bundle(
     hours=24.0,             # Window anchored to the newest timestamp in the bundle
     redact=True,            # Deterministic PII pseudonymization
     ignore_path=None,       # Optional YAML baseline suppression file
+    clock_audit=False,      # Opt-in source timing provenance & fragile-edge bounds
+    source_uncertainty_bounds=None,  # Optional per-source (lo_s, hi_s) clock offset bounds
+    tolerance_seconds=30.0, # Inversion tolerance tau_c for dependency evaluation
+    wake_review=False,      # Opt-in WakeReviewConfig | dict | bool post-resume review
 )
 ```
 
@@ -28,6 +32,8 @@ result = analyze_bundle(
   - `clock`: `client_log_clock` (`utc` | `local` | `unverified`), `device_utc_offset_minutes`, `anchors_utc`, `anchors_local`, `total_marks`, `support_ratio`, `median_residual_s`, `max_residual_s`, `drift_ppm`
   - `power`: `suspends`, `suspended_seconds`, `wake_windows`, `run_seconds`, `run_fraction`, `intervals`
 - `suppressed_findings`, `collection_warnings`, `redacted`.
+- `clock_audit` *(attached only when `clock_audit=True`)*: Per-source timing provenance (raw timestamps, offsets, precision, boot/session boundaries, OTLP `observedTimeUnixNano` ingestion lag), deduplicated distinct-transition ledger voting (`device_ledger_shares_host_system_clock`), and ambiguity-preserving edge classifications (`definitely_retained`, `definitely_inverted`, `ambiguous`, `untimed`). Also available directly via `sift.audit_clock_and_edges(...)` and `sift.evaluate_independent_markers(...)`.
+- `wake_review` *(attached only when `wake_review` is truthy)*: Per-run, zero-global-state post-resume evaluation (`sift.WakeReviewConfig`, `sift.evaluate_post_resume_policy`) comparing unmodified `stock_g11`, `timing_only_g10`, `old_guard`, and `conservative_wake_policy` (separating `promote_persisting_root` from `escalate_review_only` and `indeterminate_lone_early` while checking awake-only symptom persistence, recovery lines, and active upstream causes). Default `findings` and `is_root_cause` fields remain completely unchanged.
 
 ## `sift.run_ablation`
 

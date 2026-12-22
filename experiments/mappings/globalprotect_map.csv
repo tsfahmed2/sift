@@ -1,0 +1,13 @@
+id,name,severity,outgoing,role,mapped_class
+PAN-GP-001,GlobalProtect Portal TLS Certificate Validation Failure,HIGH,1,cause,auth
+PAN-GP-002,SAML / SSO Authentication Timeout or Expired Auth Cookie,HIGH,1,cause,auth
+PAN-GP-003,IPSec ESP (UDP/4501) Blocked — Forced SSL Tunnel Fallback,HIGH,2,cause,tunnel
+PAN-GP-004,PanGP Virtual Adapter Path-MTU / Fragmentation Drop,MEDIUM,0,effect_only,path
+PAN-GP-005,Split-DNS Tunnel Resolver SERVFAIL / Timeout Burst,HIGH,0,effect_only,dns
+PAN-GP-006,Gateway Keepalive / IPSec DPD Timeout Storm,HIGH,2,cause,tunnel
+PAN-GP-007,GlobalProtect Tunnel Disconnected — Virtual Adapter Down,CRITICAL,1,cause,tunnel
+PAN-GP-008,Host Information Profile (HIP) Report Submission Failure,HIGH,0,effect_only,app
+PAN-GP-009,PanGP Virtual Ethernet Driver / System Extension Bind Failure,HIGH,1,cause,other
+PAN-GP-010,Physical Underlay Default Gateway / WLAN Roam Loss,HIGH,3,cause,path
+PAN-GP-011,Modern Standby / Dark-Wake Gateway Reconnect Failure,HIGH,2,cause,other
+PAN-GP-012,Tunnel Socket Teardown Prior to Host Suspend,LOW,0,effect_only,symptom

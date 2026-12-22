@@ -1,0 +1,4 @@
+id,name,severity,outgoing,role,mapped_class
+EDGE-001,Aggressive MQTT Keepalive Timeout Configuration,MEDIUM,1,cause,other
+EDGE-002,MQTT Broker Heartbeat Timeout Storm,HIGH,1,cause,app
+EDGE-003,Telemetry Spool Queue Backpressure Drop,MEDIUM,0,effect_only,symptom

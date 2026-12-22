@@ -5,5 +5,6 @@ nav:
   - Home: index.md
   - Python API: python_api.md
   - Research Workflows: research_workflows.md
+  - Pilot Operator Guide: pilot_operator_guide.md
   - Architecture: architecture.md
   - Authoring Guide: authoring_guide.md

@@ -1,0 +1,287 @@
+id,name,severity,outgoing,role,mapped_class
+AUTH-001,Authentication Failure,HIGH,3,cause,auth
+AUTH-002,SAML / SSO Token Expiry or Refresh Failure,HIGH,1,cause,auth
+AUTH-003,Certificate Authentication Error,HIGH,1,cause,auth
+AUTH-004,Clock Skew / Token Time Validation Failure,HIGH,1,cause,auth
+AUTH-005,Authentication Never Completed (loginName Empty),CRITICAL,2,cause,auth
+AUTH-006,Digest Proxy Auth Failure (Stale Nonce),MEDIUM,0,effect_only,auth
+EAP-001,802.1X / EAP Authentication Failure,HIGH,1,cause,auth
+ENROLL-001,Enrollment / Provisioning Failure,CRITICAL,3,cause,auth
+CSC-001,Cisco Secure Client HTTP Transport Error (CTRANSPORT_ERROR_HTTP_RETURNED_ERROR),HIGH,3,cause,other
+CSC-002,Cisco Secure Client Route Table Verification Failed,HIGH,4,cause,path
+CSC-003,Cisco Secure Client Certificate Errors,HIGH,2,cause,auth
+CSC-004,Cisco Secure Client Browser Proxy Configuration Failure,MEDIUM,1,cause,other
+CSC-005,Cisco Secure Client Socket Transport Connect Canceled,MEDIUM,1,cause,other
+CSC-006,Cisco Secure Client Management Tunnel Warnings,MEDIUM,2,cause,other
+CSC-007,Cisco Secure Client Access Denied / File Not Found,MEDIUM,2,cause,other
+CSC-009,Cisco Secure Client Reconnect Loop (Reason Code 15 — Route Table Verification),CRITICAL,8,cause,tunnel
+CSC-010,Multi-Homed Default Gateway (Wi-Fi + Wired on Same LAN),MEDIUM,2,cause,path
+CSC-008,Cisco Secure Client Dynamic Split-Tunnel Churn,LOW,2,cause,other
+CSC-011,Cisco Secure Client DPD Failure (Gateway Unresponsive),CRITICAL,8,cause,tunnel
+CSC-012,Cisco Secure Client Tunnel Termination Storm,HIGH,2,cause,tunnel
+CSC-013,Cisco Secure Client Reconnect Storm (Any Reason Code),HIGH,7,cause,tunnel
+CSC-014,AnyConnect Socket Extension Scoped DNS Override (ZTNA Synthetic IP Bypass),HIGH,3,cause,other
+CSC-015,Cisco Secure Client VPN Session State Change,LOW,2,cause,tunnel
+CSC-016,AnyConnect Reconnect Storm While ZCC Reports TRUSTED_VPN (User Silently Broken),CRITICAL,0,unexplained,tunnel
+DISC-001,Tunnel Disconnect Detected,HIGH,4,cause,tunnel
+DISC-002,Repeated Reconnect Attempts,HIGH,0,effect_only,tunnel
+DISC-003,Tunnel Keepalive Failure,MEDIUM,1,cause,tunnel
+DISC-004,Tunnel MTU / Fragmentation Issue,MEDIUM,1,cause,tunnel
+DISC-005,OS-Level Network Disconnection,HIGH,1,cause,path
+DISC-006,Zscaler Disconnect with Reason Code,HIGH,0,effect_only,tunnel
+NET-001,Network Interface Change Causing Disconnect,HIGH,2,cause,path
+NET-002,Captive Portal Interference,HIGH,1,cause,path
+NET-003,Firewall Blocking Zscaler Ports,CRITICAL,6,cause,path
+NET-004,Proxy Configuration Churn,MEDIUM,1,cause,other
+NET-005,DHCP Lease Churn / IP Conflict,HIGH,2,cause,path
+NET-006,802.1X / NAC Re-authentication Instability,HIGH,2,cause,auth
+NET-007,NAT / Session Timeout Keepalive Drops,HIGH,2,cause,path
+NET-008,NIC Driver Reset / Power-State Link Flapping,HIGH,2,cause,path
+NET-009,No Default Route / Routing Table Empty,HIGH,1,cause,path
+NET-010,Link-Local IP as Next Hop / Default Interface,HIGH,1,cause,path
+NET-011,NetworkProfile Rapid Re-Identification Cycling,HIGH,1,cause,other
+SLEEP-001,Disconnect After System Sleep/Wake,HIGH,4,cause,tunnel
+SLEEP-002,Zscaler Service Not Restarting After Wake,HIGH,1,cause,other
+TUNNEL-001,Z-Tunnel 2.0 DTLS-to-TLS Fallback,MEDIUM,1,cause,tunnel
+TUNNEL-002,Tunnel Never Established (TUNNEL_NOT_ESTABLISHED),CRITICAL,0,effect_only,tunnel
+NET-013,SNI Parsing / TLS ClientHello Failure,HIGH,1,cause,other
+NET-018,TcpConnection Socket Closure Exception (informational),LOW,1,cause,other
+NET-019,Server Connection Reset by Peer,MEDIUM,0,effect_only,other
+NET-020,PAC Fetch Connection Refused,HIGH,2,cause,other
+NET-021,HTTP 407 Proxy Authentication Failure (Persistent),HIGH,1,cause,auth
+NET-022,TCP Listener Bind Failure (Address In Use),HIGH,1,cause,other
+NET-023,Malformed HTTP Request Exception,MEDIUM,0,effect_only,other
+NET-024,ZReq IPC Timeout Between Zscaler Components,HIGH,1,cause,other
+NET-026,Proxy CONNECT Storm to Container/VM Private IP (172.16.0.0/12),CRITICAL,5,cause,other
+NET-025,Unhandled Socket Exception in Zscaler Thread,HIGH,0,effect_only,other
+NET-041,Network Change Callback Storm — Same Interface (ISP/Upstream Instability),HIGH,2,cause,path
+BYP-001,PAC File Download or Parse Failure,HIGH,3,cause,other
+BYP-002,Forwarding Profile Switch or Conflict,MEDIUM,2,cause,other
+BYP-003,Service Discovery Bypass Reason Indicating Routing Failure,HIGH,2,cause,other
+BYP-004,App Bypass Configuration Issue,MEDIUM,1,cause,other
+BYP-005,Proxy Setting Application Failure,HIGH,2,cause,other
+BYP-006,ZCC Startup Bypass Hostname List Logged,INFO,1,cause,other
+BYP-007,VPN Gateway Bypass Active — Traffic Bypassing ZIA to VPN Endpoint,MEDIUM,2,cause,other
+NET-040,Captive Portal Detected,MEDIUM,2,cause,path
+NET-046,ZCC Trusted-Network Mode Switch,MEDIUM,4,cause,other
+BYP-008,PAC File or Forwarding Profile Reload,LOW,1,cause,other
+BYP-009,Z-Tunnel 2.0 Failover to Non-Web Direct Bypass (zcc_tunnel2_failure_bypass_nonweb),HIGH,0,effect_only,other
+CFG-001,Bypass / Host List Config Contains FQDNs in IP-Only Field,HIGH,0,unexplained,other
+CFG-002,Bypass / Host List Config Contains port:proto Entries in IP-Mask Field,HIGH,0,unexplained,other
+DNS-001,DNS Resolution Failure,HIGH,4,cause,dns
+DNS-002,DNS Over Zscaler Tunnel Failure,MEDIUM,2,cause,dns
+DNS-003,PAC Download DNS Failure (PAC Endpoint),HIGH,2,cause,dns
+DNS-004,DNS Resolution Failures During Network Cycling,HIGH,2,cause,dns
+DNS-005,ZEN Gateway DNS Resolution Failure (Health Monitor),CRITICAL,2,cause,dns
+DNS-006,Zscaler Infrastructure FQDN Resolution Failure (Broad),CRITICAL,0,effect_only,dns
+CSC-009-DSL,Cisco Reason-15 Reconnect Loop (DSL form),CRITICAL,3,cause,tunnel
+VPN-004-DSL,AnyConnect IPv6 / Dual-Stack Configuration,HIGH,2,cause,other
+STORM-001-DSL,Connection Storm to Zscaler Edge,HIGH,3,cause,other
+NET-031-DSL,Multi-Homed Routing — VPN + Wi-Fi Both Active (DSL form),MEDIUM,3,cause,path
+NCSI-001-DSL,NCSI Probe State Changes,MEDIUM,2,cause,other
+WIN-005-DSL,Windows Adapter Cycling,HIGH,2,cause,path
+WIN-005-RAPID-DSL,Adapter Rapid Connect/Disconnect Cycling (sub-detection),HIGH,2,cause,path
+ZIA-003-DSL,ZIA State Machine — Tunnel Health Transitions,CRITICAL,1,cause,tunnel
+PAC-001-DSL,PAC File Issues — URLs / Template Variables / Gateways,CRITICAL,3,cause,other
+MDM-001-DSL,Intune WiFi CSP Profile Sync Issues,HIGH,2,cause,other
+NET-011-DSL,NetworkProfile Re-Identification Storm,MEDIUM,1,cause,other
+HAR-001,TLS SNI Mismatch — ZIA SSL Inspection (Browser),HIGH,1,cause,app
+HAR-002,TLS Certificate Authority Invalid — ZIA Root CA Not Trusted (Browser),HIGH,0,effect_only,auth
+HAR-003,SSL Protocol Error — TLS Version / Cipher Mismatch (Browser),MEDIUM,0,effect_only,app
+HAR-004,Proxy CONNECT Tunnel Failure (Browser),HIGH,0,effect_only,app
+HAR-005,Proxy Unreachable — ZIA Gateway Down (Browser),CRITICAL,1,cause,app
+HAR-006,Chrome Private Network Access Block — ZPA RFC-6598 Address (Browser),HIGH,2,cause,app
+HAR-007,Response Blocked by CORP/COEP/COOP Policy (Browser),MEDIUM,0,effect_only,app
+HAR-008,DNS Resolution Failure (Browser),HIGH,1,cause,dns
+HAR-009,Connection Reset Mid-Session — Possible SSL Inspection Interference (Browser),HIGH,1,cause,app
+HAR-010,Network Changed Mid-Request — Browser Connectivity Interruption,MEDIUM,1,cause,app
+HAR-011,Critical Latency — Browser Request ≥30s,CRITICAL,1,cause,app
+HAR-012,Very Slow Browser Requests — ≥15s,HIGH,1,cause,app
+HAR-013,Slow Page Load — Browser onLoad ≥10s,HIGH,0,effect_only,app
+HAR-014,MSAL Silent Token Renewal Failure (Browser),HIGH,4,cause,auth
+HAR-015,Authentication Endpoint Failures (Browser),HIGH,3,cause,auth
+HAR-016,CORS Preflight Missing Access-Control-Allow-Private-Network Header,MEDIUM,1,cause,app
+HAR-017,Application Insights Exception / Error Telemetry Detected (Browser),MEDIUM,0,effect_only,app
+HAR-018,HTTP 5xx Server Errors (Browser),HIGH,0,effect_only,app
+HAR-019,Missing HSTS on HTTPS Application (Browser),LOW,0,effect_only,other
+HAR-020,Empty HAR — No Entries Captured,LOW,0,effect_only,other
+HAR-021,High Failed-Request Rate (Browser),HIGH,3,cause,other
+HAR-022,WebSocket Upgrade in ZPA / ZIA Session (Browser),LOW,1,cause,other
+LOG-010,DNS Resolution Failures in Capture,HIGH,0,effect_only,dns
+LOG-011,Non-Standard Log File Location,LOW,1,cause,other
+LOG-015,WFP Filter Blocking Zscaler Traffic,CRITICAL,2,cause,path
+MAC-001,NEFilterErrorDomain Code=3 — Stale NE Filter Config,CRITICAL,1,cause,other
+MAC-002,IPv6 getaddr Bug (ZSA 4.7.x),CRITICAL,3,cause,other
+MAC-003,Machine Tunnel Keychain Config Missing,HIGH,1,cause,auth
+MAC-004,ZDX XPC Communication Failure (Code=11001),MEDIUM,2,cause,other
+MAC-005,Startup Race — No Username at Launch,MEDIUM,0,effect_only,other
+MAC-006,Dual Tunnel State Conflict (cState=lState=2),MEDIUM,2,cause,other
+MAC-007,Wi-Fi Retransmit Rate > 5%,MEDIUM,1,cause,path
+MAC-009,IPv6 Address Family Bind Mismatch (fe80:: → IPv4 Dest),CRITICAL,2,cause,other
+MAC-010,Complete Network Stack Loss (No IPv4 & No IPv6),CRITICAL,1,cause,path
+MAC-011,Tunnel SIGHUP Self-Terminate (Address Error Limit),CRITICAL,1,cause,other
+MAC-012,IPv6-Only Network Misdetection,HIGH,2,cause,other
+MAC-013,Raw Socket Restart Cycling,HIGH,1,cause,other
+MAC-014,ZPA Configuration Missing (zpcProgress.json),LOW,1,cause,other
+MAC-015,DTLS Tunnel 2 Connection Timeout Storm (UPM),CRITICAL,4,cause,tunnel
+MAC-017,ZIA State Flapping (UPM Events),HIGH,0,effect_only,tunnel
+MAC-019,PAC File Download Failure Storm (UPM Events),HIGH,2,cause,other
+MAC-020,ZPA Private Key Load Failure (macOS Keychain),HIGH,3,cause,auth
+MAC-021,Proxy Port Binding Failure (Port 9000-9009),MEDIUM,2,cause,other
+MAC-022,ZPA State Flapping (UPM Events),HIGH,0,effect_only,tunnel
+MAC-023,Tunnel Establishment Failure Storm (UPM Events),CRITICAL,3,cause,tunnel
+MAC-024,Proxy Health Bad (UPM Events),MEDIUM,1,cause,other
+MAC-025,DTLS-to-TLS Fallback Events (UPM),MEDIUM,0,effect_only,tunnel
+MAC-026,ZIA Internal Error / Server Down (UPM Events),HIGH,2,cause,other
+MAC-027,Network Extension Filter Save Error (NEFilterErrorDomain),LOW,1,cause,other
+MAC-028,DTLS Handshake Failure in Tunnel Log,MEDIUM,2,cause,tunnel
+MAC-029,Raw Socket Null / Restart Failure,MEDIUM,2,cause,other
+MAC-030,ZTCM Connection Reset by Peer,HIGH,1,cause,other
+MAC-031,macOS Routing Table Churn (errno 3 / ESRCH),MEDIUM,2,cause,other
+MAC-032,NSCFString Config Parse Error,MEDIUM,1,cause,other
+MAC-033,Route API Lock Contention,HIGH,1,cause,other
+MAC-040,ZDP Not Installed (macOS),MEDIUM,2,cause,other
+MAC-041,DDIL Empty Configuration,LOW,2,cause,other
+MAC-042,Keychain Item Not Found (-25300),LOW,2,cause,other
+MAC-043,TMS Tray PID Monitor Retry Storm,MEDIUM,1,cause,other
+MAC-044,ZNotificationManager Suppression Burst,LOW,0,effect_only,other
+MAC-045,ZDX Update Info / Log Fetch Failures,LOW,1,cause,other
+MAC-046,IPv6 DNS Bypass — Physical Interface Leaks Queries Around Zscaler Tunnel,HIGH,3,cause,dns
+MAC-047,Stale ZTNA Synthetic IP Hardcoded in /etc/hosts,HIGH,3,cause,dns
+MAC-034,PreloginUI XPC Failure Storm,HIGH,2,cause,other
+MAC-036,Apple Service Cert Pinning Failure via Zscaler MITM,HIGH,0,unexplained,auth
+MAC-037,Post-Resume System Wake Event,MEDIUM,3,cause,other
+MAC-038,ZDP Classifier libdlp_shared SIGBUS Crash,CRITICAL,1,cause,other
+MAC-039,Third-Party VPN Tunnel Flap (sys_network_vpn_detected storm),HIGH,1,cause,other
+MAC-048,Tunnel1 Datacenter Churn Storm (zcc_tunnel1_dc_changed),HIGH,6,cause,tunnel
+MAC-049,Tunnel Conflict Detected (zcc_tunnel_conflict),HIGH,2,cause,other
+MAC-050,ZDP Classifier Crash-Restart Loop,CRITICAL,0,effect_only,other
+MAC-051,ZIA Datacenter Ping-Pong (Primary Tunnel),HIGH,1,cause,tunnel
+MAC-052,Post-Wake Tunnel Recovery Failure (ZIA state != connected),HIGH,1,cause,tunnel
+MAC-053,Z-Tunnel 2.0 Keepalive Failure Storm (T2KAFailure APC),MEDIUM,2,cause,tunnel
+MAC-054,Post-Resume Tunnel Recovery Failure (Wake -> Bind/Recovery Failure),CRITICAL,2,cause,tunnel
+MAC-055,ZPHM Proxy Health Flapping / Sustained BAD (SME path),HIGH,2,cause,other
+MAC-056,Real-Time App Degraded by Tunnel Proxy/PAC State (Zoom/Teams not bypassed),HIGH,0,effect_only,app
+MAC-057,Proxy Accepting Connections While Machine Asleep (Dark-Wake Duty Cycle),HIGH,8,cause,other
+MAC-058,ZEN Connect Failure Storm (Unable to connect to ZEN),HIGH,1,cause,other
+MAC-059,Client Reconnect Thundering Herd (Single Destination),MEDIUM,1,cause,other
+MAC-060,ZDP Classifier SIGBUS Crash (DLP file-type decode),HIGH,1,cause,other
+MAC-061,ZDP IDM Template Load Failure (repeating),MEDIUM,0,other_candidate,other
+MAC-062,ZIA Datacenter Ping-Pong — Raw Event Storm (Primary Tunnel),HIGH,1,cause,tunnel
+MAC-063,Packet Tunnel Down Through a Sleep Period,MEDIUM,1,cause,tunnel
+MAC-064,Proxy-Health Failure Counter Climbing Past Its Threshold,MEDIUM,2,cause,other
+MAC-065,Client Timer Spanned a Sleep Gap (Probe Round Trip Over 60 s),LOW,0,effect_only,other
+NET-030,Public Network Category on Active Adapter,MEDIUM,3,cause,other
+NET-031,Multi-Homed Routing — VPN + Wi-Fi Both Active,MEDIUM,4,cause,path
+NET-032,Ghost / Not-Present Wi-Fi Adapter Instances,LOW,2,cause,other
+NET-033,Personal Hotspot WLAN Profile Auto-Connect,LOW,3,cause,other
+NET-034,Corporate DNS Servers Only on VPN Interface,MEDIUM,3,cause,other
+NET-035,Empty MAC Address on Network Adapter,LOW,2,cause,other
+NET-036,WFP Block Affecting Zscaler Service IPs,HIGH,4,cause,path
+NET-037,WLAN Connection Storm (Frequent 11005/11010 Events),MEDIUM,3,cause,path
+NET-038,Network Profile State Change Storm,MEDIUM,3,cause,other
+NET-039,Zscaler Probe Source-Interface Bound to Non-VPN Adapter,LOW,2,cause,other
+NET-042,Network Interface Switch — Wi-Fi ↔ Ethernet,LOW,2,cause,path
+NET-043,Wi-Fi SSID Change or BSS Roam,LOW,2,cause,path
+NET-044,DNS Resolver Configuration Change,LOW,2,cause,other
+NET-045,Physical Network Interface Administratively Up or Down,LOW,2,cause,path
+NET-047,Windows ZCC Default Adapter Selection Failed,CRITICAL,0,unexplained,path
+NET-048,ZCC UDP Proxy Socket Bind Failure (Transient Interface Unavailable),HIGH,1,cause,other
+NET-049,System Default Route Lost (Brief Adapter Disconnect),HIGH,5,cause,path
+WLAN-001,Wi-Fi Link Instability (disconnect / roam churn),HIGH,6,cause,path
+LNX-001,SELinux / AppArmor Blocking ZCC,CRITICAL,1,cause,other
+LNX-002,NetworkManager / systemd-resolved DNS Conflict,HIGH,1,cause,dns
+LNX-003,iptables / nftables Firewall Rule Conflict,HIGH,1,cause,path
+LNX-004,TUN/TAP Device Creation Failure,CRITICAL,1,cause,other
+LNX-005,D-Bus / Polkit Authorization Failure,MEDIUM,1,cause,other
+SYS-001,Zscaler Process Crash,CRITICAL,1,cause,other
+SYS-002,System Extension / Driver Issue,CRITICAL,3,cause,other
+SYS-003,Network Extension / VPN Conflict,HIGH,1,cause,other
+SYS-004,High Memory or CPU Usage by Zscaler,MEDIUM,1,cause,other
+SYS-005,MDM / Management Profile Conflict,MEDIUM,1,cause,other
+SYS-006,OS Privacy / Permission Framework Blocking Zscaler,HIGH,2,cause,other
+SYS-007,Service Restart Rate Limiting,MEDIUM,0,effect_only,other
+SYS-008,ZSA Version Lag After Upgrade,MEDIUM,1,cause,other
+SYS-009,Secondary Session Management Disabled,MEDIUM,1,cause,other
+SYS-012,UPM JSON Parsing Failure,MEDIUM,1,cause,other
+SYS-013,Service Discovery (SD) Request Timeout,HIGH,1,cause,other
+SYS-014,Zscaler Cloud HTTP 500 Error,HIGH,1,cause,other
+SYS-015,ZIA Restart Blocked After Wake,HIGH,1,cause,other
+SYS-016,Child Process Crash (Exit Code 0xFFFFFFFF),HIGH,1,cause,other
+SYS-018,Service Termination Signal Received,MEDIUM,1,cause,other
+SYS-019,Clean System Shutdown Detected,LOW,5,cause,other
+SYS-020,System Clock Step or NTP Correction,MEDIUM,2,cause,other
+SYS-021,MDM Configuration Profile Pushed Mid-Session,MEDIUM,1,cause,other
+TRAY-001,ZCC Tray UI Not Available at Service Startup,MEDIUM,0,other_candidate,other
+VPN-001,Cisco AnyConnect Active / Double-Tunnel Conflict,CRITICAL,9,cause,other
+VPN-002,AnyConnect pf/WFP Firewall Anchor Active,HIGH,3,cause,other
+VPN-003,AnyConnect DNS / Split-DNS Conflict,HIGH,2,cause,dns
+VPN-004,AnyConnect IPv6 Dual-Stack Route Conflict,MEDIUM,2,cause,other
+VPN-005,AnyConnect Active — Coexistence Mode (Informational),MEDIUM,2,cause,other
+VPN-006,AnyConnect TRUSTED_VPN Classification — ZCC Self-Suppression (Forwarding Profile Mismatch),HIGH,5,cause,other
+MDM-001,Intune WiFi CSP Profile Conflict (0xB7 ERROR_ALREADY_EXISTS),CRITICAL,1,cause,other
+MDM-003,MDM Enrollment State / Azure AD Join Issues,MEDIUM,1,cause,other
+WIN-001,Zscaler WFP Driver (zsawdrv) Not Installed,CRITICAL,1,cause,other
+WIN-002,ZDP Service Not Installed / Not Registered (Windows),HIGH,0,effect_only,other
+WIN-003,Duplicate Npcap Versions / DLL Conflict,HIGH,1,cause,other
+WIN-004,Device Not Domain-Joined (WORKGROUP),HIGH,3,cause,other
+WIN-005,Network Adapter Cycling / ADAPTER_DOWN_ERROR,HIGH,3,cause,path
+WIN-006,SID Mismatch — User/System SID Conflict,HIGH,0,effect_only,other
+WIN-007,ZEP Anti-Tamper / Signature Verification Errors,MEDIUM,0,effect_only,other
+WIN-008,Machine Tunnel Config Missing (Windows),MEDIUM,1,cause,other
+WIN-010,ZIA WFP Driver Error (DRIVER_ERROR State),CRITICAL,2,cause,other
+WIN-011,SMBIOS Table String Read Returned No Data (informational),LOW,1,cause,other
+WIN-012,ZSA Encrypted Config / Certificate Store Missing,HIGH,1,cause,other
+WIN-013,Windows Session User Resolution Failure,HIGH,2,cause,other
+WIN-014,ZSA Inter-Service Communication Failure,MEDIUM,1,cause,other
+WIN-015,RPC Communication Failure (0x800706BA),HIGH,1,cause,other
+WIN-016,ZSA Service Startup Failure (0x426),CRITICAL,1,cause,other
+WIN-017,Registry Configuration Missing or Corrupt (0x00000002),HIGH,1,cause,other
+WIN-018,Code Signing / Signature Verification Failure (0x80096002),HIGH,1,cause,auth
+WIN-019,Encrypted Configuration File Missing,HIGH,1,cause,other
+WIN-020,WLAN-AutoConfig Service Stop / Restart Cycle (Wireless Stack Bounce),HIGH,4,cause,path
+CONN-005,SME Failure Count Escalation,HIGH,5,cause,other
+CONN-006,SNI Parsing Failures,MEDIUM,0,effect_only,other
+PAC-001,PAC ${secondary_gateway} Variable Unresolved,CRITICAL,7,cause,other
+TLS-001,TLS Certificate Chain Incomplete (Missing Intermediate CA),HIGH,2,cause,auth
+ZCC-001,Zscaler Client Connector Adapter Toggle,CRITICAL,3,cause,other
+ZDX-001,ZDX DNS Resolution Failure (zdxcloud.net),HIGH,1,cause,dns
+ZDX-002,ZDX Policy 429 Rate Limiting,CRITICAL,0,effect_only,other
+ZIA-001,ZIA SSL Inspection Certificate Error,HIGH,5,cause,auth
+ZIA-002,ZIA Traffic Not Being Forwarded,HIGH,0,effect_only,other
+ZIA-003,ZIA Rapid State Flapping / SERVER_DOWN_ERROR,CRITICAL,5,cause,tunnel
+ZIA-004,ZIA Policy Access Denied (Intentional Block),MEDIUM,1,cause,other
+ZIA-005,ZIA DLP / Content Inspection Block,MEDIUM,0,effect_only,other
+ZIA-006,ZIA SSL Policy / Certificate Pinning Conflict,HIGH,1,cause,auth
+ZDX-003,ZDX Browser Probe Max Redirect,MEDIUM,0,effect_only,other
+ZIA-007,Server Read Failure in Tunnel Proxy,MEDIUM,0,effect_only,other
+ZDX-004,ZDX Device Events JSON Parsing Failure,MEDIUM,1,cause,other
+ZDX-005,ZDX Service Discovery Failure,MEDIUM,1,cause,other
+ZDX-006,ZDX ZEN API Communication Failure,MEDIUM,1,cause,other
+ZDX-007,ZDX Metrics Upload Failure (ZTCM),MEDIUM,0,effect_only,other
+ZDX-008,UPM Policy Download Failure,HIGH,1,cause,other
+ZDX-009,UPM RUM Module Disabled (PV Mismatch),MEDIUM,0,other_candidate,other
+ZIA-008,ZPHM Ephemeral Port Exhaustion,HIGH,2,cause,other
+ZIA-009,ZIA Tunnel Health-Check Echo Timeout Storm (Client CPU Starvation),HIGH,3,cause,tunnel
+ZIA-010,Aggressive ZIA Forwarding-Profile Timeouts (Pre-Storm Risk),MEDIUM,1,cause,other
+ZIA-011,DTLS Keepalive Latency Spike — Upstream Path Degradation,HIGH,2,cause,tunnel
+ZIA-013,Z-Tunnel TCP Echo Probe Failures (Sustained),HIGH,0,unexplained,tunnel
+ZIA-014,ZPHM Sustained Bad-Health-Using-Ping,HIGH,0,unexplained,other
+ZIA-016,ZLWFC Kernel Filter MAC-Mapping Failures (Windows),CRITICAL,0,unexplained,other
+ZIA-017,ZIA Persistent Wedged State (Same-To-Same SERVER_DOWN_ERROR),CRITICAL,0,unexplained,tunnel
+ZIA-018,Z-Tunnel TCP Echo Port Conflict — Another App Accepted the Connection,HIGH,0,unexplained,other
+ZPA-001,ZPA App Connector Unreachable,CRITICAL,5,cause,tunnel
+ZPA-002,ZPA Policy Not Matching / Application Access Denied,HIGH,0,effect_only,other
+ZPA-003,ZPA Broker Connectivity Failure,CRITICAL,6,cause,tunnel
+ZPA-004,ZPA App Segment Gaps — Application Not Found,HIGH,3,cause,other
+ZPA-005,ZPA Posture Provider Telemetry Failure,HIGH,1,cause,other
+ZPA-006,ZPA Broker Closed Machine Tunnel,MEDIUM,0,effect_only,tunnel
+ZPA-007,ZPA Reauthentication / Okta FastPass Failure,MEDIUM,1,cause,auth
+ZPA-008,ZPA Intercepting Zscaler PAC Infrastructure (Circular Dependency),CRITICAL,4,cause,other
+ZPA-009,ZPA Intercepting VPN Infrastructure Domains,HIGH,1,cause,other
+ZPA-010,ZPA Intercepting Kerberos/AD SRV Records,HIGH,2,cause,other
+ZPA-011,ZPA AAAA Query Amplification (IPv6 + App Segment Gap),HIGH,1,cause,other
+ZPA-012,ZPA Client Tunnel State Change,LOW,1,cause,tunnel
+ZPA-013,Business-Critical SaaS Rejected by ZPA — No App Segment,CRITICAL,0,unexplained,app
+ZPA-014,ZPA Broker DNS Resolution Failure,HIGH,0,unexplained,dns
+ZPA-015,ZPA Trust Store Has Expired Root Certificate(s),HIGH,0,unexplained,auth

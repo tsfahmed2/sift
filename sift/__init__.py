@@ -56,6 +56,30 @@ def convert_sigma_yaml(*args, **kwargs) -> str:
     return _conv_yml(*args, **kwargs)
 
 
+def audit_bundle_clocks(*args, **kwargs):
+    """Run opt-in source-aware timing provenance and deduplicated clock-anchor audit."""
+    from zscaler_analyzer.clock_audit import audit_bundle_clocks as _audit
+    return _audit(*args, **kwargs)
+
+
+def evaluate_ambiguity_aware_graph(*args, **kwargs):
+    """Evaluate causal edges under opt-in clock-ambiguity and defensible bound preservation."""
+    from zscaler_analyzer.clock_audit import evaluate_ambiguity_aware_graph as _eval_graph
+    return _eval_graph(*args, **kwargs)
+
+
+def evaluate_independent_markers(*args, **kwargs):
+    """Evaluate held-out independent UTC reference markers per (episode, source, boot)."""
+    from zscaler_analyzer.clock_audit import evaluate_independent_markers as _eval_mk
+    return _eval_mk(*args, **kwargs)
+
+
+def evaluate_post_resume_policy(*args, **kwargs):
+    """Evaluate opt-in conservative post-resume review policy alongside stock g11 and old guard."""
+    from zscaler_analyzer.wake_review import evaluate_post_resume_policy as _eval_wake
+    return _eval_wake(*args, **kwargs)
+
+
 __all__ = [
     "VERSION",
     "__version__",
@@ -68,6 +92,10 @@ __all__ = [
     "format_evaluation_markdown",
     "convert_sigma_rule",
     "convert_sigma_yaml",
+    "audit_bundle_clocks",
+    "evaluate_ambiguity_aware_graph",
+    "evaluate_independent_markers",
+    "evaluate_post_resume_policy",
     "apply_product_dir",
     "reload_product_context",
     "scoped_product_context",

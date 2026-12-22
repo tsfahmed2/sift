@@ -313,6 +313,10 @@ def analyze_bundle(
     redact: bool = False,
     ignore_path: Optional[str] = None,
     include_debug: bool = False,
+    clock_audit: bool = False,
+    source_uncertainty_bounds: Optional[dict] = None,
+    tolerance_seconds: float = 30.0,
+    wake_review: object = False,
 ):
     """Programmatic Python API for replaying a log directory or archive bundle.
 
@@ -357,8 +361,45 @@ def analyze_bundle(
             correlator = RootCauseCorrelator(
                 findings,
                 clock_info=power["clock"] if power else None,
+                tolerance_seconds=tolerance_seconds,
             )
             root_causes, secondary_ids = correlator.correlate()
+
+            opt_clock_payload = None
+            if clock_audit:
+                from .clock_audit import (
+                    audit_bundle_clocks,
+                    build_compact_clock_explanation,
+                    evaluate_ambiguity_aware_graph,
+                )
+                ca = audit_bundle_clocks(all_lines, collector.log_files, power)
+                ga = evaluate_ambiguity_aware_graph(
+                    findings,
+                    power,
+                    ca,
+                    tolerance_seconds=tolerance_seconds,
+                    respect_sleep_isolation=True,
+                    source_uncertainty_bounds=source_uncertainty_bounds,
+                )
+                opt_clock_payload = {
+                    **ca,
+                    "ambiguity_graph": ga,
+                    "explanation": build_compact_clock_explanation(ca, ga),
+                }
+
+            opt_wake_payload = None
+            if wake_review:
+                from .wake_review import (
+                    coerce_wake_review_config,
+                    evaluate_post_resume_policy,
+                )
+                wr_cfg = coerce_wake_review_config(wake_review)  # type: ignore[arg-type]
+                opt_wake_payload = evaluate_post_resume_policy(
+                    findings,
+                    all_lines,
+                    power,
+                    config=wr_cfg,
+                )
 
             suppressed_records = []
             if ignore_path:
@@ -395,7 +436,7 @@ def analyze_bundle(
             sig_qual["clock_status"] = (
                 ((pm_dict or {}).get("clock") or {}).get("client_log_clock") or "n/a"
             )
-            return build_analysis_payload(
+            payload = build_analysis_payload(
                 stats=stats,
                 findings=findings,
                 root_causes=root_causes,
@@ -410,6 +451,17 @@ def analyze_bundle(
                 redacted=bool(redact),
                 sysinfo=None,
             )
+            if opt_clock_payload is not None:
+                if redact:
+                    payload["clock_audit"] = redactor.redact_obj(opt_clock_payload)
+                else:
+                    payload["clock_audit"] = opt_clock_payload
+            if opt_wake_payload is not None:
+                if redact:
+                    payload["wake_review"] = redactor.redact_obj(opt_wake_payload)
+                else:
+                    payload["wake_review"] = opt_wake_payload
+            return payload
         finally:
             collector.cleanup()
 

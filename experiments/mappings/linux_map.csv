@@ -1,0 +1,11 @@
+id,name,severity,outgoing,role,mapped_class
+LNX-DNS-001,systemd-resolved Upstream DNS SERVFAIL,HIGH,2,cause,dns
+LNX-NET-002,NetworkManager DHCPv4 Lease Renewal Failure,HIGH,1,cause,path
+LNX-MTU-003,Tunnel Path-MTU Blackhole (Fragmentation Needed),MEDIUM,1,cause,path
+LNX-TLS-004,OpenTelemetry Upstream mTLS Certificate Expired,HIGH,1,cause,auth
+LNX-RPC-005,OpenTelemetry gRPC Deadline Exceeded Burst,HIGH,1,cause,app
+LNX-POOL-006,Connection Pool Exhausted / Circuit Breaker Open,CRITICAL,1,cause,app
+LNX-SSH-007,OpenSSH GSSAPI / KDC Lookup Failure Burst,MEDIUM,0,effect_only,auth
+LNX-SYS-008,systemd Service Watchdog Restart Storm,HIGH,0,effect_only,symptom
+LNX-SLP-009,RTC Dark-Wake NTP Synchronization Failure,HIGH,2,cause,other
+LNX-SLP-010,Suspended Carrier Loss During S3 Sleep,LOW,0,effect_only,symptom
