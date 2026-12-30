@@ -52,7 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-PIN = "d182de939a98f34fe598631908b4c30e258b384c"
+PIN = "324a61dc4d17209288e363028d2feacc817ce703"
 STOCK_METHODS = ("early", "literal", "window", "repeat", "g00", "g10", "g01", "g11", "guard")
 POWERS = ("awake", "resume")
 
@@ -100,7 +100,7 @@ def validate_id(val: str, field: str = "identifier") -> str:
 
 def sha256_file(path: Path) -> str:
     with Path(path).open("rb") as fh:
-        return hashlib.file_digest(fh, "sha256").hexdigest()
+        return hashlib.sha256(fh.read()).hexdigest()
 
 
 def sha256_json(obj: Any) -> str:

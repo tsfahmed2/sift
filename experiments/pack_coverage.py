@@ -51,7 +51,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-REFERENCE_PIN = "d182de939a98f34fe598631908b4c30e258b384c"
+REFERENCE_PIN = "324a61dc4d17209288e363028d2feacc817ce703"
 ALLOWED_CLASSES: Tuple[str, ...] = (
     "dns",
     "tunnel",
@@ -95,7 +95,7 @@ def sha256_bytes(data: bytes) -> str:
 
 def sha256_file(path: Path) -> str:
     with Path(path).open("rb") as fh:
-        return hashlib.file_digest(fh, "sha256").hexdigest()
+        return hashlib.sha256(fh.read()).hexdigest()
 
 
 def sha256_json(obj: Any) -> str:

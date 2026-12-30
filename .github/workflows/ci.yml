@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # replay-comparison tests check out a pinned commit
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
@@ -78,7 +80,7 @@ jobs:
           PY
 
       - name: Gate 3 — Run pytest suite
-        run: python -m pytest tests/ --basetemp=pytest-tmp -v
+        run: python -m pytest tests/ --basetemp="${{ runner.temp }}/pytest-tmp" -v
 
       - name: Gate 4 — Strict benchmarks, docs build, and out-of-tree wheel verification
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'

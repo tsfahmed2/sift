@@ -103,7 +103,7 @@ def test_reference_pin_constant_and_single_bundle_parity_and_portability(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert rrc.REFERENCE_PIN == "d182de939a98f34fe598631908b4c30e258b384c"
+    assert rrc.REFERENCE_PIN == "324a61dc4d17209288e363028d2feacc817ce703"
     ref_dir, cand_dir, ref_sha = checkouts_pair
     if ref_sha != rrc.REFERENCE_PIN:
         monkeypatch.setattr(rrc, "REFERENCE_PIN", ref_sha)

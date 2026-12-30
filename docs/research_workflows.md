@@ -56,7 +56,7 @@ Sift natively ingests `.otlp.jsonl`, `.otel.jsonl`, `.otlp.json`, and `.otel.jso
 
 ## 6. Reference-vs-Candidate Replay Comparison (`experiments/run_replay_comparison.py`)
 
-Compare a pinned, clean reference checkout (`d182de939a98f34fe598631908b4c30e258b384c`) against a candidate checkout in isolated subprocesses across all nine archived decision policies (`early`, `literal`, `window`, `repeat`, `g00`, `g10`, `g01`, `g11`, `guard`), emitting portable predictions and paired diffs by incident, rule ID, edge decision, and review status:
+Compare a pinned, clean reference checkout (`324a61dc4d17209288e363028d2feacc817ce703`) against a candidate checkout in isolated subprocesses across all nine archived decision policies (`early`, `literal`, `window`, `repeat`, `g00`, `g10`, `g01`, `g11`, `guard`), emitting portable predictions and paired diffs by incident, rule ID, edge decision, and review status:
 
 ```bash
 # Built-in suite (6 stock bundles + 15 wake-boundary and clock-probe controls)

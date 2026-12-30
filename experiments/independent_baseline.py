@@ -574,7 +574,7 @@ def predict_episodes_dir(
         "spec_sha256": spec_digest(),
         "total_episodes": len(summary_rows),
         "status_counts": counts,
-        "predictions_csv_sha256": hashlib.file_digest(csv_path.open("rb"), "sha256").hexdigest(),
+        "predictions_csv_sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
         "sift_loaded": bool(_loaded_sift_modules()),
     }
     with (out_dir / "manifest.json").open("x", encoding="utf-8") as fh:

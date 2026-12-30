@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PIN = "d182de939a98f34fe598631908b4c30e258b384c"
+PIN = "324a61dc4d17209288e363028d2feacc817ce703"
 
 POWERS = ["awake", "resume"]
 CONDITIONS = ["sham", "transient_resolved", "persistent_dns", "persistent_tunnel"]
@@ -129,7 +129,7 @@ def validate_code(value: str) -> str:
 
 def sha256_file(path: Path) -> str:
     with Path(path).open("rb") as fh:
-        return hashlib.file_digest(fh, "sha256").hexdigest()
+        return hashlib.sha256(fh.read()).hexdigest()
 
 
 def load_json(path: Path) -> Any:
