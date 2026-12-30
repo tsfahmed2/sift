@@ -1,6 +1,6 @@
 # Detection definitions
 
-*Last refreshed: 2026-12-20 — v3.8.1 (286 DSL detections, 482 cause-effect pairs).*
+*Last refreshed: 2026-12-30 — v3.9.0 (286 DSL detections, 482 cause-effect pairs).*
 
 This directory holds Sift's detection rules, the cause-effect
 correlation graph, and the supporting metadata files. Each detection

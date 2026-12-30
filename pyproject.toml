@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sift-diagnostics"
-version = "3.8.1"
+version = "3.9.0"
 description = "Declarative cross-layer endpoint telemetry and causal root-cause diagnostics engine"
 readme = "README.md"
 license = { file = "LICENSE" }

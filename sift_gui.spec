@@ -95,7 +95,7 @@ if sys.platform == 'darwin':
         info_plist={
             'CFBundleName': 'Sift',
             'CFBundleDisplayName': 'Sift',
-            'CFBundleShortVersionString': '3.8.1',
+            'CFBundleShortVersionString': '3.9.0',
             'NSHighResolutionCapable': True,
         },
     )

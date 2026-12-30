@@ -24,7 +24,7 @@ def _resolve_version() -> str:
         from importlib.metadata import version as _pkg_version
         return _pkg_version("sift-diagnostics")
     except Exception:
-        return "3.8.1"
+        return "3.9.0"
 
 
 VERSION = _resolve_version()
