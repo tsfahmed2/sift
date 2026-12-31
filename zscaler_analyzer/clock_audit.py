@@ -914,7 +914,8 @@ def build_compact_clock_explanation(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _parse_utc_reference(iso_str: str) -> dt.datetime:
-    parsed = dt.datetime.fromisoformat(iso_str)
+    # Python 3.10's fromisoformat() rejects a trailing "Z".
+    parsed = dt.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
     if parsed.tzinfo is None or parsed.utcoffset() != dt.timedelta(0):
         raise ValueError(f"Reference bound must carry explicit UTC (+00:00 / Z): {iso_str!r}")
     return parsed.replace(tzinfo=None)

@@ -114,7 +114,7 @@ def utc_iso(ns: int | None = None) -> str:
 def parse_utc_ns(text: str | None) -> int | None:
     if not text or text.strip().lower() == "unknown":
         return None
-    parsed = dt.datetime.fromisoformat(text.strip())
+    parsed = dt.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
     require(parsed.tzinfo is not None, f"Timestamp must include explicit UTC offset: {text!r}")
     return int(parsed.timestamp() * 1e9)
 

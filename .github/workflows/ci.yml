@@ -79,6 +79,10 @@ jobs:
           print(f"Lint baseline check passed ({count} <= {MAX_LEGACY_HIGH_CRIT}).")
           PY
 
+      - name: Add 127.0.0.2 loopback alias (macOS only configures 127.0.0.1)
+        if: runner.os == 'macOS'
+        run: sudo ifconfig lo0 alias 127.0.0.2 up
+
       - name: Gate 3 — Run pytest suite
         run: python -m pytest tests/ --basetemp="${{ runner.temp }}/pytest-tmp" -v
 
@@ -107,7 +111,8 @@ jobs:
           env -u PYTHONPATH /tmp/sift_wheel_venv/bin/python -m pip install --upgrade pip
           env -u PYTHONPATH /tmp/sift_wheel_venv/bin/python -m pip install /tmp/sift_dist/*.whl
 
-          env -u PYTHONPATH /tmp/sift_wheel_venv/bin/python - <<'PY'
+          # -I keeps the checkout off sys.path so the installed wheel is what gets imported
+          env -u PYTHONPATH /tmp/sift_wheel_venv/bin/python -I - <<'PY'
           import json, os, pathlib, subprocess, sys
           import sift
 
